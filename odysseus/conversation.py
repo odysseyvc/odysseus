@@ -67,7 +67,7 @@ class Chat(Protocol):
 
 STEPS = (("Agent", "Handing the reading to a helper"), ("attio", "Looking in Attio"), ("pipeline_review", "Going through the pipeline"), ("portfolio", "Looking at the companies' figures"),
          ("round_maths", "Working out the round"), ("mail_send", "Writing the email"), ("mail_reply", "Writing the reply"), ("mail_draft", "Drafting the email"), ("mail_archive", "Filing the email away"), ("mail_", "Reading your mail"), ("inbox_", "Reading my own mailbox"), ("calendar", "Checking your calendar"),
-         ("web_search", "Searching the web"), ("web_read", "Reading the page"), ("research", "Researching this, which takes a few minutes"), ("browse", "Opening the page"), ("run_code", "Working on the file"), ("job_start", "Starting a longer job"), ("job_check", "Looking in on the job"), ("template", "Looking at your template"),
+         ("web_search", "Searching the web"), ("web_read", "Reading the page"), ("research", "Researching this, which takes a few minutes"), ("browse", "Opening the page"), ("run_code", "Working on the file"), ("job_start", "Starting a longer job"), ("batch_start", "Setting up the long job"), ("batch_", "Looking at the long jobs"), ("job_check", "Looking in on the job"), ("template", "Looking at your template"),
          ("skill_read", "Reading how you like this done"), ("files_", "Looking through your files"), ("recall", "Looking back through our conversations"),
          ("remember", "Making a note"), ("note", "Making a note"), ("schedule", "Setting that up"), ("watch", "Setting up the watch"),
          ("who_to_ask_about", "Looking for people worth asking about"), ("colleague", "Asking your colleague's assistant"), ("app_", "Looking in your apps"))
@@ -207,6 +207,7 @@ class Conversation:
         self._draft_seq = 0
         self._tracing = tracing
         self._conversation_id = f"conversation-{int(time.time())}"     # groups this run's tasks together in the trace viewer
+        self.batches: Any = None        # long jobs over a list (batch.py); set by the program
         self.reading: Any = None        # reading notes for the owner's website (booknotes.py); set by the program when configured
 
     def is_owner(self, user_id: int) -> bool:
@@ -538,7 +539,8 @@ class Conversation:
             if jobs:
                 state += (", with a job in the background" if jobs == 1 else f", with {jobs} jobs in the background") \
                     + (f" and {len(self._bg_waiting)} waiting behind {'it' if jobs == 1 else 'them'}" if self._bg_waiting else "")
-            await chat.send(f"{state.capitalize()}. Spent today: ${self._ledger.spent_today():.2f}. A day usually comes to ${self._s.daily_usd:.2f} at most; "
+            long_jobs = self.batches.spent_today() if getattr(self, "batches", None) is not None else 0.0
+            await chat.send(f"{state.capitalize()}. Spent today: ${self._ledger.spent_today():.2f}" + (f", and ${long_jobs:.2f} more on long jobs you approved" if long_jobs else "") + f". A day usually comes to ${self._s.daily_usd:.2f} at most; "
                             f"I stop and check with you at ${self.day_wall():.2f}.")
             return
 
@@ -917,6 +919,14 @@ class Conversation:
     async def _stop(self, chat: Chat) -> None:
         task = self._task
         reading = self._reading
+        # Stop means everything, and that includes a long job over a list (batch.py). It is paused, not thrown away:
+        # what it found is kept and it can be carried on.
+        held = self.batches.stop_all() if getattr(self, "batches", None) is not None else 0
+        if held:
+            self._journal.write("stop_requested", long_jobs=held)
+            await chat.send(("Paused the long job." if held == 1 else f"Paused the {held} long jobs.") + " What was found so far is kept; ask me to carry on when you want.")
+            if (task is None or task.done()) and not self._jobs() and (reading is None or reading.done()):
+                return
         if reading is not None and not reading.done():
             # A document being read in the background is stopped too, and the links waiting behind it are dropped.
             reading.cancel()

@@ -398,13 +398,42 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     from . import said
     from .web import Web
 
+    # Long jobs over a list (batch.py): code walks the list, and each item is one run of the small model that can read the
+    # web and nothing else. Three such readers, so three items are worked on at a time. Their cost is the job's own, approved
+    # by the owner as a ceiling, and is kept apart from the day's allowance.
+    from . import batch as batch_mod
+    from .batch import Batches
+    item_readers = [make_routine_runner(settings, journal, make_tool_server(search, journal, memory, read_only=True), memory, now, program_tasks=True)
+                    for _ in range(3)]
+
+    async def batch_file(data: bytes, name: str) -> None:
+        entry = shelf.add(data, name, "text/csv", len(data), source="a long job")
+        if entry is not None:
+            await deliver(shelf, entry, files_go_to())
+
+    async def batch_rows(sheet: dict, rows: list) -> None:
+        if connector is None or anyapp is None:
+            raise RuntimeError("no spreadsheet is connected")
+        slug = "GOOGLESHEETS_SPREADSHEETS_VALUES_APPEND"
+        account = await anyapp._which_account(slug, sheet.get("account") or "", "change")
+        await asyncio.wait_for(asyncio.to_thread(connector.execute, slug, {"spreadsheetId": sheet["id"], "range": sheet.get("tab") or "Sheet1",
+                                                                           "values": rows, "valueInputOption": "RAW",
+                                                                           "insertDataOption": "INSERT_ROWS"}, *account), 90)
+    batches = Batches(settings.data_dir / "batches", item_readers, journal, lambda text: me.notify.send(text), now=now, send_file=batch_file,
+                      append=batch_rows, on_delivered=lambda text: late["c"].record_delivery(text))
+    batches.shelf = shelf
+    batches.add_rules(gate)
+    me.closers += [r.runner.close for r in item_readers]
+    instructions += "\n\n" + batch_mod.PROMPT
+
     def tools_for_a_conversation():
         return make_tool_server(search, journal, memory, schedule, gate=gate, apps=apps, browser=browser, anyapp=anyapp, watches=watches,
                                 on_watch=on_watch, attio=attio, services=services, history=history, checkins=checkins, leads=leads,
                                 files=shelf, send_file=lambda entry: deliver(shelf, entry, files_go_to()), inbox=inbox_tools, code=code_tools,
                                 peers=peer_tools, skills=skills, portfolio=portfolio, reviewer=reviewer,
                                 manage=(said.handler(run_command, journal, host, later=lambda text: late["c"].after_task.append(text)), said.schema(host)),
-                                web=Web(shared.exa, journal, gate.taint) if getattr(shared, "exa", None) is not None else None)
+                                web=Web(shared.exa, journal, gate.taint) if getattr(shared, "exa", None) is not None else None,
+                                batches=batches)
     runner = AgentRunner(settings, journal, tools_for_a_conversation(), gate=gate, system_prompt=instructions, persist=True)
     # More agents with the same tools, the same instructions and the same gate, each for one job at a time in the background:
     # a deck sent by itself, a document read from a link, a filing approved from a question. They keep no conversation.
@@ -443,6 +472,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     if board is not None:
         conversation.alone = lambda: not board.colleagues(settings.owner_id)
     conversation.own_chat = own_chat        # where work offered before a restart reports, once approved
+    conversation.batches = batches
 
     async def small_pick(system: str, text: str) -> tuple[str, float]:
         # One plain call to the small model for the reaction on a message (react.py): a few tokens back.
@@ -588,6 +618,8 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     if whatsapp is not None:
         me.closers += [attach(whatsapp, shared.door), close_http]
     me.tasks.append(asyncio.create_task(scheduler.run_forever()))
+    batches.resume_all()                # a long job that was running when the program stopped carries on from where it was
+    me.closers.append(batches.close)
     if connector is not None:
         # A sign-in that has expired is told of once, before a task fails on it (lapsed.py). No model is called.
         from .lapsed import Lapsed

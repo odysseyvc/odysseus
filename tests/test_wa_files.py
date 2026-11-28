@@ -99,7 +99,7 @@ def test_a_file_asked_for_in_a_chat_goes_to_that_chat_when_it_can_take_files():
     import inspect
     from odysseus import __main__ as main
     src = inspect.getsource(main)
-    assert "def files_go_to()" in src and src.count("deliver(shelf, entry, files_go_to())") == 2
+    assert "def files_go_to()" in src and src.count("deliver(shelf, entry, files_go_to())") == 3
 
 
 async def test_after_a_days_silence_the_approved_line_opens_the_chat_and_the_message_follows(tmp_path):

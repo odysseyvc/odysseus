@@ -427,7 +427,8 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
                      browser: Browser | None = None, anyapp: AnyApp | None = None, watches: WatchStore | None = None,
                      on_watch: Any = None, attio: Any = None, services: Any = (), mail_only: bool = False, history: Any = None,
                      checkins: Any = None, leads: Any = None, files: Any = None, send_file: Any = None, inbox: Any = None, code: Any = None, peers: Any = None,
-                     skills: Any = None, portfolio: Any = None, reviewer: Any = None, manage: Any = None, web: Any = None):
+                     skills: Any = None, portfolio: Any = None, reviewer: Any = None, manage: Any = None, web: Any = None,
+                     batches: Any = None):
     """The full server for conversations, or (read_only) the small one for unattended routines."""
     # Earlier conversations are searched only in a conversation: an unattended run's recall reads the saved notes alone.
     m = make_memory_handlers(memory, journal, None if read_only else history, getattr(gate, "taint", None))
@@ -665,6 +666,14 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
         from . import sandbox as sandbox_mod
         described = sandbox_mod.schemas(bool(getattr(code.get("run_code"), "documents", False)), bool(getattr(code.get("run_code"), "lasting", False)))
         tools += [tool(n, described[n][0], described[n][1])(code[n]) for n in described if n in code]
+    if batches is not None and not read_only:
+        # Long jobs over a list (batch.py). Starting one, and giving one more money, is the owner's decision each time.
+        from . import batch as batch_mod
+        bh = batches.handlers()
+        if gate is not None:
+            bh = {**bh, "batch_start": gate.guarded(batch_mod.START, bh["batch_start"]),
+                  "batch_resume": gate.guarded(batch_mod.RESUME, bh["batch_resume"])}
+        tools += [tool(n, batch_mod.SCHEMAS[n][0], batch_mod.SCHEMAS[n][1])(bh[n]) for n in batch_mod.SCHEMAS]
     from . import rounds as rounds_mod
     tools.append(tool("round_maths", rounds_mod.SCHEMA[0], rounds_mod.SCHEMA[1])(rounds_mod.handler(journal)))
     if portfolio is not None:
