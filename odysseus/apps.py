@@ -119,14 +119,22 @@ class ComposioBackend:
 
     def __init__(self, api_key: str, user_id: str):
         self._api_key, self._user_id, self._session = api_key, user_id, None
+        # Told of every call: the action's name, how it ended, and the connector's own id for its record of the call.
+        # With that id the connector's log can be searched, which matters most for a change that timed out: the
+        # connector sends a change once and never again, so whether it happened is found in its log, not by retrying.
+        self.note: Any = None
 
     def _s(self):
         if self._session is None:
             from composio import Composio
             # Several accounts for one service (two mailboxes, say) are the connector's own feature. A call that names no
             # account is not refused: which account it means is decided here (Apps), before the call is made.
+            # Two things the connector switches on by default are switched off. Its own remote machine for running code:
+            # this program has its own (sandbox.py), behind its own rules, and a second one reachable through the
+            # connector would be a way round them. And its paid tools charged to a prepaid balance with no ceiling:
+            # nothing here may spend money that the day's limits do not count.
             self._session = Composio(api_key=self._api_key).sessions.create(
-                user_id=self._user_id, manage_connections=False,
+                user_id=self._user_id, manage_connections=False, sandbox={"enable": False}, instant=False,
                 multi_account={"enable": True, "max_accounts_per_toolkit": MOST_ACCOUNTS, "require_explicit_selection": False})
         return self._session
 
@@ -138,8 +146,26 @@ class ComposioBackend:
         items.sort(key=lambda d: str(d.get("created_at") or ""))
         return [{"id": str(d["id"]), "alias": str(d.get("alias") or "")} for d in items if d.get("id")]
 
+    def expired(self) -> list[dict[str, str]]:
+        """This person's sign-ins that the connector marks as expired (lapsed.py): its id, the service, the name given, and when."""
+        from composio import Composio
+        got = Composio(api_key=self._api_key).connected_accounts.list(user_ids=[self._user_id], statuses=["EXPIRED"])
+        items = [i.model_dump() if hasattr(i, "model_dump") else dict(i) for i in getattr(got, "items", None) or []]
+        out = []
+        for d in items:
+            kit = d.get("toolkit")
+            kit = str((kit.get("slug") if isinstance(kit, dict) else kit) or "").lower()
+            if d.get("id") and kit:
+                out.append({"id": str(d["id"]), "toolkit": kit, "alias": str(d.get("alias") or ""), "when": str(d.get("updated_at") or "")})
+        return out
+
     def execute(self, slug: str, arguments: dict[str, Any], account: str | None = None) -> Any:
         result = self._s().execute(slug, arguments=arguments, **({"account": account} if account else {}))
+        if self.note is not None:
+            try:
+                self.note(slug, str(getattr(result, "result_type", "") or ""), str(getattr(result, "log_id", "") or ""))
+            except Exception:
+                pass
         if getattr(result, "result_type", None) != "completed":
             raise AppError(str(getattr(result, "error", None) or f"{slug} ended as {getattr(result, 'result_type', 'unknown')}")[:300])
         return result.data

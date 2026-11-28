@@ -208,6 +208,9 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
 
     # Mail and calendar exist only if a connector key is set. The owner's Telegram id names their connections.
     connector = ComposioBackend(settings.composio_api_key, f"odysseus-{settings.owner_id}") if settings.composio_api_key else None
+    if connector is not None:
+        # Every call through the connector leaves its name, how it ended and the connector's id for it. No contents.
+        connector.note = lambda slug, ended, log: journal.write("connector", action=slug[:80], ended=ended[:20], log=log[:60])
     apps = me.apps = Apps(connector, journal, now, settings.tz) if connector else None
     anyapp = AnyApp(connector, journal) if connector else None      # every other app in the connector's catalogue
     # Attio, the firm's customer database, through Attio's own server. It exists once the owner has signed in (scripts/connect_attio.py).
@@ -585,6 +588,11 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     if whatsapp is not None:
         me.closers += [attach(whatsapp, shared.door), close_http]
     me.tasks.append(asyncio.create_task(scheduler.run_forever()))
+    if connector is not None:
+        # A sign-in that has expired is told of once, before a task fails on it (lapsed.py). No model is called.
+        from .lapsed import Lapsed
+        me.tasks.append(asyncio.create_task(Lapsed(connector.expired, connector.accounts, settings.data_dir / "lapsed.json", journal,
+                                                   own_chat.send).run_forever()))
     if briefer is not None:
         me.tasks.append(asyncio.create_task(briefer.run_forever()))
     # Each morning: three of the owner's own past notes from their site, and the questions still open (resurface.py).

@@ -238,6 +238,24 @@ def decide(self, args: dict[str, Any]) -> str:
 </ol>
 <p>Had the model asked to share the sheet with <code>stranger@example.net</code>, the action's name contains SHARING, a hard word. It is a reach, it is asked about whatever the owner's setting, and the address appears in the question. Approving it once does not cover the same share a second time.</p>
 
+<h2 id="defaults">What a connector switches on by itself</h2>
+<p>A connector is bought for one thing, signed-in actions in other people's services, and it grows. Reading the whole of what the one used here now offers, a year of features after it was first wired in, found three kinds of thing: features to take, features to refuse, and features that were already on without anyone having chosen them. The third kind is the one to look for first.</p>
+<div class="tablewrap"><table>
+<caption>What the audit found, and what was done with each.</caption>
+<thead><tr><th>Feature</th><th>Decision</th><th>Reason</th></tr></thead>
+<tbody>
+<tr><th>A remote machine that runs code, on by default in every session</th><td>Switched off</td><td>The program has its own machine behind its own rules ({{ch:files-pictures-and-voice}}). A second one, reachable through the connector, would be a way round them</td></tr>
+<tr><th>Paid tools charged to a prepaid balance, permitted unless refused</th><td>Switched off</td><td>They have no ceiling per session, and nothing here may spend money the day's limits do not count ({{ch:cost}})</td></tr>
+<tr><th>An id for the connector's own record of each call</th><td>Taken: written in the journal</td><td>The connector sends a change once and never again. Whether a change that timed out happened is found in its log, by that id, and not by trying again</td></tr>
+<tr><th>The status of each sign-in</th><td>Taken: an expired sign-in is told of once</td><td>Otherwise the owner learns of it when unattended work fails, days later</td></tr>
+<tr><th>Approval of an action, held by the connector</th><td>Refused</td><td>The gate here already asks, with more to go on: what the task has read, and whose file it is ({{ch:the-gate}}). The vendor's own notes say its version can be bypassed from its remote machine</td></tr>
+<tr><th>A check of results for planted instructions, by the connector's model</th><td>Refused</td><td>A paid second opinion from a model on the same text. The rule here does not depend on recognising an attack ({{ch:untrusted-content}})</td></tr>
+<tr><th>A raw call to any address of a signed-in service</th><td>Not yet</td><td>The labels that sort an action into read, change or delete do not exist for a raw call. It needs a rule of its own before it is offered</td></tr>
+<tr><th>Events pushed as they happen instead of polled</th><td>Already in use</td><td>Found by asking the account, not by assuming: the one trigger in use was already of the pushed kind</td></tr>
+</tbody>
+</table></div>
+<p>The check for expired sign-ins shows how small such a feature should be. Code asks the connector a few times a day which sign-ins have expired. One that was signed in to again under the same name is only the old entry left behind, and is skipped. One that expired long before it was first seen is recorded and not announced, or the first run would announce everything abandoned over a year. Each is told of once, and what has been told is kept in a file so that a restart does not repeat it. No model is called.</p>
+
 <h2 id="own-server">What a general connector cannot do</h2>
 <p>A general connector gives breadth, not depth, and it adds a party. For the customer database, the vendor's own server offered 58 tools to the connector's handful of record actions, including emails, meetings, call recordings and reports; it is the vendor's to keep working as the product changes; and one company fewer sees the firm's records. {{ch:services-with-their-own-server}} compares the three routes to one application.</p>
 <p>The pattern of this chapter survives the change of route. Fifty-eight tools are still too many to show on every turn, so that server is also reached through two tools, one to find and one to run. Its rule for running unasked is stricter in one way and looser in others: a read runs unasked only when the vendor's read-only label and a reading word at the start of its name agree; with the owner's choice to be asked less, three small additions (a note, a task, a comment) also run and are reported, as edits to the owner's Google files do here; and a read is not held back for carrying private details, because looking someone up in the firm's own database is the purpose of connecting it. {{ch:services-with-their-own-server}} covers that route in full.</p>
