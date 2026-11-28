@@ -28,6 +28,7 @@ class Settings:
     background_jobs: int = 2              # how many jobs may run in the background at once (a deck sent by itself, a filing you approved) while you go on talking; 0: one thing at a time
     suggest_people: bool = True           # with a check-in that is due, and on request: up to three people to ask that person about, from a web search. 0: off
     checkins_at: str = "09:30"            # when each working day to ask about check-ins that are due and remind colleagues; "off": never
+    open_loops_at: str = "18:30"          # when each day to say what is due, late or unanswered (owed.py); "off": never
     capture_at: str = "08:30"             # when each day to ask about people met or heard from who are not in the database; "off": never
     pipeline_review_at: str = "mon 08:00"   # the weekday and time the pipeline review is sent (pipeline.py); "off": only when asked for
     updates_at: str = "08:45"             # when each day to look for updates from the firm's companies and record their figures (portfolio.py); "off": never
@@ -219,6 +220,7 @@ def load(env: Mapping[str, str] | None = None, env_file: Path = Path(".env")) ->
         browser_ask_signed_in=merged.get("ODYSSEUS_BROWSER_ASK_SIGNED_IN", "").strip().lower() not in ("0", "false", "no", "off"),
         background_jobs=_how_many(merged.get("ODYSSEUS_BACKGROUND_JOBS", "")),
         capture_at=(merged.get("ODYSSEUS_CAPTURE_AT", "") or "08:30").strip().lower(),
+        open_loops_at=(merged.get("ODYSSEUS_OPEN_LOOPS_AT", "") or "18:30").strip().lower(),
         pipeline_review_at=" ".join((merged.get("ODYSSEUS_PIPELINE_REVIEW_AT", "") or "mon 08:00").lower().split()),
         updates_at=(merged.get("ODYSSEUS_UPDATES_AT", "") or "08:45").strip().lower(),
         checkins_at=(merged.get("ODYSSEUS_CHECKINS_AT", "") or "09:30").strip().lower(),

@@ -428,7 +428,7 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
                      on_watch: Any = None, attio: Any = None, services: Any = (), mail_only: bool = False, history: Any = None,
                      checkins: Any = None, leads: Any = None, files: Any = None, send_file: Any = None, inbox: Any = None, code: Any = None, peers: Any = None,
                      skills: Any = None, portfolio: Any = None, reviewer: Any = None, manage: Any = None, web: Any = None,
-                     batches: Any = None):
+                     batches: Any = None, owed: Any = None):
     """The full server for conversations, or (read_only) the small one for unattended routines."""
     # Earlier conversations are searched only in a conversation: an unattended run's recall reads the saved notes alone.
     m = make_memory_handlers(memory, journal, None if read_only else history, getattr(gate, "taint", None))
@@ -666,6 +666,13 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
         from . import sandbox as sandbox_mod
         described = sandbox_mod.schemas(bool(getattr(code.get("run_code"), "documents", False)), bool(getattr(code.get("run_code"), "lasting", False)))
         tools += [tool(n, described[n][0], described[n][1])(code[n]) for n in described if n in code]
+    if owed is not None and not read_only:
+        # What the owner said they would do and what they are waiting for (owed.py).
+        from . import owed as owed_mod
+        oh = owed.handlers()
+        if gate is not None:
+            oh = {**oh, "owed_note": gate.guarded(owed_mod.NOTE, oh["owed_note"])}
+        tools += [tool(n, owed_mod.SCHEMAS[n][0], owed_mod.SCHEMAS[n][1])(oh[n]) for n in owed_mod.SCHEMAS]
     if batches is not None and not read_only:
         # Long jobs over a list (batch.py). Starting one, and giving one more money, is the owner's decision each time.
         from . import batch as batch_mod
@@ -766,6 +773,7 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
         h = anyapp.handlers()
         if gate is not None:
             h["app_run"] = gate.guarded(anyapp_mod.APP_RUN, h["app_run"])   # lock 2
+            h["app_run_many"] = gate.guarded(anyapp_mod.APP_MANY, h["app_run_many"])
         tools += [tool(n, anyapp_mod.SCHEMAS[n][0], anyapp_mod.SCHEMAS[n][1])(h[n]) for n in anyapp_mod.SCHEMAS]
     for service in services:
         h, schemas = service.handlers(), service.schemas()

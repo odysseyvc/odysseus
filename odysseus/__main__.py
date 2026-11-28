@@ -426,6 +426,16 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     me.closers += [r.runner.close for r in item_readers]
     instructions += "\n\n" + batch_mod.PROMPT
 
+    # What is owed (owed.py): promises and waits the owner states, mail nobody answered, and one message a day about them.
+    from . import owed as owed_mod
+    from .tools import _after_reading
+    owed = owed_mod.Owed(settings.data_dir / "owed.json", journal, lambda text: me.notify.send(text), now=now,
+                         messages=apps.messages_for_code if apps is not None else None,
+                         my_address=apps.my_address if apps is not None else None, zone=__import__('zoneinfo').ZoneInfo(settings.tz) if settings.tz else None,
+                         on_delivered=lambda text: late["c"].record_delivery(text))
+    owed.add_rules(gate, lambda text: _after_reading(gate.taint, text))
+    instructions += "\n\n" + owed_mod.PROMPT
+
     def tools_for_a_conversation():
         return make_tool_server(search, journal, memory, schedule, gate=gate, apps=apps, browser=browser, anyapp=anyapp, watches=watches,
                                 on_watch=on_watch, attio=attio, services=services, history=history, checkins=checkins, leads=leads,
@@ -433,7 +443,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                                 peers=peer_tools, skills=skills, portfolio=portfolio, reviewer=reviewer,
                                 manage=(said.handler(run_command, journal, host, later=lambda text: late["c"].after_task.append(text)), said.schema(host)),
                                 web=Web(shared.exa, journal, gate.taint) if getattr(shared, "exa", None) is not None else None,
-                                batches=batches)
+                                batches=batches, owed=owed)
     runner = AgentRunner(settings, journal, tools_for_a_conversation(), gate=gate, system_prompt=instructions, persist=True)
     # More agents with the same tools, the same instructions and the same gate, each for one job at a time in the background:
     # a deck sent by itself, a document read from a link, a filing approved from a question. They keep no conversation.
@@ -473,6 +483,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
         conversation.alone = lambda: not board.colleagues(settings.owner_id)
     conversation.own_chat = own_chat        # where work offered before a restart reports, once approved
     conversation.batches = batches
+    conversation.owed = owed
 
     async def small_pick(system: str, text: str) -> tuple[str, float]:
         # One plain call to the small model for the reaction on a message (react.py): a few tokens back.
@@ -618,6 +629,8 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     if whatsapp is not None:
         me.closers += [attach(whatsapp, shared.door), close_http]
     me.tasks.append(asyncio.create_task(scheduler.run_forever()))
+    if re.fullmatch(r"\d\d:\d\d", settings.open_loops_at):
+        me.tasks.append(asyncio.create_task(owed.run_forever(settings.open_loops_at)))
     batches.resume_all()                # a long job that was running when the program stopped carries on from where it was
     me.closers.append(batches.close)
     if connector is not None:

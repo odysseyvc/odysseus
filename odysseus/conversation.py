@@ -67,7 +67,7 @@ class Chat(Protocol):
 
 STEPS = (("Agent", "Handing the reading to a helper"), ("attio", "Looking in Attio"), ("pipeline_review", "Going through the pipeline"), ("portfolio", "Looking at the companies' figures"),
          ("round_maths", "Working out the round"), ("mail_send", "Writing the email"), ("mail_reply", "Writing the reply"), ("mail_draft", "Drafting the email"), ("mail_archive", "Filing the email away"), ("mail_", "Reading your mail"), ("inbox_", "Reading my own mailbox"), ("calendar", "Checking your calendar"),
-         ("web_search", "Searching the web"), ("web_read", "Reading the page"), ("research", "Researching this, which takes a few minutes"), ("browse", "Opening the page"), ("run_code", "Working on the file"), ("job_start", "Starting a longer job"), ("batch_start", "Setting up the long job"), ("batch_", "Looking at the long jobs"), ("job_check", "Looking in on the job"), ("template", "Looking at your template"),
+         ("web_search", "Searching the web"), ("web_read", "Reading the page"), ("research", "Researching this, which takes a few minutes"), ("browse", "Opening the page"), ("run_code", "Working on the file"), ("job_start", "Starting a longer job"), ("batch_start", "Setting up the long job"), ("batch_", "Looking at the long jobs"), ("owed_", "Checking what is open"), ("job_check", "Looking in on the job"), ("template", "Looking at your template"),
          ("skill_read", "Reading how you like this done"), ("files_", "Looking through your files"), ("recall", "Looking back through our conversations"),
          ("remember", "Making a note"), ("note", "Making a note"), ("schedule", "Setting that up"), ("watch", "Setting up the watch"),
          ("who_to_ask_about", "Looking for people worth asking about"), ("colleague", "Asking your colleague's assistant"), ("app_", "Looking in your apps"))
@@ -208,6 +208,7 @@ class Conversation:
         self._tracing = tracing
         self._conversation_id = f"conversation-{int(time.time())}"     # groups this run's tasks together in the trace viewer
         self.batches: Any = None        # long jobs over a list (batch.py); set by the program
+        self.owed: Any = None           # what the owner said they would do or is waiting for (owed.py); set by the program
         self.reading: Any = None        # reading notes for the owner's website (booknotes.py); set by the program when configured
 
     def is_owner(self, user_id: int) -> bool:
@@ -1335,6 +1336,8 @@ class Conversation:
             if self._browser is not None:
                 self._browser.pop_changes()
                 self._browser.pop_cost()
+            if getattr(self, "owed", None) is not None:
+                self.owed.pop_changes()
             if self._anyapp is not None:
                 self._anyapp.pop_changes()
                 self._anyapp.pop_links()
@@ -1469,6 +1472,9 @@ class Conversation:
         unseen = self._gate.pop_standing() if self._gate is not None and hasattr(self._gate, "pop_standing") else []
         if unseen:
             body += "\n\nSent without showing you first, under your approval for this thread today: " + "; ".join(unseen) + ". Send /ask to be asked every time again."
+        noted = self.owed.pop_changes() if getattr(self, "owed", None) is not None else []
+        if noted:
+            body += "\n\nOpen loops: " + "; ".join(noted) + "."
         browsed = self._browser.pop_changes() if self._browser is not None else []
         if browsed:
             body += "\n\nBrowser: " + "; ".join(browsed) + "."

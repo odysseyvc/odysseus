@@ -320,3 +320,53 @@ def test_with_less_asking_everything_that_reaches_someone_or_cannot_be_put_back_
 def test_without_the_owners_choice_every_change_asks_as_before(tmp_path):
     x = rig(tmp_path, connected=True)
     assert x.gate.decide(APP_RUN, call(APPEND, spreadsheetId="s1", values=[["a"]])) == "ask"
+
+
+# --- The same action on many things, asked once ----------------------------------------
+
+async def test_the_same_action_on_many_things_is_one_question_that_lists_them_all(tmp_path):
+    from odysseus.anyapp import APP_MANY
+    x = rig(tmp_path, connected=True)
+    many = gate_run = x.gate.guarded(APP_MANY, x.h["app_run_many"])
+    move = {"tool": "GOOGLEDRIVE_MOVE_FILE", "each": [{"name": f"Notes {n}.pdf", "arguments": {"fileId": f"file{n}", "folder": "Archive"}} for n in range(70)]}
+    assert x.gate.decide(APP_MANY, move) == "ask"
+    assert (await many(dict(move)))["is_error"] is True and x.backend.calls == [], "no approval, nothing moved"
+    asked = approving(x)
+    out = await x.gate.permission(APP_MANY, move)
+    assert len(asked) == 1 and asked[0].startswith("Do this 70 times in Google Drive?\n\nMove file")
+    assert "1. Notes 0.pdf: " in asked[0] and "60. Notes 59.pdf" in asked[0] and "61. " not in asked[0] and "and 10 more of the same kind" in asked[0]
+    said = await gate_run(out.updated_input)
+    assert said["content"][0]["text"] == "Done, all 70." and len(x.backend.calls) == 70
+    assert x.anyapp.pop_changes() == ["move file in Google Drive, 70 times"]
+    assert (await many(dict(move)))["is_error"] is True and len(x.backend.calls) == 70, "the approval was for that list, once"
+
+
+async def test_many_at_once_stops_at_the_first_failure_and_says_where(tmp_path):
+    from odysseus.anyapp import APP_MANY
+    x = rig(tmp_path, connected=True)
+    real = x.backend.execute
+
+    def execute(slug, arguments):
+        if arguments.get("sheetId") == 3:
+            raise AppError("the tab is protected")
+        return real(slug, arguments)
+    x.backend.execute = execute
+    approving(x)
+    drop = {"tool": "GOOGLESHEETS_DELETE_SHEET", "each": [{"name": f"Tab {n}", "arguments": {"sheetId": n}} for n in range(1, 6)]}
+    out = await x.gate.permission(APP_MANY, drop)
+    said = await x.gate.guarded(APP_MANY, x.h["app_run_many"])(out.updated_input)
+    assert said["is_error"] is True and "done 2 of 5 times and then failed on Tab 3" in said["content"][0]["text"] and "Nothing after it was attempted" in said["content"][0]["text"]
+    assert len(x.backend.calls) == 2 and x.anyapp.pop_changes() == ["delete sheet in Google Sheets, 2 of 5 times, then it failed"]
+
+
+async def test_many_reads_need_no_question_and_a_list_too_long_or_malformed_is_refused(tmp_path):
+    from odysseus.anyapp import APP_MANY, MOST_AT_ONCE
+    x = rig(tmp_path, connected=True)
+    reads = {"tool": "GOOGLESHEETS_BATCH_GET", "each": [{"arguments": {"spreadsheetId": f"s{n}"}} for n in range(4)]}
+    assert x.gate.decide(APP_MANY, reads) == "allow"
+    out = await x.h["app_run_many"](reads)
+    assert out["content"][0]["text"].startswith(APP_NOTE) and "[4]" in out["content"][0]["text"] and "updatedRange" in out["content"][0]["text"] and "482913" not in out["content"][0]["text"]
+    for bad in ({"tool": "GOOGLEDRIVE_MOVE_FILE", "each": []}, {"tool": "GOOGLEDRIVE_MOVE_FILE", "each": [{"name": "x"}]},
+                {"tool": "GOOGLEDRIVE_MOVE_FILE", "each": [{"arguments": {}}] * (MOST_AT_ONCE + 1)}, {"tool": "GMAIL_DELETE_MESSAGE", "each": [{"arguments": {}}]}):
+        assert (await x.h["app_run_many"](bad))["is_error"] is True
+    assert len(x.backend.calls) == 4

@@ -238,6 +238,11 @@ def decide(self, args: dict[str, Any]) -> str:
 </ol>
 <p>Had the model asked to share the sheet with <code>stranger@example.net</code>, the action's name contains SHARING, a hard word. It is a reach, it is asked about whatever the owner's setting, and the address appears in the question. Approving it once does not cover the same share a second time.</p>
 
+<h3 id="many">The same action on many things</h3>
+<p>A rule that asks before every move of a file is right for one file and wrong for forty. Forty questions in a row are not a safeguard: by the fifth the owner has stopped reading them, which is the opposite of what a question is for. And the alternative people reach for, letting one approval cover "the rest", is how a list quietly grows after it was approved.</p>
+<p>So the same action on many things is one request with the whole list in it, and one question that shows the list: the action in the program's own words, a line for each thing with the name the assistant gives it and the details that will actually be sent, and a count of any beyond the sixty it shows. The approval is for that list and is used up by it. The actions then run one after another, and the run stops at the first that fails, because a list half done in an unknown state is for a person to look at. Nothing is retried by code. Many reads at once need no question, as one read does not.</p>
+<p>The names in the question are the assistant's own words, and the question says so. A file's identifier means nothing to a person, so a name has to be shown, and the only one available was read by the model from the app. Showing it beside what will be sent, and saying which is which, is the honest form of that.</p>
+
 <h2 id="defaults">What a connector switches on by itself</h2>
 <p>A connector is bought for one thing, signed-in actions in other people's services, and it grows. Reading the whole of what the one used here now offers, a year of features after it was first wired in, found three kinds of thing: features to take, features to refuse, and features that were already on without anyone having chosen them. The third kind is the one to look for first.</p>
 <div class="tablewrap"><table>
