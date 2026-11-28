@@ -820,7 +820,7 @@ async def main() -> int:
     dispatcher = build_dispatcher(bot, house)
     try:
         # Long polling: the bot asks Telegram for messages, so no public address is needed.
-        await dispatcher.start_polling(bot, allowed_updates=["message", "callback_query"])
+        await dispatcher.start_polling(bot, allowed_updates=["message", "callback_query", "stopped_message_generation"])
     finally:
         parking.cancel()
         if close_groups is not None:

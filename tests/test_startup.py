@@ -20,7 +20,7 @@ class FakeBot:
 
 class FakeDispatcher:
     async def start_polling(self, bot, allowed_updates=None):
-        assert allowed_updates == ["message", "callback_query"]
+        assert allowed_updates == ["message", "callback_query", "stopped_message_generation"]
 
 
 async def test_the_program_assembles_with_everything_connected(tmp_path, monkeypatch):

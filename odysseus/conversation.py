@@ -555,6 +555,14 @@ class Conversation:
                             "I no longer have what we said before.")
             return
 
+        # The owner sent this as a reply to an earlier message: the model is shown which (telegram.refers). If the earlier
+        # message was someone else's words, the task is treated as one that has read outside material.
+        pointed = getattr(chat, "refers", "")
+        if pointed and isinstance(pointed, str) and not background:
+            text += "\n\n" + pointed
+            if getattr(chat, "refers_outside", False) is True and material is None:
+                material = "a message you forwarded"
+
         # A job the owner did not attach a message to (a deck by itself, a document from a link, a filing they approved
         # from a question) is complete in itself, so it runs on the second agent and the conversation stays free.
         if background and self._worker is not None and material is not None and not images:
