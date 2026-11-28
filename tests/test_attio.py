@@ -197,3 +197,40 @@ async def test_after_the_layout_is_read_a_read_is_known_as_a_read_without_being_
     assert attio.decide({"tool": "search-records"}) == ASK, "nothing is known of it yet"
     await attio.layout()
     assert attio.decide({"tool": "search-records"}) == ALLOW and attio.decide({"tool": "update-record"}) == ASK
+
+
+async def test_a_request_refused_for_the_rate_is_sent_again_after_a_wait_and_other_refusals_are_not(monkeypatch):
+    from types import SimpleNamespace as N
+
+    from odysseus import attio as attio_mod
+    from odysseus.apps import AppError
+    monkeypatch.setattr(attio_mod, "RATE_WAITS_S", (0, 0))
+    assert attio_mod.rate_limited('{"status_code":429,"type":"rate_limit_error","code":"rate_limit_exceeded"}')
+    assert attio_mod.rate_limited("Too Many Requests") and not attio_mod.rate_limited("value_not_found: no such option")
+    assert attio_mod.exists_already("409 uniqueness_conflict") and not attio_mod.exists_already("validation_type")
+    backend_class = next(c for c in vars(attio_mod).values() if isinstance(c, type) and "call" in vars(c) and "list_tools" in vars(c))
+
+    def made(answers):
+        b = backend_class.__new__(backend_class)
+        b.waited, sent = 0, []
+
+        async def do(fn):
+            sent.append(1)
+            text, bad = answers[min(len(sent), len(answers)) - 1]
+            return N(content=[N(text=text)], is_error=bad)
+        b._do = do
+        return b, sent
+    b, sent = made([("rate_limit_exceeded", True), ("rate_limit_exceeded", True), ("results[0]:", False)])
+    assert await b.call("semantic-search-notes", {"query": "burn"}) == "results[0]:" and len(sent) == 3 and b.waited == 2
+    b, sent = made([("rate_limit_exceeded", True)])
+    try:
+        await b.call("search-records", {})
+        raise AssertionError("a rate refusal that never clears must be a failure")
+    except AppError as e:
+        assert "rate_limit" in str(e) and len(sent) == 3, "twice more, then it is said"
+    b, sent = made([("value_not_found: no such stage", True)])
+    try:
+        await b.call("update-record", {})
+        raise AssertionError("refused")
+    except AppError:
+        assert len(sent) == 1, "any other refusal is never sent again"

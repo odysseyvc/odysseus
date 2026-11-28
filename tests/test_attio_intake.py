@@ -356,3 +356,31 @@ async def test_a_second_deal_for_a_company_that_has_one_is_never_added_quietly(t
     assert "is_error" not in out and "similarly named Lumen Grid" in text(out)
     plan_no = text(out).split("Plan ")[1].split(".")[0]
     assert attio.intake.decide({"plan": plan_no}) == "ask" and crm.writes == [], "a deliberate second deal is still the owner's to approve"
+
+
+async def test_a_record_attio_says_is_already_there_is_looked_up_again_and_linked(tmp_path):
+    """Attio's search lags its writes: a record made seconds ago can be missed by the look and then refused on creation."""
+    from odysseus.apps import AppError
+    backend, attio, _, h = rig(tmp_path)
+    attio.intake.lag_s = 0
+    pid, _ = await plan_id(h)
+    real, seen = backend.call, {"n": 0}
+
+    async def call(name, a):
+        if name == "create-record" and a["object"] == "companies":
+            backend.calls.append((name, a))
+            backend.records["late"] = ("companies", {"name": "Orbit Labs", "domains": ["orbitlabs.example"]})      # search has caught up by now
+            raise AppError("uniqueness_conflict: a record with this domain already exists")
+        return await real(name, a)
+    backend.call = call
+    out = text(await h["attio_file"]({"plan": pid}))
+    assert "Company Orbit Labs: already in Attio; linked, not created" in out
+    assert [v for o, v in backend.records.values() if o == "companies"] == [{"name": "Orbit Labs", "domains": ["orbitlabs.example"]}], "one company, not two"
+    assert any(n == "add-record-to-list" and a["parent_record_id"] == "late" for n, a in backend.calls), "and what follows is linked to it"
+
+
+async def test_a_refusal_to_create_that_is_not_about_a_double_still_stops_the_filing(tmp_path):
+    backend, attio, _, h = rig(tmp_path, fail_on="create-record")
+    pid, _ = await plan_id(h)
+    out = await h["attio_file"]({"plan": pid})
+    assert out.get("is_error") and "Filing stopped at a step that failed" in text(out)

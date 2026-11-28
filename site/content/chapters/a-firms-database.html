@@ -168,6 +168,14 @@ elif step.get("updates"):
             moved.append(f"{attrs[slug].get('title')} was {step['before'][slug]} when you approved and is now "
                          f"{self._was(now.get(slug))}, so it was left alone")</code></pre>
 <p>Minutes pass between plan and approval, and colleagues use the same database: the lesson of {{ch:a-changing-world}}, applied to writes. A record that appeared meanwhile is linked to, not created again. A field changed meanwhile is left alone and reported; the other approved changes go ahead.</p>
+<h3 id="lag">A search that lags, and a refusal that is the truth</h3>
+<p>"Look again at the moment of acting" rests on the look being right. The database's own notes say its search is eventually consistent: a record made seconds ago, by this assistant or a colleague's, may not be found yet. The look then says "not there" and the program goes on to create it.</p>
+<p>What saves this is a rule the database enforces itself: it refuses a second company with the same website, or a second person with the same email address. That refusal used to stop the filing as any failure does. It is now read for what it says. A refusal to create that names a record already there is the truth about the database, and better evidence than the search was. The program waits a moment, looks again, links to the record it finds, and carries on. If it still finds nothing, the refusal stands and the filing stops as before. Any other refusal stops it at once.</p>
+<p>The general point: when two sources disagree about whether something exists, the one that enforces uniqueness outranks the one that searches for it.</p>
+
+<h3 id="shared-rate">A limit shared by everyone at the firm</h3>
+<p>The database counts requests per workspace, not per person. Ten colleagues' assistants draw on one allowance, and two kinds of search have a small one: two requests a second for the whole firm. One assistant reading widely can get another's request refused. The database states that a request refused for the rate was not carried out, which makes it safe to send again, a change included. So such a request is sent again after a short wait, twice at most, and only then reported as a failure. No other refusal is ever sent again: for those, the request may be wrong, and a change may have happened.</p>
+
 <h3>Say exactly how far it got</h3>
 <pre><code>raise AppError(f"Filing stopped at a step that failed: {e}\nDone before that, and still in Attio: {'; '.join(done) or 'nothing'}.\n"
                f"Not done: that step and the {max(left - 1, 0)} after it. Tell the owner exactly this. Do not file the plan again as it was; "

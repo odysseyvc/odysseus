@@ -300,6 +300,22 @@ WHOLE_MOST = 6          # items read whole after one listing
 WHOLE_CHARS = 9000      # and at most this much text of them in all
 ONLY_OPENINGS = ("[Added by the program: the listing above gives only the opening of each note. What a note says further down is not "
                  "there. Before you answer anything about what was said, agreed, promised or who did what, read the note whole with {tool}.]")
+RATE_WAITS_S = (1.5, 4.0)       # the waits before a request refused for the rate is sent again
+EXISTS_WORDS = ("uniqueness_conflict", "uniqueness conflict", "already exists")
+
+
+def rate_limited(text: str) -> bool:
+    """Whether Attio's refusal says the rate was exceeded. Read from its own code for it, and from the status number."""
+    low = (text or "").lower()
+    return "rate_limit" in low or "rate limit" in low or "too many requests" in low or "429" in low
+
+
+def exists_already(text: str) -> bool:
+    """Whether Attio's refusal to create says that a record with this website or email address is already there."""
+    low = (text or "").lower()
+    return any(w in low for w in EXISTS_WORDS)
+
+
 LAPSED = "Attio's sign-in has lapsed or was withdrawn. Tell the owner that Attio has to be connected again; do not retry."
 
 
@@ -333,6 +349,7 @@ class McpBackend:
         self._queue: asyncio.Queue | None = None
         self._task: asyncio.Task | None = None
         self.opened = 0
+        self.waited = 0         # requests sent again after Attio refused them for the rate
 
     async def _serve(self, queue: asyncio.Queue) -> None:
         failure: BaseException = _Closed()
@@ -389,11 +406,19 @@ class McpBackend:
                  "description": " ".join((t.description or "").split()), "inputs": t.input_schema} for t in tools]
 
     async def call(self, name: str, arguments: dict[str, Any]) -> str:
-        result = await self._do(lambda s: s.call_tool(name, arguments))
-        text = "\n".join(getattr(c, "text", "") for c in result.content if getattr(c, "text", ""))
-        if getattr(result, "is_error", getattr(result, "isError", False)):
-            raise AppError(text[:600] or f"Attio refused {name}.")
-        return text
+        # Attio's limits are per workspace: every colleague's assistant draws on the same allowance, and two kinds of
+        # search have a small one (two a second). A request refused for the rate was not carried out, as Attio states,
+        # so it is safe to send again, a change included. It is sent again after a wait, and only then is it a failure.
+        for wait in (*RATE_WAITS_S, None):
+            result = await self._do(lambda s: s.call_tool(name, arguments))
+            text = "\n".join(getattr(c, "text", "") for c in result.content if getattr(c, "text", ""))
+            if not getattr(result, "is_error", getattr(result, "isError", False)):
+                return text
+            if wait is None or not rate_limited(text):
+                raise AppError(text[:600] or f"Attio refused {name}.")
+            self.waited += 1
+            await asyncio.sleep(wait)
+        raise AppError(f"Attio refused {name}.")       # not reached
 
 
 class Attio:

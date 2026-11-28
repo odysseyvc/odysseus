@@ -19,6 +19,7 @@ Nothing can be undone through Attio's server, so if a step fails the program sto
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import secrets
@@ -102,6 +103,7 @@ def _show(v: Any) -> str:
 
 class Intake:
     def __init__(self, attio: Any, journal: Any):
+        self.lag_s = 1.5        # how long Attio's search is given to catch up with a write before looking again
         self._attio, self._journal = attio, journal
         self._plans: dict[str, dict[str, Any]] = {}
         self.last_filed: dict[str, Any] | None = None       # the company in the plan most recently filed; taken by the conversation
@@ -435,7 +437,23 @@ class Intake:
                     elif step["found"]:
                         done.append(f"{step['label']}: already there; linked")
                     if not rid:
-                        out = await self._attio._call(run("create-record", {"object": step["object"], "values": self._fill(step["values"], ids)}))
+                        try:
+                            out = await self._attio._call(run("create-record", {"object": step["object"], "values": self._fill(step["values"], ids)}))
+                        except AppError as e:
+                            # Attio refuses a second record with the same website or email address. Its search lags a
+                            # little behind its writes, so the look a moment ago can miss a record made seconds before,
+                            # by this assistant or a colleague's. The refusal is then the truth: the record is there. It
+                            # is looked up again and linked. If it still cannot be found, the refusal stands.
+                            from .attio import exists_already
+                            if not exists_already(str(e)):
+                                raise
+                            await asyncio.sleep(self.lag_s)
+                            rid, _ = await self._existing(step["object"], step["match"])
+                            if not rid:
+                                raise
+                            done.append(f"{step['label']}: already in Attio; linked, not created")
+                            ids[step["ref"]] = (step["object"], rid)
+                            continue
                         rid = _find_id(parse(out))
                         if not rid:
                             raise AppError(f"Attio created {step['label']} but did not say which record it is, so nothing can be linked to it.")
