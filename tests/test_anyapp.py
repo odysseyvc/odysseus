@@ -382,3 +382,54 @@ def test_reading_one_of_the_owners_own_files_by_an_id_the_apps_returned_is_not_a
     assert x.anyapp.decide(read) == "allow"
     # Any other company's reader still asks: there the id would leave the owner's account.
     assert x.anyapp.decide({"tool": "SERPAPI_SEARCH", "arguments": {"q": "1Zq9fK2mX7pL4tB8"}}) == "ask"
+
+
+class Limited(FakeConnector):
+    """Refuses the first `refusals` calls for too many requests in the minute, as a spreadsheet service did in use."""
+
+    def __init__(self, refusals):
+        super().__init__(connected=True)
+        self.refusals = refusals
+
+    def execute(self, slug, arguments):
+        self.calls.append((slug, arguments))
+        if len(self.calls) <= self.refusals:
+            raise AppError("Quota exceeded for quota metric 'Read requests' and limit 'Read requests per minute' of service 'sheets.example'")
+        return {"values": [["a"]]}
+
+
+def limited(tmp_path, refusals):
+    journal = Journal(tmp_path / "journal.jsonl")
+    anyapp = AnyApp(Limited(refusals), journal)
+    make_gate(journal, anyapp=anyapp)
+    waits = []
+
+    async def sleep(s):
+        waits.append(s)
+    anyapp.sleep = sleep
+    return anyapp, waits
+
+
+@pytest.mark.asyncio
+async def test_a_read_refused_for_too_many_requests_waits_before_it_is_asked_again(tmp_path):
+    anyapp, waits = limited(tmp_path, 2)
+    out = await anyapp.handlers()["app_run"]({"tool": "GOOGLESHEETS_BATCH_GET", "arguments": {"spreadsheet_id": "s", "ranges": ["A"]}})
+    assert not out.get("is_error") and waits == [20, 45] and len(anyapp._b.calls) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_read_still_refused_after_a_minute_tells_the_model_to_stop_asking(tmp_path):
+    anyapp, waits = limited(tmp_path, 9)
+    out = await anyapp.handlers()["app_run"]({"tool": "GOOGLESHEETS_BATCH_GET", "arguments": {"spreadsheet_id": "s", "ranges": ["A"]}})
+    text = out["content"][0]["text"]
+    assert out["is_error"] and waits == [20, 45] and len(anyapp._b.calls) == 3
+    assert "Do not call this again in this task" in text and "65 seconds" in text
+
+
+@pytest.mark.asyncio
+async def test_a_change_refused_for_too_many_requests_is_not_repeated_and_is_said_not_to_have_happened(tmp_path):
+    anyapp, waits = limited(tmp_path, 9)
+    out = await anyapp.handlers()["app_run"]({"tool": APPEND, "arguments": {"spreadsheetId": "s", "values": [["x"]]}})
+    text = out["content"][0]["text"]
+    assert out["is_error"] and waits == [] and len(anyapp._b.calls) == 1
+    assert "Nothing was changed" in text and "may still have happened" not in text
