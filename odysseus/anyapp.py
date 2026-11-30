@@ -147,6 +147,12 @@ class AnyApp:
         self._labels: dict[str, frozenset[str]] = {}    # tool slug -> the connector's labels, learned in app_find
         self.own_apps: frozenset[str] = frozenset()     # set by make_gate: apps where a small change runs unasked. Empty: every change asks
         self.sleep = asyncio.sleep              # the wait after a refusal for too many requests; replaced in tests
+        # The names an app itself gave for the identifiers it returned, in this task. An action often names its target
+        # by an identifier alone (a tab by a number), and then neither the owner nor the second model that judges
+        # whether the owner already asked for it can tell which thing is meant. The model's own word for it cannot be
+        # trusted for that, so the name is taken from the app's answers: wherever one object carried both an
+        # identifier and a name. Found in use: a tab the owner had named was asked about, shown as two numbers.
+        self._seen_names: dict[str, str] = {}
 
     def small(self, slug: str) -> bool:
         """An addition or edit in one of the owner's own files: positively recognised, not merely unrecognised."""
@@ -193,7 +199,7 @@ class AnyApp:
         return out
 
     def end_task(self) -> None:
-        pass        # nothing is carried within a task any more: every change is asked about by itself
+        self._seen_names.clear()        # names learned from an app serve the task that learned them, and no other
 
     # --- the gate --------------------------------------------------------------------
 
@@ -215,6 +221,46 @@ class AnyApp:
             return ASK if self._leak(args) else ALLOW
         return ALLOW if self.small(slug) else ASK
 
+    def _learn_names(self, data: Any, depth: int = 0) -> None:
+        """Remember, from what an app returned, which name goes with which identifier. Any app, any shape: an object
+        that has a name-like field and identifier-like fields names those identifiers."""
+        if depth > 6 or len(self._seen_names) > 4000:
+            return
+        if isinstance(data, list):
+            for item in data[:400]:
+                self._learn_names(item, depth + 1)
+        elif isinstance(data, dict):
+            name = next((" ".join(str(data[k]).split())[:80] for k in ("title", "name", "subject", "displayName", "display_name", "summary")
+                         if isinstance(data.get(k), str) and data[k].strip()), "")
+            if name:
+                for key, value in data.items():
+                    low = key.lower()
+                    if (low == "id" or low.endswith("id") or low.endswith("_id")) and isinstance(value, (str, int)) and not isinstance(value, bool) and str(value).strip():
+                        self._seen_names.setdefault(str(value).strip(), name)
+            for value in data.values():
+                if isinstance(value, (dict, list)):
+                    self._learn_names(value, depth + 1)
+
+    def _named_by_app(self, inputs: Any, depth: int = 0) -> list[str]:
+        """The names the app gave for the identifiers among these inputs, in order, each once."""
+        out: list[str] = []
+        if depth > 4:
+            return out
+        pairs = inputs.items() if isinstance(inputs, dict) else (("", v) for v in inputs) if isinstance(inputs, list) else ()
+        for key, value in pairs:
+            if isinstance(value, (dict, list)):
+                out += self._named_by_app(value, depth + 1)
+            # Only an input that is itself an identifier is looked up: a count of 0 is not the tab whose number is 0.
+            elif (str(key).lower().endswith("id") and isinstance(value, (str, int)) and not isinstance(value, bool)
+                  and str(value).strip() in self._seen_names):
+                out.append(self._seen_names[str(value).strip()])
+        return list(dict.fromkeys(out))
+
+    def _by_name(self, inputs: Any) -> str:
+        """A line for a question: what the app itself calls the things these inputs point at. "" when it never said."""
+        names = self._named_by_app(inputs)
+        return ("\nWhat " + ("this is" if len(names) == 1 else "these are") + ", by the name the app itself gave: " + ", ".join(names[:8])) if names else ""
+
     def describe(self, args: dict[str, Any]) -> str:
         slug = str(args.get("tool", "")).strip().upper()
         if not re.fullmatch(r"[A-Z0-9]+(_[A-Z0-9]+)+", slug):
@@ -232,7 +278,7 @@ class AnyApp:
         if self.kind(slug) == "read":
             return (f"Send these details to {app}? They came from your mail, calendar or apps.\n\nDetails recognised: "
                     f"{', '.join(self._leak(args))}\n\n{what}\n{plain.inputs(inputs)}")
-        return f"Do this in {app}?\n\n{what}\n{plain.inputs(inputs)}"
+        return f"Do this in {app}?\n\n{what}{self._by_name(inputs)}\n{plain.inputs(inputs)}"
 
     @staticmethod
     def _one_of_many(n: int, e: dict[str, Any]) -> str:
@@ -240,6 +286,10 @@ class AnyApp:
         called = " ".join(str(e.get("name") or "").split())[:80]
         brief = plain.inputs(e["arguments"], name=called, note=bool(not called)).replace("\n", "; ")[:160]
         return f"{n}. {called + (': ' if brief else '') if called else ''}{brief}"
+
+    def _one_named(self, n: int, e: dict[str, Any]) -> str:
+        by_app = self._named_by_app(e["arguments"])
+        return self._one_of_many(n, e) + (f" (the app calls it: {', '.join(by_app[:3])})" if by_app else "")
 
     # --- the same action, many times ---------------------------------------------------
     # Moving forty files is forty moves, and a move is asked about every time. Forty questions is not a safeguard, it is a
@@ -263,7 +313,7 @@ class AnyApp:
         self.describe({"tool": args.get("tool"), "arguments": {}})      # the same checks on the name
         slug = str(args["tool"]).strip().upper()
         each = self._each(args)
-        lines = [self._one_of_many(n, e) for n, e in enumerate(each[:SHOWN_AT_ONCE], 1)]
+        lines = [self._one_named(n, e) for n, e in enumerate(each[:SHOWN_AT_ONCE], 1)]
         more = f"\n… and {len(each) - SHOWN_AT_ONCE} more of the same kind." if len(each) > SHOWN_AT_ONCE else ""
         return (f"Do this {len(each)} times in {self.name(toolkit_of(slug))}?\n\n{plain.action(slug)}\n\n" + "\n".join(lines) + more +
                 "\n\nThe names are the assistant's own words for each one. Internal ids are not shown.")
@@ -420,11 +470,14 @@ class AnyApp:
                                    "so that nothing is done twice, and tell the owner what you found.") from None
             # A change's inputs are kept whole here. The record under the reply names the thing and no more, so this is
             # where the rest can be looked up.
+            self._learn_names(data)
             self._journal.write("tool", name="app_run", ok=True, tool=slug, action=kind, **({"inputs": inputs} if kind != "read" else {}))
             if kind != "read":
                 # The record under the reply: the act and the thing's own name, in words. The inputs themselves are in the
                 # journal and in what the model was given; a line of cells and ids under every reply told the owner nothing.
-                self._changes.append(plain.did(slug, self.name(toolkit_of(slug)), inputs) + (plain.UNASKED if self.small(slug) else ""))
+                self._changes.append(plain.did(slug, self.name(toolkit_of(slug)), inputs,
+                                               names=() if plain.named(inputs) else self._named_by_app(inputs)[:5])
+                                     + (plain.UNASKED if self.small(slug) else ""))
             # One field per line, so that hiding a line that looks like a sign-in code hides that field and not the whole result.
             text = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False, default=str, indent=1)
             cut = "" if len(text) <= 8000 else f"\n[Cut: {len(text)} characters in all. Ask for less, or a narrower range.]"
@@ -454,6 +507,7 @@ class AnyApp:
                     raise AppError(f"{slug} was done {done} of {len(each)} times and then failed on {called}: {why}. That one may still have "
                                    "happened. Nothing after it was attempted. Read the app to see where things stand, and tell the owner.") from None
                 done += 1
+                self._learn_names(data)
                 if kind == "read":
                     # One field per line, as in app_run, so that hiding a line that looks like a sign-in code hides that field only.
                     text = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False, default=str, indent=1)

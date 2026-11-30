@@ -434,3 +434,18 @@ async def test_a_change_refused_for_too_many_requests_is_not_repeated_and_is_sai
     text = out["content"][0]["text"]
     assert out["is_error"] and waits == [] and len(anyapp._b.calls) == 1
     assert "Nothing was changed" in text and "may still have happened" not in text
+
+
+def test_a_thing_named_only_by_a_number_is_shown_by_the_name_the_app_itself_gave(tmp_path):
+    # Found in the owner's chat: asked to delete a tab they had named, the question showed two identifiers, and the
+    # second model that judges whether the owner already asked for it could not tell which tab was meant.
+    x = rig(tmp_path, connected=True)
+    x.anyapp._learn_names({"sheets": [{"properties": {"sheetId": 502617586, "title": "Scratch"}}, {"properties": {"sheetId": 0, "title": "Master"}}],
+                           "spreadsheetId": "1kfxtC5zyiTgN1Q1abzg79x", "properties": {"title": "Replay x Companies"}})
+    asked = x.anyapp.describe({"tool": "GOOGLESHEETS_DELETE_SHEET", "arguments": {"spreadsheetId": "1kfxtC5zyiTgN1Q1abzg79x", "sheet_id": 502617586}})
+    assert "by the name the app itself gave: Scratch" in asked and "Master" not in asked
+    # A name the model made up is not one the app gave, and an identifier the app never named is left as it was.
+    other = x.anyapp.describe({"tool": "GOOGLESHEETS_DELETE_SHEET", "arguments": {"spreadsheetId": "1kfxtC5zyiTgN1Q1abzg79x", "sheet_id": 999}})
+    assert "by the name the app itself gave" not in other
+    x.anyapp.end_task()
+    assert "by the name" not in x.anyapp.describe({"tool": "GOOGLESHEETS_DELETE_SHEET", "arguments": {"sheet_id": 502617586}})
