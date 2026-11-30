@@ -16,6 +16,7 @@ import hashlib
 import hmac
 import json
 import os
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -41,6 +42,25 @@ class Bucket:
         self._open = opener or urllib.request.urlopen
         self._now = now or (lambda: datetime.datetime.now(datetime.UTC))
         self.timeout = timeout
+        self.tries, self._sleep = 3, time.sleep
+
+    def _send(self, method: str, key: str, body: bytes = b"", extra: Mapping[str, str] | None = None) -> tuple[int, bytes, str | None]:
+        """Send, trying again when the answer did not arrive or the far end was busy. A refusal is an answer and is
+        returned at once. A request is signed afresh each time, because the signature carries the time."""
+        last = "no answer"
+        for attempt in range(self.tries):
+            if attempt:
+                self._sleep(attempt * 2)
+            try:
+                with self._open(self._request(method, key, body, extra), timeout=self.timeout) as r:
+                    return 200, r.read(), r.headers.get("ETag") or ""
+            except urllib.error.HTTPError as e:
+                if e.code not in (408, 429, 500, 502, 503, 504):
+                    return e.code, b"", None
+                last = str(e.code)
+            except OSError as e:
+                last = type(e).__name__
+        raise BucketError(f"{method} {key}: {last}")
 
     def _request(self, method: str, key: str, body: bytes = b"", extra: Mapping[str, str] | None = None) -> urllib.request.Request:
         """One signed request (AWS Signature Version 4), the bucket named in the host."""
@@ -68,15 +88,12 @@ class Bucket:
 
     def get(self, key: str) -> tuple[bytes | None, str | None]:
         """The object and its version tag, or (None, None) if there is no such object."""
-        try:
-            with self._open(self._request("GET", key), timeout=self.timeout) as r:
-                return r.read(), r.headers.get("ETag")
-        except urllib.error.HTTPError as e:
-            if e.code == 404:
-                return None, None
-            raise BucketError(f"GET {key}: {e.code}") from e
-        except OSError as e:
-            raise BucketError(f"GET {key}: {type(e).__name__}") from e
+        code, body, tag = self._send("GET", key)
+        if code == 404:
+            return None, None
+        if code != 200:
+            raise BucketError(f"GET {key}: {code}")
+        return body, tag
 
     def put(self, key: str, body: bytes, if_match: str | None = None, if_absent: bool = False) -> str | None:
         """Write the object. Returns its new version tag, or None if the condition did not hold (someone else wrote first)."""
@@ -85,15 +102,12 @@ class Bucket:
             extra["If-Match"] = if_match
         if if_absent:
             extra["If-None-Match"] = "*"
-        try:
-            with self._open(self._request("PUT", key, body, extra), timeout=self.timeout) as r:
-                return r.headers.get("ETag") or ""
-        except urllib.error.HTTPError as e:
-            if e.code in (409, 412):
-                return None
-            raise BucketError(f"PUT {key}: {e.code}") from e
-        except OSError as e:
-            raise BucketError(f"PUT {key}: {type(e).__name__}") from e
+        code, _, tag = self._send("PUT", key, body, extra)
+        if code in (409, 412):
+            return None
+        if code != 200:
+            raise BucketError(f"PUT {key}: {code}")
+        return tag
 
     def read(self, key: str) -> tuple[dict | None, str | None]:
         body, tag = self.get(key)
@@ -105,7 +119,15 @@ class Bucket:
             raise BucketError(f"{key} is not JSON") from e
 
     def write(self, key: str, value: dict, **condition: Any) -> str | None:
-        return self.put(key, json.dumps(value, sort_keys=True).encode(), **condition)
+        """Write a value. A conditional write whose answer was lost and which was then sent again is refused the second
+        time although the first went through; so after a refusal the object is read, and if it is what was being
+        written, the write happened."""
+        tag = self.put(key, json.dumps(value, sort_keys=True).encode(), **condition)
+        if tag is None and condition:
+            now, now_tag = self.read(key)
+            if now == value:
+                return now_tag or ""
+        return tag
 
 
 def tell(text: str, env: Mapping[str, str] | None = None, opener: Any = None) -> bool:

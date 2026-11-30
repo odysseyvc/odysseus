@@ -380,12 +380,17 @@ def test_a_refused_condition_is_none_and_a_missing_object_is_nothing():
     env = {"BUCKET_NAME": "b", "AWS_ACCESS_KEY_ID": "k", "AWS_SECRET_ACCESS_KEY": "s"}
     assert bucket_mod.Bucket(env, opener=refuse(412)).put("fence.json", b"{}", if_match='"t"') is None
     assert bucket_mod.Bucket(env, opener=refuse(404)).get("fence.json") == (None, None)
+    busy = bucket_mod.Bucket(env, opener=refuse(500))
+    waits = []
+    busy._sleep = waits.append
     with pytest.raises(bucket_mod.BucketError):
-        bucket_mod.Bucket(env, opener=refuse(500)).get("fence.json")
+        busy.get("fence.json")
+    assert len(waits) == 2                   # a busy far end is asked three times in all
     seen = []
 
     class Resp:
         headers = {"ETag": '"t2"'}
+        def read(self): return b""
         def __enter__(self): return self
         def __exit__(self, *a): return False
 
@@ -395,3 +400,47 @@ def test_a_refused_condition_is_none_and_a_missing_object_is_nothing():
 
     assert bucket_mod.Bucket(env, opener=opener).put("fence.json", b"{}", if_absent=True) == '"t2"'
     assert seen[0]["If-none-match"] == "*"
+
+
+def test_a_conditional_write_whose_answer_was_lost_is_found_to_have_happened():
+    """The first send goes through but its answer never arrives; the second is refused. Reading shows the write is there."""
+    stored = {}
+
+    class Resp:
+        def __init__(self, body=b""): self.body, self.headers = body, {"ETag": '"t1"'}
+        def read(self): return self.body
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    def opener(req, timeout=0):
+        if req.get_method() == "GET":
+            return Resp(stored["body"])
+        if "body" in stored:
+            raise urllib.error.HTTPError(req.full_url, 412, "x", {}, io.BytesIO(b""))
+        stored["body"] = req.data
+        raise TimeoutError()
+
+    b = bucket_mod.Bucket({"BUCKET_NAME": "b", "AWS_ACCESS_KEY_ID": "k", "AWS_SECRET_ACCESS_KEY": "s"}, opener=opener)
+    b._sleep = lambda s: None
+    assert b.write("fence.json", {"machine": "m2"}, if_match='"t0"') == '"t1"'
+
+
+def test_a_start_refused_at_first_is_tried_again():
+    b = FakeBucket()
+    guard.look(b, "m1")
+    b.write("machine.json", {"region": "sin", "config": {"image": "i"}, "volume": {}})
+    h = FakeHost([])
+    real, refusals, up = h.call, [2], [False]
+
+    def call(method, path, body=None, timeout=60):
+        if path.endswith("/start"):
+            if refusals[0]:
+                refusals[0] -= 1
+                raise watcher.HostError("POST /machines/x/start: 412 not ready")
+            up[0] = True
+        return real(method, path, body, timeout)
+
+    h.call = call
+    w = a_watcher(b, h, lambda: up[0])
+    assert w.replace({"id": "m1"}) is True
+    assert b.objects["fence.json"][0]["machine"] == "new2"

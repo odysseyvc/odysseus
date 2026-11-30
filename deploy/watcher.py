@@ -89,6 +89,10 @@ def step(state: dict, seen: dict, now: float, cfg: dict) -> tuple[dict, list[tup
     return s, acts
 
 
+class HostError(OSError):
+    """The host refused a call. The words say which call and what it answered."""
+
+
 class Host:
     """The few calls to the host's machines API."""
 
@@ -100,8 +104,12 @@ class Host:
         token = self.token if self.token.startswith(("FlyV1 ", "Bearer ")) else "Bearer " + self.token
         req = urllib.request.Request(API + self.app + path, method=method, data=json.dumps(body).encode() if body is not None else None,
                                      headers={"Authorization": token, "Content-Type": "application/json"})
-        with self._open(req, timeout=timeout) as r:
-            raw = r.read()
+        try:
+            with self._open(req, timeout=timeout) as r:
+                raw = r.read()
+        except urllib.error.HTTPError as e:
+            # Say which call was refused and why: "making a new machine failed" with nothing more cannot be acted on.
+            raise HostError(f"{method} {path.split('?')[0]}: {e.code} {e.read()[:200].decode('utf-8', 'replace')}") from e
         return json.loads(raw) if raw else {}
 
     def machines(self) -> list[dict]:
@@ -219,7 +227,7 @@ class Watcher:
             self.host.call("DELETE", f"/machines/{new}?force=true")
             say("Odysseus: the fence was changed by someone else while a new machine was being made. The new machine was removed and nothing was started.")
             return False
-        self.host.call("POST", f"/machines/{new}/start")
+        self.start(new)
         began = self.now()
         while self.now() - began < 900:
             self.sleep(10)
@@ -229,6 +237,19 @@ class Watcher:
                 return True
         say(f"Odysseus: a new machine ({new}) was made and started but has not answered in 15 minutes. This needs a person.")
         return False
+
+    def start(self, machine: str) -> None:
+        """Start a machine that was created stopped. The host refuses a start for the first moments after a machine is
+        made, so the refusal is waited out; the fence already names this machine, so nothing else can run meanwhile."""
+        last: Exception | None = None
+        for _ in range(12):
+            try:
+                self.host.call("POST", f"/machines/{machine}/start")
+                return
+            except HostError as e:
+                last = e
+                self.sleep(10)
+        raise last or HostError("start refused")
 
     # -- the loop --
 
@@ -260,7 +281,7 @@ class Watcher:
                 try:
                     self.replace(machine)
                 except (OSError, ValueError, KeyError, BucketError) as e:
-                    self.say(f"Odysseus: making a new machine failed ({type(e).__name__}). This needs a person.")
+                    self.say(f"Odysseus: making a new machine failed ({type(e).__name__}: {str(e)[:300]}). This needs a person.")
 
     def run(self) -> None:
         self.load()
