@@ -3690,5 +3690,117 @@
   "level": "further",
   "group": "Systems, reliability, people and economics",
   "checked": "records"
+ },
+ {
+  "key": "matuschak2019books",
+  "authors": "Andy Matuschak",
+  "surnames": [
+   "Matuschak"
+  ],
+  "title": "Why books don't work",
+  "venue": "Essay, andymatuschak.org",
+  "year": 2019,
+  "url": "https://andymatuschak.org/books/",
+  "shows": "Argues that books and lectures are built on an unstated belief that understanding is passed on by exposure, and that they leave the reader to plan, monitor and test their own learning. The claim that most readers keep little is offered as the author's observation, not as a study.",
+  "level": "core",
+  "group": "Learning, memory and the design of texts",
+  "checked": "page"
+ },
+ {
+  "key": "matuschak2019ttft",
+  "authors": "Andy Matuschak, Michael Nielsen",
+  "surnames": [
+   "Matuschak",
+   "Nielsen"
+  ],
+  "title": "How can we develop transformative tools for thought?",
+  "venue": "Essay, numinous.productions",
+  "year": 2019,
+  "url": "https://numinous.productions/ttft/",
+  "shows": "Describes a text with expert-written review questions set into the prose and returned to the reader at growing intervals, and reports early, informal figures from one such text. It says plainly that memory is only one part of understanding and that the figures are not controlled evidence.",
+  "level": "core",
+  "group": "Learning, memory and the design of texts",
+  "checked": "page"
+ },
+ {
+  "key": "matuschak2020prompts",
+  "authors": "Andy Matuschak",
+  "surnames": [
+   "Matuschak"
+  ],
+  "title": "How to write good prompts: using spaced repetition to create understanding",
+  "venue": "Essay, andymatuschak.org",
+  "year": 2020,
+  "url": "https://andymatuschak.org/prompts/",
+  "shows": "A guide to writing review questions: each should be focused, precise, consistent, tractable and effortful, with separate techniques for facts, lists, procedures and concepts. It notes that whether retrieval of this kind changes what a person later does is unresolved.",
+  "level": "further",
+  "group": "Learning, memory and the design of texts",
+  "checked": "page"
+ },
+ {
+  "key": "matuschak2024learn",
+  "authors": "Andy Matuschak",
+  "surnames": [
+   "Matuschak"
+  ],
+  "title": "How might we learn?",
+  "venue": "Talk and essay, andymatuschak.org",
+  "year": 2024,
+  "url": "https://andymatuschak.org/hmwl/",
+  "shows": "Sets learning by doing real work against learning by guided study, argues that each fails alone, and proposes bringing guidance into the learner's own work and making practice varied instead of repeated recall. The system it sketches is a proposal and was not built.",
+  "level": "further",
+  "group": "Learning, memory and the design of texts",
+  "checked": "page"
+ },
+ {
+  "key": "roediger2006test",
+  "authors": "Henry L. Roediger III, Jeffrey D. Karpicke",
+  "surnames": [
+   "Roediger",
+   "Karpicke"
+  ],
+  "title": "Test-Enhanced Learning: Taking Memory Tests Improves Long-Term Retention",
+  "venue": "Psychological Science 17(3)",
+  "year": 2006,
+  "url": "https://pubmed.ncbi.nlm.nih.gov/16507066/",
+  "shows": "Students who were tested on a prose passage remembered more of it on a delayed test than students who studied it again, although restudying left them more confident. It is the standard reference for the claim that retrieving something strengthens memory of it more than rereading does.",
+  "level": "further",
+  "group": "Learning, memory and the design of texts",
+  "checked": "records"
+ },
+ {
+  "key": "cepeda2006distributed",
+  "authors": "Nicholas J. Cepeda, Harold Pashler, Edward Vul, John T. Wixted, Doug Rohrer",
+  "surnames": [
+   "Cepeda",
+   "Pashler",
+   "Vul",
+   "Wixted",
+   "Rohrer"
+  ],
+  "title": "Distributed Practice in Verbal Recall Tasks: A Review and Quantitative Synthesis",
+  "venue": "Psychological Bulletin 132(3)",
+  "year": 2006,
+  "url": "https://pubmed.ncbi.nlm.nih.gov/16719566/",
+  "shows": "A quantitative review of the published experiments on spacing study over time in verbal recall. It is the standard reference for the finding that practice spread out is remembered longer than the same practice done at once.",
+  "level": "further",
+  "group": "Learning, memory and the design of texts",
+  "checked": "records"
+ },
+ {
+  "key": "barnett2002transfer",
+  "authors": "Susan M. Barnett, Stephen J. Ceci",
+  "surnames": [
+   "Barnett",
+   "Ceci"
+  ],
+  "title": "When and Where Do We Apply What We Learn? A Taxonomy for Far Transfer",
+  "venue": "Psychological Bulletin 128(4)",
+  "year": 2002,
+  "url": "https://pubmed.ncbi.nlm.nih.gov/12081085/",
+  "shows": "Argues that a century of dispute over whether learning carries to new settings made little progress because the studies differ along several dimensions at once, and proposes describing each study by what was to be carried over and how far. A reason not to assume that remembering an idea means being able to use it.",
+  "level": "further",
+  "group": "Learning, memory and the design of texts",
+  "checked": "records"
  }
 ]

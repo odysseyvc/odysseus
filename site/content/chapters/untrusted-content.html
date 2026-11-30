@@ -241,16 +241,22 @@ else:
 gate.rule(_name("remember"), lambda a: ASK if _after_reading(taint, str(a.get("text", ""))) else ALLOW,
           lambda a: describe_memory(a, taint))
 ...
-# A search is allowed unless it carries details read from the owner's accounts (taint.py); then the owner is asked.
-gate.rule(SEARCH_TOOL, lambda a: ASK if taint.leaked(f"{a.get('query', '')} {a.get('objective', '')}") else ALLOW,
+# A search is allowed unless it carries details recognised from the owner's accounts, or more that is not the owner's
+# own words than may leave unasked (taint.py); then the owner is asked.
+gate.rule(SEARCH_TOOL, lambda a: ASK if taint.leaked(_sent(a)) or taint.spill(_sent(a)) else ALLOW,
           lambda a: describe_search(a, taint))
 ...
     return ALLOW if auto_small and not _after_reading(taint, str(a.get("text", ""))) else ASK</code></pre>
 <p><code>_after_reading</code> combines both records: the sources catch a save after reading anything in this conversation; the fingerprints catch a detail read earlier still, since they outlast the conversation. The last line is from the rule for routines, and watches have the same one. An independent reading of the code found that routines and watches had checked only the sources, which were then emptied at each new message, so a routine set up in the next message from instructions planted in mail read one message earlier would have run unasked; they now use <code>_after_reading</code>, and a test pins it. What remains is the limit of layer 3: planted instructions reworded so that they carry no recognised detail pass, and the routine is set up unasked and reported. In an unattended routine the same search is refused. From <code>odysseus/tools.py</code>:</p>
-<pre><code>if taint is not None and taint.leaked(f"{args.get('query', '')} {args.get('objective', '')}"):
+<pre><code>if taint is not None and taint.leaked(_sent(args)):
     journal.write("tool", name="web_search", ok=False, error="carries details from the accounts")
     return _err("Not searched: the query contains details from the owner's mail, calendar or other accounts, and nobody is here "
-                "to approve sending them.")</code></pre>
+                "to approve sending them.")
+if taint is not None and taint.spill(_sent(args)):
+    journal.write("tool", name="web_search", ok=False, error="over the allowance for unasked searches")
+    return _err("Not searched: this search, or the searches of the last hour, carry more than may be sent without the owner "
+                "seeing it, and nobody is here to approve it. Search with fewer words, or leave it for the owner.")</code></pre>
+<p><code>_sent</code> joins the query and its stated purpose, which is everything of a search that goes to the search company; <code>spill</code> is the count described above, which recognises nothing.</p>
 <p>The browser task, the inputs of a read in a general app, and the inputs of a read sent to another company's own server are checked the same way. That last check is in <code>McpApp.decide</code> (<code>odysseus/mcpapp.py</code>); an independent review found it was made only in unattended runs, so that in a conversation a lookup at X or a data vendor carrying an address from mail went out unasked. It is now made in conversations too, and a test pins it. A browser task matters more than a search: it is handed to another company's agent and may be typed into websites.</p>
 
 <h3>The reader with no tools</h3>

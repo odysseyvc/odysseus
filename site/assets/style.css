@@ -1,4 +1,4 @@
-/* Odysseus: product site, guide and textbook. One stylesheet, no scripts.
+/* Odysseus: product site, guide and textbook. One stylesheet and one small script, for the review questions.
    The family: warm near-black and off-white, one typeface, an italic serif on the word that matters. */
 :root {
   /* Paper: warm off-white, warm near-black ink, no accent colour. Colour is kept for meaning: proven, partial, not yet. */
@@ -477,3 +477,39 @@ ul.readings p.cited { font-size: 0.86em; color: var(--ink-3); }
 .pts { font-family: var(--sans); font-size: 12px; font-weight: 600; color: var(--ink-3); white-space: nowrap; }
 .math { font-family: var(--mono); font-size: 0.93em; white-space: nowrap; }
 p.eq { font-family: var(--mono); font-size: 0.95em; margin: 1em 0 1em 1.4em; overflow-x: auto; }
+
+/* Questions set into the text, to be answered from memory (review.js schedules them; without it they still open and close). */
+aside.review { border: 1px dashed var(--ink-3); border-radius: 10px; padding: 14px 18px 10px; margin: 2em 0 2.4em; font-family: var(--sans); }
+aside.review > .label { font-size: 12px; letter-spacing: 0.09em; text-transform: uppercase; font-weight: 600; color: var(--ink-2); margin-bottom: 4px; }
+aside.review > .label a { text-transform: none; letter-spacing: 0; font-weight: 400; margin-left: 8px; color: var(--ink-3); }
+details.rq { border-top: 1px solid var(--rule); margin: 0; padding: 9px 0; }
+details.rq:first-of-type { border-top: 0; }
+details.rq summary { font-size: 15px; line-height: 1.45; color: var(--ink); list-style-position: outside; margin-left: 1.1em; }
+details.rq .k { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-3); margin-right: 6px; }
+details.rq .rstate { font-size: 12px; color: var(--ok); margin-left: 8px; white-space: nowrap; }
+details.rq.answered summary .qt { color: var(--ink-2); }
+.ra { margin: 8px 0 4px 1.1em; padding: 10px 14px; background: var(--paper-2); border-radius: 8px; font-size: 15px; line-height: 1.5; }
+.ra p { margin: 0; color: var(--ink); }
+.rbar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.rbar button, .rtools button { font: inherit; font-size: 13.5px; padding: 6px 13px; border-radius: 999px; border: 1px solid var(--rule); background: var(--paper); color: var(--ink); cursor: pointer; }
+.rbar button:hover, .rtools button:hover { border-color: var(--ink-3); }
+.rbar button.yes { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.rbar button.skip { color: var(--ink-3); border-style: dashed; }
+.rbar button:focus-visible, .rtools button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.rfoot { font-size: 13px; color: var(--ink-3); margin: 6px 0 0; }
+.rfoot:empty { display: none; }
+#review-session { border: 1px solid var(--rule); border-radius: 12px; padding: 20px 22px; margin: 1.4em 0 2em; background: var(--paper-2); font-family: var(--sans); min-height: 120px; }
+#review-session .ra { margin-left: 0; background: var(--paper); }
+#review-session .rq-q { font-size: 18px; line-height: 1.45; margin: 0.5em 0 0.6em; }
+.rcount { font-size: 14px; color: var(--ink-2); margin: 0 0 0.6em; } .rcount b { color: var(--ink); font-size: 17px; } .rcount span { margin: 0 6px; color: var(--ink-3); }
+.rnote { font-size: 14px; color: var(--ok); margin: 0 0 0.5em; }
+.rtools { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--rule); }
+.rtools button { font-size: 12.5px; color: var(--ink-2); }
+details.solutions { margin: 0.6em 0 1.2em; padding: 10px 14px; border: 1px solid var(--rule); border-radius: 8px; }
+details.solutions ol { margin-top: 0.8em; } details.solutions li p { color: var(--ink); margin: 0 0 0.5em; }
+dl.concepts dt { font-family: var(--sans); font-weight: 600; margin-top: 1.3em; scroll-margin-top: 80px; }
+dl.concepts dt a { color: var(--ink); text-decoration-color: var(--rule); }
+dl.concepts dt .at { font-weight: 400; font-size: 12.5px; color: var(--ink-3); margin-left: 6px; }
+dl.concepts dd { margin: 0.15em 0 0; }
+dl.concepts .also { font-family: var(--sans); font-size: 13px; color: var(--ink-3); margin: 0.2em 0 0; }
+dl.terms dt { scroll-margin-top: 80px; }

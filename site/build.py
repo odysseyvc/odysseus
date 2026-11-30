@@ -13,6 +13,8 @@ Content lives in site/content:
   cover.html           the opening of the book's contents page
   chapters/<slug>.html one chapter body each, as an HTML fragment
   readings.json        the bibliography: every work a chapter may cite, each one checked to exist
+  review/<slug>.json   one per chapter: questions set into the text at the end of a section, to be answered from
+                       memory and met again later, and answers to the chapter's Review problems
   course/*.html        the course built on the book: syllabus, problem sets, labs, project, examination;
                        first line is a comment with "key: value" pairs (order, slug, title, summary)
   log/*.html           one build-log entry each; first line is a comment with
@@ -70,6 +72,7 @@ def page(title, description, body, current=""):
 <link rel="icon" href="{ICON}">
 {FONTS}
 <link rel="stylesheet" href="assets/style.css">
+<script defer src="assets/review.js"></script>
 </head>
 <body>
 <header class="masthead"><div class="masthead-inner">
@@ -79,7 +82,7 @@ def page(title, description, body, current=""):
 {body}
 <footer><div>
 <p>Odysseus is built in the open. Every factual claim on this site carries an evidence grade, and anything not yet run is marked as such.</p>
-<nav aria-label="Footer"><a href="book.html">The book</a><a href="course.html">The course</a><a href="readings.html">Readings</a><a href="what-is-built.html">What is built</a><a href="deploy.html">Run your own</a><a href="evidence.html">How to read the evidence</a></nav>
+<nav aria-label="Footer"><a href="book.html">The book</a><a href="course.html">The course</a><a href="study.html">Study and review</a><a href="concepts.html">Concepts</a><a href="readings.html">Readings</a><a href="what-is-built.html">What is built</a><a href="deploy.html">Run your own</a><a href="evidence.html">How to read the evidence</a></nav>
 </div></footer>
 </body>
 </html>
@@ -130,6 +133,101 @@ def rail(contents, here=None, sections=()):
                 out.append(f'<li class="planned"><span class="n">{ch["n"]}</span> {html.escape(ch["title"])}</li>')
     out.append('</ol></div></div></aside>')
     return "".join(out)
+
+
+def slugify(text):
+    return re.sub(r"[^a-z0-9]+", "-", re.sub(r"<[^>]+>", "", html.unescape(text)).lower()).strip("-")
+
+
+KINDS = {"recall": "Recall", "concept": "Why", "apply": "Apply"}
+
+
+def tags_in(text):
+    return set(re.findall(r"</?([a-z][a-z0-9]*)", text))
+
+
+def load_review(slug, section_ids):
+    """A chapter's questions and answers, checked. Anything out of shape stops the build."""
+    path = CONTENT / "review" / f"{slug}.json"
+    if not path.exists():
+        return {"prompts": [], "solutions": {}}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    seen = set()
+    for q in data.get("prompts", []):
+        where = f'review/{slug}.json: {q.get("id")}'
+        if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", q.get("id", "")) or q["id"] in seen:
+            raise SystemExit(f"{where}: the id is missing, malformed or used twice")
+        seen.add(q["id"])
+        if q.get("after") not in section_ids or q["after"] == "literature":
+            raise SystemExit(f'{where}: is set after a section that does not exist: {q.get("after")}')
+        if q.get("kind") not in KINDS or not q.get("q", "").strip() or not q.get("a", "").strip():
+            raise SystemExit(f"{where}: needs a kind, a question and an answer")
+        if tags_in(q["q"] + q["a"]) - {"code", "em"} or re.search(r"[\u2014\u2013]", q["q"] + q["a"]):
+            raise SystemExit(f"{where}: only <code> and <em> are allowed, and no dash as punctuation")
+    for n, body in data.get("solutions", {}).items():
+        if not n.isdigit() or tags_in(body) - {"p", "ol", "ul", "li", "code", "em"} or re.search(r"[\u2014\u2013]", body):
+            raise SystemExit(f"review/{slug}.json: answer {n} is malformed")
+    return data
+
+
+def set_review(slug, raw, review):
+    """Put each section's questions at the section's end, and the answers under the Review problems."""
+    heads = list(re.finditer(r'<h2 id="([^"]+)">', raw))
+    by_section = {}
+    for q in review["prompts"]:
+        by_section.setdefault(q["after"], []).append(q)
+    for i in range(len(heads) - 1, -1, -1):
+        qs = by_section.get(heads[i].group(1))
+        if not qs:
+            continue
+        end = heads[i + 1].start() if i + 1 < len(heads) else len(raw)
+        for stop in ('<div class="box summary"', '<div class="box exercises"'):
+            at = raw.find(stop, heads[i].end())
+            if at != -1:
+                end = min(end, at)
+        out = ['<aside class="review" aria-label="Questions to answer from memory"><div class="label">From memory '
+               '<a href="study.html#how">how this works</a></div>']
+        for q in qs:
+            out.append(f'<details class="rq" data-id="{slug}:{q["id"]}"><summary><span class="k">{KINDS[q["kind"]]}</span> '
+                       f'<span class="qt">{q["q"]}</span></summary><div class="ra"><p>{q["a"]}</p></div></details>')
+        out.append("</aside>\n\n")
+        raw = raw[:end] + "".join(out) + raw[end:]
+    if review["solutions"]:
+        start = raw.find("<h3>Review</h3>")
+        m = re.compile(r"\s*<ol[^>]*>").match(raw, start + len("<h3>Review</h3>")) if start != -1 else None
+        if not m:
+            raise SystemExit(f"review/{slug}.json: has answers, but the chapter has no Review problems")
+        depth, at = 1, m.end()
+        while depth:
+            nxt = re.compile(r"<(/?)ol\b").search(raw, at)
+            depth += -1 if nxt.group(1) else 1
+            at = nxt.end()
+        at = raw.index(">", at) + 1
+        count = len(re.findall(r"<li\b", raw[m.end():at]))
+        if any(int(n) > count for n in review["solutions"]):
+            raise SystemExit(f"review/{slug}.json: answers a Review problem the chapter does not have")
+        items = "".join(f'<li value="{n}">{body}</li>' for n, body in sorted(review["solutions"].items(), key=lambda kv: int(kv[0])))
+        raw = (raw[:at] + '\n<details class="solutions"><summary>Answers to the review problems</summary>'
+               "<p>Write your own answer first. An answer read before it is attempted teaches little.</p>"
+               f"<ol>{items}</ol></details>" + raw[at:])
+    return raw
+
+
+def set_terms(body, slug, found):
+    """Give every defined term an anchor, and collect (term, definition, chapter, anchor) for the index of concepts."""
+    used = set()
+
+    def one_list(m):
+        def one(t):
+            base = "term-" + (slugify(t.group(1)) or "x")
+            anchor, k = base, 2
+            while anchor in used:
+                anchor, k = f"{base}-{k}", k + 1
+            used.add(anchor)
+            found.append((html.unescape(re.sub(r"<[^>]+>", "", t.group(1))).strip(), t.group(3).strip(), slug, anchor))
+            return f'<dt id="{anchor}">{t.group(1)}</dt>{t.group(2)}<dd>{t.group(3)}</dd>'
+        return m.group(1) + re.sub(r"<dt>(.*?)</dt>(\s*)<dd>(.*?)</dd>", one, m.group(2), flags=re.S) + "</dl>"
+    return re.sub(r'(<dl class="terms">)(.*?)</dl>', one_list, body, flags=re.S)
 
 
 def cross_refs(text, numbers, where):
@@ -206,8 +304,14 @@ def build():
     entries = sorted((read_entry(p) for p in PRIVATE_LOG.glob("*.html")), key=lambda e: int(e[0]["n"])) if "--log" in sys.argv else []
 
     # Chapters
+    prompts, terms, plain = [], [], {}
     for i, (part, ch) in enumerate(written):
         raw = (CONTENT / "chapters" / f'{ch["slug"]}.html').read_text(encoding="utf-8")
+        plain[ch["slug"]] = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", raw)).lower().split())
+        review = load_review(ch["slug"], set(re.findall(r'<h2 id="([^"]+)">', raw)))
+        prompts += [{"id": f'{ch["slug"]}:{q["id"]}', "ch": ch["slug"], "n": ch["n"], "title": ch["title"], "sec": q["after"],
+                     "kind": q["kind"], "q": q["q"], "a": q["a"]} for q in review["prompts"]]
+        raw = set_terms(set_review(ch["slug"], raw, review), ch["slug"], terms)
         body, sections = number_chapter(ch["n"], citations(cross_refs(raw, numbers, ch["slug"]), readings, ch["slug"], used))
         prev_ = written[i - 1][1] if i else None
         next_ = written[i + 1][1] if i + 1 < len(written) else None
@@ -256,11 +360,15 @@ def build():
         private_page = re.sub(r'href="(index|book|deploy|evidence)\.html"', r'href="../site/dist/\1.html"', private_page)
         (PRIVATE_LOG.parent / "log.html").write_text(private_page, encoding="utf-8")
 
+    # Every question in the book, for the review session on the study page
+    (DIST / "assets" / "prompts.js").write_text("window.ODYSSEUS_PROMPTS = " + json.dumps(prompts, ensure_ascii=False) + ";\n", encoding="utf-8")
+
     # The course: syllabus, problem sets, labs, project, examination
-    course = sorted((read_entry(p) for p in (CONTENT / "course").glob("*.html")), key=lambda e: int(e[0]["order"])) if (CONTENT / "course").exists() else []
-    tabs = "".join(f'<a href="{m["slug"]}.html">{html.escape(m.get("tab") or m["title"])}</a>' for m, _ in course) + '<a href="readings.html">Readings</a>'
+    course = sorted((read_entry(p) for p in (CONTENT / "course").glob("*.html")), key=lambda e: (int(e[0]["order"]), e[0]["slug"])) if (CONTENT / "course").exists() else []
+    tabs = "".join(f'<a href="{m["slug"]}.html">{html.escape(m.get("tab") or m["title"])}</a>' for m, _ in course) + '<a href="concepts.html">Concepts</a><a href="readings.html">Readings</a>'
     for meta, body in course:
         body = citations(cross_refs(body, numbers, meta["slug"]), readings, meta["slug"], used)
+        body = body.replace("{{questions}}", str(len(prompts))).replace("{{concepts}}", str(len(terms)))
         here = tabs.replace(f'<a href="{meta["slug"]}.html">', f'<a aria-current="page" href="{meta["slug"]}.html">')
         (DIST / f'{meta["slug"]}.html').write_text(
             page(f'{meta["title"]} | Odysseus', meta.get("summary", ""),
@@ -268,6 +376,28 @@ def build():
                  f'<header class="opener"><div class="part">The course</div><h1>{html.escape(meta["title"])}</h1>'
                  f'<p class="lede">{meta.get("summary", "")}</p></header>{body}</article></main></div>', "course.html"),
             encoding="utf-8")
+
+    # The index of concepts: every defined term, where it is defined, and the other chapters that use it
+    if terms:
+        here = tabs.replace('<a href="concepts.html">', '<a aria-current="page" href="concepts.html">')
+        out = [f'<nav class="coursetabs" aria-label="The course">{here}</nav>',
+               '<header class="opener"><div class="part">The course</div><h1>Concepts</h1>'
+               f'<p class="lede">The {len(terms)} terms the chapters define, in one place. Each links to where it is defined, and lists the other '
+               "chapters in which the term appears, so an idea can be followed across the book instead of only down it. The list is made by the "
+               "program that builds the site: a term appears here because a chapter defines it, and a chapter is listed because the words occur in it.</p></header>",
+               '<dl class="concepts">']
+        for term, meaning, slug, anchor in sorted(terms, key=lambda t: (t[0].lower(), numbers[t[2]])):
+            pattern = re.compile(r"(?<![a-z0-9])" + re.escape(" ".join(term.lower().split())) + r"(?![a-z0-9])")
+            also = [s for s in numbers if s != slug and pattern.search(plain[s])]
+            where = ("Used throughout the book." if len(also) > 12 else
+                     f'Also in {"Chapter" if len(also) == 1 else "Chapters"} ' + ", ".join(f'<a href="{s}.html">{numbers[s]}</a>' for s in also) + ".")
+            meaning = citations(cross_refs(meaning, numbers, "concepts"), readings, "concepts", {})
+            out.append(f'<dt id="{slug}-{anchor}"><a href="{slug}.html#{anchor}">{html.escape(term)}</a> <span class="at">Chapter {numbers[slug]}</span></dt>'
+                       f"<dd>{meaning}" + (f'<p class="also">{where}</p>' if also else "") + "</dd>")
+        out.append("</dl>")
+        (DIST / "concepts.html").write_text(
+            page("Concepts | Odysseus", "Every term the book defines, where it is defined and where else it is used.",
+                 f'<div class="frame plain"><main><article class="text course">{"".join(out)}</article></main></div>', "course.html"), encoding="utf-8")
 
     # The bibliography, with the places each work is cited
     if reading_list:

@@ -48,6 +48,13 @@ def check(slug: str) -> list[str]:
                        ("<h3>Open</h3>", "the Open problem")):
         if need not in text:
             out.append(f"missing {what}")
+    review = ROOT / "review" / f"{slug}.json"
+    if not review.exists():
+        out.append("has no review questions (content/review); the build checks their shape")
+    else:
+        sections = set(re.findall(r'<h2 id="([^"]+)">', text))
+        out += [f'review question {q.get("id")} is set after a section that does not exist: {q.get("after")}'
+                for q in json.loads(review.read_text(encoding="utf-8")).get("prompts", []) if q.get("after") not in sections]
     if len(set(cited)) < 4:
         out.append(f"cites only {len(set(cited))} works; a unit cites at least 4")
     if re.search(r"[—–]", text):

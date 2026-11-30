@@ -141,12 +141,12 @@
         while self._waiting:
             text, chat, images, material, q = self._waiting.popleft()
             self._journal.write("dequeued", q=q)
-            if self._ledger.spent_today() >= self._s.daily_usd:
+            if self._ledger.spent_today() >= self.day_wall():
                 self._journal.write("refused", reason="daily_budget")
-                await chat.send(f"Today's budget of ${self._s.daily_usd:.2f} is used up, so I have not started a message that was waiting.")
+                await chat.send(self._day_full() + ", so I have not started a message that was waiting.")
                 continue
             await self._safely(text, chat, images, material)</code></pre>
-<p>Two details matter. The budget is checked again for each waiting message, because the task in front may have spent the rest of the day's allowance. And each task runs inside <code>_safely</code>, which catches any exception, records it, tells the owner "Something went wrong and I could not finish", and lets the queue carry on. Without that, one crash would silently strand everything behind it.</p>
+<p>Two details matter. The budget is checked again for each waiting message, because the task in front may have spent the rest of the day's allowance. <code>day_wall</code> is the figure at which the owner's own requests stop for the day, and <code>_day_full</code> is the sentence that says so; both are in the table of limits below. And each task runs inside <code>_safely</code>, which catches any exception, records it, tells the owner "Something went wrong and I could not finish", and lets the queue carry on. Without that, one crash would silently strand everything behind it.</p>
 
 <h3>Streaming the reply</h3>
 <p>A reply that takes thirty seconds to appear looks the same as a program that has died. The agent library delivers text in pieces, and the control layer shows them as a draft that grows. Telegram asks for about one message a second per chat, so the drafts are throttled:</p>
@@ -204,12 +204,12 @@
 
 <h3>Limits per task and per day</h3>
 <div class="tablewrap"><table>
-<caption>The three limits, their defaults (from <code>odysseus/config.py</code>) and where each is enforced. The first two are marks with a ceiling four times higher (<code>task_stretch</code>), as the section on marks below explains.</caption>
+<caption>The three limits, their defaults (from <code>odysseus/config.py</code>) and where each is enforced. The first two are marks with a ceiling four times higher (<code>task_stretch</code>), as the section on marks below explains. The day's figure is a mark for the owner's own requests, with a wall four times higher (<code>day_stretch</code>) that the owner can raise in words, and a wall as it stands for work nobody asked for today ({{ch:cost}}).</caption>
 <thead><tr><th>Limit</th><th>Default</th><th>Checked</th><th>What the owner is told</th></tr></thead>
 <tbody>
 <tr><th>Steps in one task</th><td>A mark of 25 model calls; a ceiling of 100</td><td>As each model call arrives</td><td>"I ended this task after 100 steps, the most one task may take."</td></tr>
 <tr><th>Money in one task</th><td>A mark of $0.50; a ceiling of $2.00</td><td>As each model call arrives, from an estimate</td><td>"I ended this task because it reached $2.00, the most one task may cost."</td></tr>
-<tr><th>Money in one day</th><td>$3.00</td><td>Before a task starts, before each queued message, and as each model call arrives</td><td>"Today's budget of $3.00 is used up, so I have not started this." Or, during a task: "I ended this task because today's budget of $3.00 is used up."</td></tr>
+<tr><th>Money in one day</th><td>A mark of $3.00; a wall of $12.00 for the owner's own requests</td><td>Before a task starts, before each queued message, and as each model call arrives</td><td>"Today has reached $12.03, and $12.00 is where I stop and check with you. Say "raise today's limit" and I'll carry on, so I have not started this." During a task the same sentence ends with "What I have so far is above."</td></tr>
 </tbody></table></div>
 <p>The per-task count lives inside the loop in <code>odysseus/agent.py</code>:</p>
 <pre><code>                    # One model call can arrive as several messages sharing an id; count it once.
@@ -252,7 +252,7 @@
 <p>Three decisions sit in these lines. The file is opened in append mode, so nothing written is changed later; it is closed after each line but not forced to the disk, so a line survives a crash of the program and not necessarily a loss of power. Listeners hear of each record as it is written; the spending ledger is one, which is how spending stays current without a second file. And on a hosting service whose log shows in a dashboard, only <code>ECHO_FIELDS</code> (statuses and numbers) are copied there, never queries or message contents. <code>Journal.read</code> skips a line that does not parse, which is what a crash in the middle of a write leaves.</p>
 <p>From this one file the program derives several things it would otherwise have to store separately:</p>
 <ul>
-<li>Spending. The <code>Ledger</code> sums a cost per day from every line, and <code>/status</code> answers from it: <code>"Idle. Spent today: $0.42 of $3.00."</code></li>
+<li>Spending. The <code>Ledger</code> sums a cost per day from every line, and <code>/status</code> answers from it: <code>"Idle. Spent today: $0.42. A day usually comes to $3.00 at most; I stop and check with you at $12.00."</code></li>
 <li>What was interrupted. At start-up, <code>unfinished</code> in <code>odysseus/__main__.py</code> looks for a <code>task_start</code> with no <code>task_end</code> and <code>queued</code> lines with no <code>dequeued</code>, so the owner can be told what was cut off and lost ({{ch:staying-up}}). The 80-character <code>preview</code> in <code>task_start</code> is what makes the notice readable.</li>
 <li>Whether a reply left. A <code>reply</code> line, or an <code>error</code> line saying how many parts went first.</li>
 </ul>
@@ -262,7 +262,10 @@
 <pre><code>        if command == "/status":
             state = "working on a task" if self.busy else "idle"
             ...    # (lines omitted here: any jobs in the background, and how many wait behind them, are added to the state)
-            await chat.send(f"{state.capitalize()}. Spent today: ${self._ledger.spent_today():.2f} of ${self._s.daily_usd:.2f}.")
+            await chat.send(f"{state.capitalize()}. Spent today: ${self._ledger.spent_today():.2f}"
+                            ...    # (omitted here: what long jobs the owner approved have cost today, if anything)
+                            f". A day usually comes to ${self._s.daily_usd:.2f} at most; "
+                            f"I stop and check with you at ${self.day_wall():.2f}.")
             return</code></pre>
 <p>The same pattern serves <code>/memory</code> and <code>/forget</code>, <code>/schedule</code> and <code>/cancel</code> with an id, <code>/watches</code> and <code>/unwatch</code>, <code>/apps</code>, <code>/browser</code>, <code>/new</code> (a fresh conversation, refused while a task runs) and <code>/help</code>. Matched before the busy check, they are answered at once even during a long task. They also let the owner inspect and correct the assistant's state without its cooperation: <code>/memory</code> shows the stored entries, not the model's account of them.</p>
 

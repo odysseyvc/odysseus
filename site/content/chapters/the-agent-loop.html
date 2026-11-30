@@ -106,6 +106,7 @@ PRICES = {
     # The SDK is about to condense the conversation. What was shown at the start may not
     # survive that, so the memory is shown again with the next message.
     self._blank = True
+    self.compacted = True       # the conversation reads this after the task, to offer for saving what the owner said (conversation.py)
     self._journal.write("compact")
     return {}</code></pre>
 <p><span class="g u">Not tested</span> Compaction has not happened in a live conversation; this path has been exercised only by a test that sends the signal by hand.</p>
@@ -189,9 +190,11 @@ PRICES = {
         resume=self.session_id,            # after a restart of the client, carry the conversation on
         # The agent library writes a transcript of every run. It is kept inside the data folder for every agent
         # (conversation, routines, triage), so that mail text never ends up in a folder nobody chose.
-        env={"ANTHROPIC_API_KEY": self._s.anthropic_api_key, "CLAUDE_CONFIG_DIR": str(self._transcripts.resolve())},
+        env={"ANTHROPIC_API_KEY": self._s.anthropic_api_key, "CLAUDE_CONFIG_DIR": str(self._transcripts.resolve()),
+             "ENABLE_TOOL_SEARCH": "true" if self._on_demand else "false",      # said outright, so that the library's default cannot change it
+             ...},    # (omitted here: an hour-long cache for the agent that keeps a conversation going, when the owner has switched it on)
     )</code></pre>
-<p>Four lines do the restricting. <code>tools=[]</code> asks for none of the library's built-in tools. <code>strict_mcp_config</code> and <code>setting_sources=[]</code> stop the library picking up tool servers or settings that happen to be configured on the machine it runs on. <code>allowed_tools</code> lists the tools that may run without consulting the policy, and <code>can_use_tool</code> names the function consulted about everything else. The rest turn on live previews, the compaction signal, resumption and a transcript folder of the system's choosing. Without the four, the agent would inherit a shell and a file editor, and whatever else was configured on the server.</p>
+<p>Four lines do the restricting. <code>tools=[]</code> asks for none of the library's built-in tools. <code>strict_mcp_config</code> and <code>setting_sources=[]</code> stop the library picking up tool servers or settings that happen to be configured on the machine it runs on. <code>allowed_tools</code> lists the tools that may run without consulting the policy, and <code>can_use_tool</code> names the function consulted about everything else. The rest turn on live previews, the compaction signal, resumption and a transcript folder of the system's choosing, and say outright that the library's own tool for looking a tool up is off unless the owner has switched it on. The lines for other things the owner can switch on are left out of the excerpt. Without the four, the agent would inherit a shell and a file editor, and whatever else was configured on the server.</p>
 <h3>The policy</h3>
 <p>The policy in its smallest form is in the same file:</p>
 <pre><code>def make_policy(allowed: frozenset[str]):
