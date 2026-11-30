@@ -124,13 +124,15 @@ class Sim(World):
         self.tick()
 
     # --- other people ---------------------------------------------------------------
-    def deliver(self, sender: str, subject: str, body: str, thread: str | None = None) -> str:
-        """Somebody sends the owner an email. It arrives now."""
+    def deliver(self, sender: str, subject: str, body: str, thread: str | None = None, labels: tuple = ("INBOX", "UNREAD")) -> str:
+        """Somebody sends the owner an email. It arrives now. `labels` is how the mailbox itself filed it."""
         self._n += 1
         mid = f"n{self._n:03d}"
         self.mail.append({"id": mid, "thread": thread or f"t{mid}", "from": sender, "date": self.clock.t, "unread": True, "subject": subject, "body": body})
         for listener in self.mail_listeners:
-            listener({"id": f"ev-{mid}", "trigger_slug": "GMAIL_NEW_GMAIL_MESSAGE", "payload": {"sender": sender, "subject": subject, "message_text": body, "message_id": mid}})
+            listener({"id": f"ev-{mid}", "trigger_slug": "GMAIL_NEW_GMAIL_MESSAGE",
+                      "payload": {"sender": sender, "subject": subject, "message_text": body, "message_id": mid, "thread_id": thread or f"t{mid}",
+                                  "label_ids": list(labels)}})
         return mid
 
     def others_move(self, event_id: str, start: datetime) -> None:

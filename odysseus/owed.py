@@ -59,6 +59,9 @@ class Owed:
         self._path, self._journal, self._send, self._now = Path(path), journal, send, now
         self._messages, self._my_address, self._zone, self._on_delivered, self._sleep = messages, my_address, zone, on_delivered, sleep
         self._changes: list[str] = []
+        # Lines from elsewhere for the day's message: mail that looked as if it needs the owner but was not worth an
+        # interruption (urgent.py). A function that hands them over once; set where the program is assembled.
+        self.extra: Callable[[], list[str]] | None = None
 
     # --- kept on disk -------------------------------------------------------------------
     def _read(self) -> dict[str, Any]:
@@ -187,7 +190,13 @@ class Owed:
             mail = mail[:MOST_MAIL]
         except Exception as e:
             self._journal.write("error", where="owed.mail", error=type(e).__name__)
-        if not (mine or theirs or mail):
+        noticed: list[str] = []
+        if self.extra is not None:
+            try:
+                noticed = [str(x) for x in self.extra()][:20]
+            except Exception as e:
+                self._journal.write("error", where="owed.extra", error=type(e).__name__)
+        if not (mine or theirs or mail or noticed):
             return ""
         for e in raised:
             e["raised"] = today.isoformat()
@@ -202,7 +211,12 @@ class Owed:
             parts.append("You are waiting for:\n" + "\n".join(theirs))
         if mail:
             parts.append("No reply yet to what you sent:\n" + "\n".join(f"- {m['to']}, {m['days']} days ago, subject \"{m['subject']}\"" for m in mail))
-        self._journal.write("owed", action="digest", mine=len(mine), theirs=len(theirs), mail=len(mail))
+        if noticed:
+            # Each line is the program's reading of a stranger's mail, so it is said as that.
+            parts.append("Mail that may need you, as I read it:\n" + "\n".join(noticed))
+        self._journal.write("owed", action="digest", mine=len(mine), theirs=len(theirs), mail=len(mail), **({"noticed": len(noticed)} if noticed else {}))
+        if not (mine or theirs or mail):
+            return "\n\n".join(parts)
         return "Open loops today.\n\n" + "\n\n".join(parts) + "\n\nTell me which are done, or ask me to draft a nudge."
 
     async def tell(self) -> bool:

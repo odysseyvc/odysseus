@@ -426,6 +426,16 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     me.closers += [r.runner.close for r in item_readers]
     instructions += "\n\n" + batch_mod.PROMPT
 
+    # A kept file put into a folder of the owner's Google Drive (drive.py): a receipt beside its row, a deck the owner wants
+    # kept. It needs the connector, and it reaches nobody, so under the owner's choice to be asked less it runs and is reported.
+    drive = None
+    if connector is not None and anyapp is not None:
+        from . import drive as drive_mod
+        drive = drive_mod.DriveFiles(connector, journal, shelf, anyapp)
+        drive.auto = not settings.ask_every_change
+        drive.add_rules(gate)
+        instructions += "\n\n" + drive_mod.PROMPT
+
     # What is owed (owed.py): promises and waits the owner states, mail nobody answered, and one message a day about them.
     from . import owed as owed_mod
     from .tools import _after_reading
@@ -443,7 +453,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                                 peers=peer_tools, skills=skills, portfolio=portfolio, reviewer=reviewer,
                                 manage=(said.handler(run_command, journal, host, later=lambda text: late["c"].after_task.append(text)), said.schema(host)),
                                 web=Web(shared.exa, journal, gate.taint) if getattr(shared, "exa", None) is not None else None,
-                                batches=batches, owed=owed)
+                                batches=batches, owed=owed, drive=drive)
     runner = AgentRunner(settings, journal, tools_for_a_conversation(), gate=gate, system_prompt=instructions, persist=True)
     # More agents with the same tools, the same instructions and the same gate, each for one job at a time in the background:
     # a deck sent by itself, a document read from a link, a filing approved from a question. They keep no conversation.
@@ -553,12 +563,18 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
 
     # Routines run on their own agent, which can only read. In a private chat the chat id is the user's id.
     reads_too = (("pipeline_review",) if reviewer is not None else ()) + ("portfolio_show",)
+    # The owner's own sheets, documents and files, to read and never to change (anyapp.Unattended). Each agent has its own
+    # count of reads.
+    routine_files = anyapp.unattended() if anyapp is not None else None
     run_routine = make_routine_runner(settings, journal, make_tool_server(search, journal, memory, read_only=True, apps=apps, attio=attio,
-                                                                           services=services, portfolio=portfolio, reviewer=reviewer),
-                                      memory, now, with_apps=apps is not None, services=services, attio=attio, extra_tools=reads_too)
+                                                                           services=services, portfolio=portfolio, reviewer=reviewer,
+                                                                           own_files=routine_files),
+                                      memory, now, with_apps=apps is not None, services=services, attio=attio, extra_tools=reads_too,
+                                      own_files=routine_files)
     scheduler = Scheduler(schedule, notify, journal, ledger, settings.daily_usd,
                           run_routine, now=now, on_delivered=conversation.record_delivery,
-                          fallback=telegram if on_whatsapp else None, history_file=settings.data_dir / "routine_history.json")     # WhatsApp refuses messages outside its 24-hour window
+                          fallback=telegram if on_whatsapp else None, history_file=settings.data_dir / "routine_history.json",     # WhatsApp refuses messages outside its 24-hour window
+                          append=batch_rows)      # for a routine the owner allowed to add rows to one spreadsheet (schedule.py)
 
     # A brief before each meeting with someone outside the firm (brief.py). It is written by the main model on a
     # read-only agent of its own, so that it never waits behind a routine and is worth reading.
@@ -566,10 +582,11 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     if apps is not None and settings.meeting_briefs:
         from .brief import SUGGEST_AGAIN_DAYS, Briefer
         from .search import make_search_handler
+        brief_files = anyapp.unattended() if anyapp is not None else None
         brief_runner = make_routine_runner(settings, journal, make_tool_server(search, journal, memory, read_only=True, apps=apps, attio=attio,
-                                                                                services=services),
+                                                                                services=services, own_files=brief_files),
                                            memory, now, with_apps=True, services=services, attio=attio, model=settings.model,
-                                           program_tasks=True)
+                                           program_tasks=True, own_files=brief_files)
         briefer = Briefer(apps.events_between, brief_runner, notify.send, journal, ledger, settings.daily_usd, now=now,
                           state_file=settings.data_dir / "briefed.json", search=make_search_handler(search, journal), taint=gate.taint,
                           on_delivered=conversation.record_delivery,
@@ -580,9 +597,16 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     if watches is not None:
         # Its own read-only agent, so that a check of an incoming email never waits behind a routine or the conversation.
         triage = make_triage_runner(settings, journal, make_tool_server(search, journal, memory, read_only=True, apps=apps, mail_only=True), now)
+        # Mail that needs the owner soon, noticed without a watch (urgent.py): one more fixed question in the same check.
+        # What it keeps for later goes into the evening's message (owed.py).
+        from .urgent import Urgent
+        urgent = Urgent(settings.data_dir / "urgent.json", journal, now, settings.urgent_per_day, settings.urgent_within_days,
+                        my_address=apps.my_address) if apps is not None else None
+        if urgent is not None and urgent.on:
+            owed.extra = urgent.evening
         watcher = box["watcher"] = Watcher(watches, ComposioTriggers(settings.composio_api_key, f"odysseus-{settings.owner_id}"), triage, notify,
                                            journal, ledger, settings.daily_usd, now=now, on_delivered=conversation.record_delivery,
-                                           on_read=lambda text: (gate.taint.add(text), tracing.hide(text)))
+                                           on_read=lambda text: (gate.taint.add(text), tracing.hide(text)), urgent=urgent)
         # While anything is being watched, keep the stream of events open: try again every minute if it cannot be
         # opened, and tell the owner if it stays closed.
         me.tasks.append(asyncio.create_task(watcher.keep_listening(asyncio.get_running_loop())))

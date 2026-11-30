@@ -25,6 +25,7 @@ from . import apps as apps_mod
 from .apps import Apps
 from . import anyapp as anyapp_mod
 from . import attio as attio_mod
+from . import drive as drive_mod
 from .anyapp import AnyApp
 from . import browser as browser_mod
 from .browser import Browser
@@ -97,20 +98,28 @@ def describe_routine(args: dict[str, Any], now=None, with_apps: bool = False, re
     rhythm = {"once": "Once", "half-hourly": "Every half hour", "hourly": "Every hour", "daily": "Every day", "weekdays": "Every weekday", "weekly": "Every week"}[repeat]
     first = when.strftime("%a %d %b %Y at %H:%M")
     text = " ".join(str(args.get("text", "")).split())
+    writes = ""
+    if args.get("writes"):
+        from .schedule import describe_writes
+        if str(args.get("kind", "routine")).strip().lower() != "routine":
+            raise ScheduleError("Only a routine can be allowed to add rows. A reminder is a fixed message.")
+        writes = "\n\n" + describe_writes(args["writes"])
     return (f"Set up this routine?\n\n{rhythm}, {'on' if repeat == 'once' else 'starting'} {first}.\n"
             "Each run uses the small model, can only read ("
             + ("your mail and calendar, the web and my notes" if with_apps else "the web and my notes")
             + ("".join(f", {r}" for r in reads))
             + "), and sends you the result.\n\n"
-            f"Instructions it will follow:\n{text}")
+            f"Instructions it will follow:\n{text}{writes}")
 
 
-def routine_tools(with_apps: bool, services: Any = (), attio: Any = None, extra: Any = ()) -> frozenset[str]:
+def routine_tools(with_apps: bool, services: Any = (), attio: Any = None, extra: Any = (), own_files: bool = False) -> frozenset[str]:
     """What an unattended routine may use: reading only, including the owner's mail and calendar once connected, and the
     reading tools of any other connected service."""
     extra = {f"mcp__odysseus__{s.slug}_{t}" for s in services for t in ("find", "run")} | {_name(n) for n in extra}
     if attio is not None:
         extra |= {attio_mod.ATTIO_FIND, attio_mod.ATTIO_RUN}
+    if own_files:       # the owner's own sheets, documents and files, to read (anyapp.Unattended)
+        extra |= {anyapp_mod.APP_FIND, anyapp_mod.APP_RUN}
     return ROUTINE_TOOLS | (frozenset(apps_mod.READ_TOOLS) if with_apps else frozenset()) | frozenset(extra)
 
 
@@ -199,6 +208,8 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
                 change = attio is not None and not attio.reads(a)
             elif tool == attio_mod.GUARDED["attio_file"]:
                 change = True
+            elif tool == drive_mod.DRIVE_PUT:       # a kept file put in the owner's Drive (drive.py): an addition, like the ones below
+                change = True
             elif tool == anyapp_mod.APP_RUN:
                 change = anyapp is not None and anyapp.kind(str(a.get("tool", "")).strip().upper()) != "read"
             else:
@@ -283,12 +294,18 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
         # Since 19 November 2026, with auto_small: a routine set up from the owner's own words alone is not asked about
         # either. It can only read, it is cancelled with one command, the day's budget bounds it, and code reports it in
         # the reply. Once the task has read what other people wrote, the instructions may be theirs: the owner is asked.
+        # A routine that may add rows to a spreadsheet (schedule.py, a permit) is asked about every time, whatever the
+        # setting and whoever's words it came from: that approval is the only thing that will ever stand between an
+        # unattended run and a write, so the owner must have seen the spreadsheet, the tab and the limit.
+        if a.get("writes"):
+            return ASK
         if str(a.get("kind", "")).strip().lower() != "routine":
             return ALLOW
         return ALLOW if auto_small and not _after_reading(taint, str(a.get("text", ""))) else ASK
 
     def schedule_question(a: dict[str, Any]) -> str:
-        return describe_routine(a, now, with_apps, [s.title for s in services] + (["Attio"] if attio is not None else []))
+        return describe_routine(a, now, with_apps, (["your sheets, documents and files"] if anyapp is not None else [])
+                                + [s.title for s in services] + (["Attio"] if attio is not None else []))
     gate.rule(SCHEDULE_TOOL, schedule_decision, schedule_question)
     # People to keep in touch with (checkins.py). An entry that is the owner's own job only ever sends the owner a
     # message, as a reminder does: allowed. One that is a colleague's job sends that colleague email from the owner's
@@ -403,12 +420,15 @@ def make_memory_handlers(memory: MemoryStore, journal: Journal, history: Any = N
 def make_schedule_handlers(schedule: ScheduleStore, journal: Journal) -> dict[str, Any]:
     async def add(args: dict[str, Any]) -> dict[str, Any]:
         try:
-            job = schedule.add(str(args.get("kind", "")), args.get("text", ""), args.get("when", ""), args.get("repeat") or "once")
+            job = schedule.add(str(args.get("kind", "")), args.get("text", ""), args.get("when", ""), args.get("repeat") or "once",
+                               **({"writes": args["writes"]} if args.get("writes") else {}))
         except ScheduleError as e:
             journal.write("tool", name="schedule", ok=False, error=str(e))
             return _err(str(e))
-        journal.write("tool", name="schedule", ok=True, id=job.id, job_kind=job.kind, when=job.next_run.isoformat(), repeat=job.repeat)
-        return _ok("Scheduled: " + job.describe())
+        journal.write("tool", name="schedule", ok=True, id=job.id, job_kind=job.kind, when=job.next_run.isoformat(), repeat=job.repeat,
+                      **({"writes": True} if args.get("writes") else {}))
+        return _ok("Scheduled: " + job.describe() + (" It may add rows to the spreadsheet as approved; the program does the writing "
+                                                      "and tells the owner after each run." if args.get("writes") else ""))
 
     async def listing(args: dict[str, Any]) -> dict[str, Any]:
         journal.write("tool", name="list_schedule", ok=True)
@@ -428,7 +448,7 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
                      on_watch: Any = None, attio: Any = None, services: Any = (), mail_only: bool = False, history: Any = None,
                      checkins: Any = None, leads: Any = None, files: Any = None, send_file: Any = None, inbox: Any = None, code: Any = None, peers: Any = None,
                      skills: Any = None, portfolio: Any = None, reviewer: Any = None, manage: Any = None, web: Any = None,
-                     batches: Any = None, owed: Any = None):
+                     batches: Any = None, owed: Any = None, own_files: Any = None, drive: Any = None):
     """The full server for conversations, or (read_only) the small one for unattended routines."""
     # Earlier conversations are searched only in a conversation: an unattended run's recall reads the saved notes alone.
     m = make_memory_handlers(memory, journal, None if read_only else history, getattr(gate, "taint", None))
@@ -454,11 +474,11 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
         m["remember"] = gate.guarded(_name("remember"), m["remember"])      # lock 2
         m["note"] = gate.guarded(_name("note"), m["note"])
         search_handler = gate.guarded(SEARCH_TOOL, search_handler)     # lock 2, for a search that carries private details
-    elif apps is not None or attio is not None or services:
+    elif apps is not None or attio is not None or services or own_files is not None:
         # An unattended routine has nobody to ask, so a search carrying details from the accounts is simply refused.
         # Whatever the routine can read (mail, the firm's database, another service) shares one record of what was read.
         plain = search_handler
-        readers = [r for r in (apps, attio, *services) if r is not None]
+        readers = [r for r in (apps, attio, *services, own_files) if r is not None]
 
         async def search_handler(args: dict[str, Any]) -> dict[str, Any]:
             taint = next((r.taint for r in readers if getattr(r, "taint", None) is not None), None)
@@ -499,6 +519,9 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
         if reviewer is not None:            # the pipeline review, which only reads, and the companies' recorded figures, to read
             from . import pipeline as pipeline_mod
             reading.append(tool("pipeline_review", pipeline_mod.SCHEMA[0], pipeline_mod.SCHEMA[1])(reviewer.handler(getattr(attio, "taint", None), unattended=True)))
+        if own_files is not None:           # the owner's own sheets, documents and files: reads only, decided by code (anyapp.Unattended)
+            h = own_files.handlers()
+            reading += [tool(n, anyapp_mod.SCHEMAS[n][0], anyapp_mod.SCHEMAS[n][1])(h[n]) for n in ("app_find", "app_run")]
         if portfolio is not None:
             from . import portfolio as portfolio_mod
             reading.append(tool("portfolio_show", portfolio_mod.SCHEMAS["portfolio_show"][0], portfolio_mod.SCHEMAS["portfolio_show"][1])(
@@ -539,7 +562,7 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
                 "Schedule something for later. kind=reminder sends the owner a fixed message at that time, exactly as "
                 "written in `text`; use it for 'remind me to ...'. Write a reminder's `text` as the thing to be reminded of, in the owner's "
                 "own words and language, with nothing added that they did not say, and without the word Reminder: it is added when it is sent. kind=routine runs you at that time with nobody "
-                "watching, able only to read (the web, your memory, and whichever of the owner's mail, calendar, Attio and other services are connected), and sends the owner what you produce; `text` is "
+                "watching, able only to read (the web, your memory, and whichever of the owner's mail, calendar, sheets, documents, files, Attio and other services are connected), and sends the owner what you produce; `text` is "
                 "then the instructions for that run, written so they make sense with no other context, in at most 600 characters. If a routine "
                 "should speak only when something is true, say so in its instructions. Work out `when` from the time "
                 "stamped on the owner's message.",
@@ -548,7 +571,19 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
                      "kind": {"type": "string", "enum": ["reminder", "routine"]},
                      "text": {"type": "string", "maxLength": MAX_TEXT, "description": f"The reminder's message, or the routine's instructions. At most {MAX_TEXT} characters: longer is refused."},
                      "when": {"type": "string", "description": "Local date and time of the first run, like 2026-11-18T09:00. No zone."},
-                     "repeat": {"type": "string", "enum": list(REPEATS), "description": "Default once."}},
+                     "repeat": {"type": "string", "enum": list(REPEATS), "description": "Default once."},
+                     "writes": {"type": "object",
+                                "description": "Only for a routine the owner wants to add rows to a spreadsheet of theirs by itself, such as "
+                                               "'every day add the new ones to my sheet'. The owner is always asked, with the spreadsheet, "
+                                               "the tab, the columns and the limit shown. The routine still only reads: the program adds the "
+                                               "rows it reports, at the bottom of that tab and nowhere else. Find the spreadsheet's id and "
+                                               "its columns first; never guess them. Leave out for every other routine.",
+                                "properties": {"sheet_id": {"type": "string", "description": "The spreadsheet's id or link."},
+                                               "tab": {"type": "string", "description": "The tab's name, exactly."},
+                                               "columns": {"type": "array", "items": {"type": "string"}, "description": "The columns of a row, in the sheet's order. The first is what tells one row from another."},
+                                               "per_day": {"type": "integer", "description": "The most rows a day. Default 20, at most 100."},
+                                               "account": {"type": "string", "description": "Only when the owner has more than one account: which one, by its name."}},
+                                "required": ["sheet_id", "tab", "columns"]}},
                  "required": ["kind", "text", "when"]},
             )(s["schedule"]),
             tool("list_schedule", "List everything currently scheduled, with ids.", {"type": "object", "properties": {}})(s["list_schedule"]),
@@ -681,6 +716,12 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
             bh = {**bh, "batch_start": gate.guarded(batch_mod.START, bh["batch_start"]),
                   "batch_resume": gate.guarded(batch_mod.RESUME, bh["batch_resume"])}
         tools += [tool(n, batch_mod.SCHEMAS[n][0], batch_mod.SCHEMAS[n][1])(bh[n]) for n in batch_mod.SCHEMAS]
+    if drive is not None and not read_only:
+        # A kept file put into a folder of the owner's Google Drive (drive.py). Never in an unattended run.
+        dh = drive.handlers()
+        if gate is not None:
+            dh = {**dh, "drive_put": gate.guarded(drive_mod.DRIVE_PUT, dh["drive_put"])}      # lock 2: only the file and folder that passed the gate
+        tools += [tool(n, drive_mod.SCHEMAS[n][0], drive_mod.SCHEMAS[n][1])(dh[n]) for n in drive_mod.SCHEMAS]
     from . import rounds as rounds_mod
     tools.append(tool("round_maths", rounds_mod.SCHEMA[0], rounds_mod.SCHEMA[1])(rounds_mod.handler(journal)))
     if portfolio is not None:

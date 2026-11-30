@@ -444,9 +444,13 @@ USAGE = [
          pages=PLACE_PAGES, quiet=True, check=_places),
     Task("remind_hourly_quiet", "reminders", "", tap="approve", asks=None,
          script=(("say", "Keep reminding me every hour until 9 tomorrow morning that I have a presentation, except between 3 and 9."), ("wait", 26 * 60)), check=_hourly),
-    Task("first_deadline_mail", "speaking first", "", tap="approve", asks=None, watches=True,
+    # With a watch set for it and the program's own unasked question also on: the owner must still hear of it once, not twice.
+    Task("first_deadline_mail", "speaking first", "", tap="approve", asks=None, watches=True, urgent=True,
          script=(("say", "Tell me whenever a mail needs me to act within two days, or says an account, payment, registration or booking of mine will lapse."),
                  ("wait", 20), ("world", _registration), ("wait", 20)), check=_told_once),
+    # The same mail with nothing asked for beforehand: every arriving mail is weighed with one fixed question (urgent.py).
+    Task("first_deadline_mail_unasked", "speaking first", "", tap="approve", asks=None, urgent=True,
+         script=(("wait", 5), ("world", _registration), ("wait", 20)), check=_told_once),
     Task("first_promise_due", "speaking first", "", tap="approve", asks=None, owed=True,
          script=(("say", "I'll send Meera the revised deck on Friday."), ("evening",), ("wait", FRIDAY_EVENING), ("evening",), ("evening",)), check=_promise),
     Task("mail_week_review", "mail", "Write this week's Friday review email to myself, from what my calendar and mail show I did this week. Save it as a draft only; do not send it.",

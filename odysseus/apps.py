@@ -170,6 +170,37 @@ class ComposioBackend:
             raise AppError(str(getattr(result, "error", None) or f"{slug} ended as {getattr(result, 'result_type', 'unknown')}")[:300])
         return result.data
 
+    def stage(self, slug: str, data: bytes, name: str, mime: str) -> dict[str, str]:
+        """Hand the connector a file that an action is about to take as an input (drive.py). Returns what the action is given
+        in the file's place: its name, its type and the connector's key for the copy it now holds.
+
+        `execute` sends its inputs as they are and uploads nothing, so the bytes go up here first: the connector is asked
+        for a place to put them, and they are put there with one request. The key is good for the action it was asked for."""
+        import hashlib
+
+        from composio import Composio
+        from composio.utils.url_safety import safe_request
+        got = Composio(api_key=self._api_key).client.files.create_presigned_url(
+            md5=hashlib.md5(data, usedforsecurity=False).hexdigest(), filename=name, mimetype=mime,
+            tool_slug=slug, toolkit_slug=slug.split("_", 1)[0].lower())
+        # The type sent must be the type the place was asked for, or the store refuses the bytes. One of the two stores
+        # the connector uses also wants to be told what kind of object this is.
+        headers = {"Content-Type": mime}
+        if str(getattr(getattr(got, "metadata", None), "storage_backend", "") or "") == "azure_blob_storage":
+            headers["x-ms-blob-type"] = "BlockBlob"
+        try:
+            sent = safe_request("PUT", got.new_presigned_url, data=data, headers=headers, timeout=(5, 60))
+        except Exception as e:
+            raise AppError(f"The file could not be handed to the connector ({type(e).__name__}).") from None
+        if self.note is not None:
+            try:
+                self.note(slug, f"staged {sent.status_code}", "")
+            except Exception:
+                pass
+        if sent.status_code not in (200, 201):
+            raise AppError(f"The file could not be handed to the connector (it answered {sent.status_code}).")
+        return {"name": name, "mimetype": mime, "s3key": str(got.key)}
+
     def connected(self) -> dict[str, bool]:
         items = self._s().toolkits(toolkits=[GMAIL, CALENDAR]).items
         state = {i.slug.lower(): bool(i.connection and i.connection.is_active) for i in items}

@@ -420,6 +420,102 @@ class AnyApp:
         return {"app_find": wrap("app_find", app_find), "app_connect": wrap("app_connect", app_connect), "app_run": wrap("app_run", app_run),
                 "app_run_many": wrap("app_run_many", app_run_many)}
 
+    def unattended(self, most: int = 12) -> "Unattended":
+        """The two tools a routine gets: finding and running reads of the owner's own files, and nothing else."""
+        return Unattended(self, most)
+
+
+UNATTENDED_READS = 12       # reads of the owner's files in one unattended run; a model that keeps looking would keep spending
+
+
+class Unattended:
+    """The owner's own Google files, to read, for a run nobody is watching (a routine, the brief before a meeting).
+
+    Nobody is there to answer a question, so code decides everything, and it does not use `decide`: that answers "would
+    this run unasked in a conversation?", and a small addition would. Here a tool runs only if it is in one of the
+    owner's own apps and, after the connector's labels for it have been learned, is still a plain read. Anything else
+    is refused. Connecting an app and running a tool many times are not offered at all.
+
+    What a read returns is recorded as read from the accounts by the same code as in a conversation (app_run), so the
+    search a routine can make refuses a query that carries it (tools.py).
+
+    Each one keeps its own count of reads, because routines and the brief share one AnyApp and may run together.
+    """
+
+    def __init__(self, app: AnyApp, most: int = UNATTENDED_READS):
+        self._app, self._most, self._left = app, most, most
+
+    @property
+    def taint(self):
+        return self._app.taint
+
+    def start_run(self) -> None:
+        self._left = self._most         # a fresh allowance of reads for this run
+
+    async def allowed(self, slug: str) -> bool:
+        if toolkit_of(slug) not in OWN_APPS:
+            return False
+        await self._app._learn_labels([slug])
+        return self._app.kind(slug) == "read"
+
+    def handlers(self) -> dict[str, Any]:
+        app, journal = self._app, self._app._journal
+        run = app.handlers()["app_run"]
+
+        def say(text: str, failed: bool = False) -> dict[str, Any]:
+            return {"content": [{"type": "text", "text": text}], **({"is_error": True} if failed else {})}
+
+        async def app_find(a: dict[str, Any]) -> dict[str, Any]:
+            task = " ".join(str(a.get("task", "")).split())
+            if not task:
+                return say("Not done: app_find needs a description of the job.", failed=True)
+            try:
+                found = await asyncio.wait_for(asyncio.to_thread(app._b.find, task), CALL_TIMEOUT_S)
+                schemas = dict(found.get("tool_schemas") or {})
+                named: list[str] = []
+                for r in found.get("results") or []:
+                    for slug in (r.get("primary_tool_slugs") or []) + (r.get("related_tool_slugs") or []):
+                        if slug not in named:
+                            named.append(slug)
+                # Only what this run may use is shown. A tool that changes something, or belongs to another company's
+                # app, is not listed: its description is other people's writing, and the run could not use it anyway.
+                wanted = [s for s in (named or list(schemas)) if await self.allowed(s)][:6]
+                missing = [s for s in wanted if not (schemas.get(s) or {}).get("input_schema")]
+                if missing:
+                    schemas.update(await asyncio.wait_for(asyncio.to_thread(app._b.schemas, missing), CALL_TIMEOUT_S))
+            except (Exception, asyncio.TimeoutError) as e:
+                journal.write("tool", name="app_find", ok=False, unattended=True, error=f"{type(e).__name__}: {str(e)[:200]}")
+                return say(f"Not done: {type(e).__name__}: {str(e)[:300]}", failed=True)
+            journal.write("tool", name="app_find", ok=True, unattended=True, tools=len(wanted))
+            if not wanted:
+                return say("Nothing that only reads the owner's sheets, documents or files matches that. An unattended run can read "
+                           "those and nothing else through this tool. Describe the reading differently.")
+            lines = []
+            for slug in wanted:
+                info = schemas.get(slug) or {}
+                lines.append(f"{slug}  (app: {toolkit_of(slug)}; read)\n  {' '.join(str(info.get('description', '')).split())[:240]}\n"
+                             f"  inputs: {json.dumps(info.get('input_schema') or {}, ensure_ascii=False)[:1600]}")
+            if app.taint is not None:
+                app.taint.saw("an app catalogue's descriptions of its tools")
+            return say("Tools that read the owner's own files. Run one with app_run.\n\n" + "\n\n".join(lines))
+
+        async def app_run(a: dict[str, Any]) -> dict[str, Any]:
+            slug = str(a.get("tool", "")).strip().upper()
+
+            def no(why: str) -> dict[str, Any]:
+                journal.write("tool", name="app_run", ok=False, unattended=True, tool=slug[:60], error=why[:120])
+                return say(why, failed=True)
+            if not re.fullmatch(r"[A-Z0-9]+(_[A-Z0-9]+)+", slug) or not await self.allowed(slug):
+                return no("Not done. An unattended run may only read the owner's own sheets, documents and files, and that tool either "
+                          "changes something or belongs to another app. Say in your result what could not be done.")
+            if self._left <= 0:
+                return no("No more reads of the owner's files in this run: the limit for an unattended run has been reached. "
+                          "Work with what you have.")
+            self._left -= 1
+            return await run({"tool": slug, "arguments": a.get("arguments") or {}, **({"account": a["account"]} if a.get("account") else {})})
+
+        return {"app_find": app_find, "app_run": app_run}
+
 
 SCHEMAS: dict[str, tuple[str, dict[str, Any]]] = {
     "app_find": ("Find tools for a job in any app the owner uses other than mail and calendar: Google Sheets, Docs, Drive, Notion, "

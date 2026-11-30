@@ -21,6 +21,14 @@ two means it is sent twice, never lost.
 
 Times are local wall-clock times without a zone ("2026-11-18T09:00"), taken from
 the same clock that stamps the owner's messages.
+
+A routine may carry one standing permission, a permit: to add rows at the bottom of one
+tab of one spreadsheet of the owner's. The owner approves it once, when the routine is set
+up, with the spreadsheet, the tab, the columns and the most rows a day in the question.
+The routine itself still can only read. It ends its reply with the rows as data, and code
+here checks them against the permit and makes the one write. So what the routine read on
+the web can change what a row says, and nothing else: not where it goes, not how many,
+not whether anything is edited or removed.
 """
 from __future__ import annotations
 
@@ -43,6 +51,15 @@ MAX_TEXT = 600
 NO_REPLY = "NO_REPLY"       # what a routine answers when there is nothing worth sending
 LATE_AFTER = timedelta(minutes=5)
 RETRY_AFTER = (timedelta(minutes=1), timedelta(minutes=5), timedelta(minutes=15), timedelta(minutes=30))
+ROWS_A_DAY = 20             # what a permit allows when the owner named no number
+MOST_ROWS_A_DAY = 100       # the most a permit may allow
+PERMIT_COLUMNS = 12
+SAME_ROW_DAYS = 30          # a row whose first cell was added in the last so many days is not added again
+PERMIT_FAILS = 3            # after this many runs in a row whose write failed, the permit is switched off and the owner told
+ROWS_MARK = "ROWS"
+ROWS_PROMPT = """
+
+ROWS FOR THE OWNER'S SPREADSHEET (this part is added by the program). The owner has allowed this routine to add rows to one spreadsheet of theirs. You do not write there yourself: the program does, from your reply. After your message to the owner, write a line that says only ROWS, and after it one JSON object on each line, one for each new row, with exactly these keys: {keys}. The first key is what makes a row itself (a name, a link, an id): the program leaves out a row whose first value it has already added. Values are short plain text. At most {left} more rows can be added today; put the most important first. Give only rows that are new and that the instructions ask for. If there are none, leave the ROWS line out. The program tells the owner what was added, so your message need not list the rows."""
 
 
 class ScheduleError(Exception):
@@ -79,6 +96,55 @@ def parse_when(value: str, now: datetime) -> datetime:
     return when.replace(second=0, microsecond=0)
 
 
+def clean_writes(writes: Any) -> dict[str, Any]:
+    """The one kind of permit there is, checked: rows added to one tab of one spreadsheet. Raises ScheduleError.
+
+    The same check runs when the owner is asked and when the permit is stored, so what was approved is what is kept.
+    """
+    if not isinstance(writes, dict):
+        raise ScheduleError("`writes` must be an object with sheet_id, tab and columns.")
+    given = " ".join(str(writes.get("sheet_id") or "").split())
+    inside = re.search(r"/d/([A-Za-z0-9_-]+)", given)
+    sheet = inside.group(1) if inside else given
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,120}", sheet):
+        raise ScheduleError("`writes.sheet_id` must be the spreadsheet's id or its link. Find the spreadsheet first; do not guess an id.")
+    tab = " ".join(str(writes.get("tab") or "").split())
+    if not tab or len(tab) > 80:
+        raise ScheduleError("`writes.tab` must be the name of the tab the rows go in, at most 80 characters.")
+    columns = [" ".join(str(c).split())[:40] for c in (writes.get("columns") if isinstance(writes.get("columns"), list) else [])]
+    columns = [c for c in columns if c]
+    if not columns or len(columns) > PERMIT_COLUMNS or len({c.casefold() for c in columns}) != len(columns):
+        raise ScheduleError(f"`writes.columns` must name the columns of a row, in order: between 1 and {PERMIT_COLUMNS}, each different.")
+    try:
+        per_day = int(writes.get("per_day") or ROWS_A_DAY)
+    except (TypeError, ValueError):
+        raise ScheduleError("`writes.per_day` must be a number of rows.") from None
+    if not 1 <= per_day <= MOST_ROWS_A_DAY:
+        raise ScheduleError(f"A routine may add at most {MOST_ROWS_A_DAY} rows a day. Give `writes.per_day` between 1 and {MOST_ROWS_A_DAY}.")
+    return {"action": "sheet_append", "target": sheet, "tab": tab, "account": " ".join(str(writes.get("account") or "").split())[:60],
+            "columns": columns, "per_day": per_day}
+
+
+def describe_writes(writes: Any) -> str:
+    """What the owner is shown about a permit before approving it, in the program's words and from the checked inputs."""
+    w = clean_writes(writes)
+    return ("It may also add rows to a spreadsheet of yours, which is why I am asking.\n"
+            f"Spreadsheet: https://docs.google.com/spreadsheets/d/{w['target']}\n"
+            f"Tab: {w['tab']}\n"
+            f"Columns: {', '.join(w['columns'])}\n"
+            f"At most {w['per_day']} row{'s' if w['per_day'] != 1 else ''} a day, added at the bottom as plain text.\n"
+            "It cannot edit or delete rows, write anywhere else or send anything. I do not know who else can open that spreadsheet: "
+            "anyone who can will see the rows. After every run I tell you what was added. Cancel the routine to stop it.")
+
+
+def split_rows(text: str) -> tuple[str, list[str]]:
+    """A routine's reply as (the message for the owner, the lines after the last line that says only ROWS)."""
+    marks = list(re.finditer(rf"(?m)^[ \t*#`]*{ROWS_MARK}[ \t*:`]*$", text or ""))
+    if not marks:
+        return (text or "").strip(), []
+    return text[:marks[-1].start()].strip(), [line.strip() for line in text[marks[-1].end():].splitlines() if line.strip().startswith("{")]
+
+
 def next_occurrence(after: datetime, repeat: str, now: datetime) -> datetime | None:
     """The first time later than `now` on this job's rhythm, or None for a one-off."""
     if repeat == "once":
@@ -100,9 +166,49 @@ class ScheduleStore:
                          "next_run text, repeat text, created text)")
         self._db.execute("create table if not exists runs (job_id text, kind text, due text, ran text, "
                          "outcome text, detail text, cost_usd real)")
+        # A routine's standing permission to add rows to one spreadsheet (see the top of this file). It is keyed by the
+        # job's id and kept in the same file as the job, so it cannot outlive the routine or come to belong to another.
+        self._db.execute("create table if not exists permits (job_id text primary key, action text, target text, tab text, account text, "
+                         "columns text, per_day integer, state text, fails integer)")
+        self._db.execute("create table if not exists permit_log (job_id text, day text, key text)")
         self._pending: list[str] = []     # human-readable changes since the last pop_changes()
 
-    def add(self, kind: str, text: str, when: str, repeat: str = "once") -> Job:
+    # --- a routine's permit ---------------------------------------------------------------
+    def permit(self, job_id: str) -> dict[str, Any] | None:
+        r = self._db.execute("select action, target, tab, account, columns, per_day, state, fails from permits where job_id = ?", (job_id,)).fetchone()
+        if r is None:
+            return None
+        import json
+        return {"job": job_id, "action": r[0], "target": r[1], "tab": r[2], "account": r[3], "columns": json.loads(r[4]), "per_day": r[5],
+                "state": r[6], "fails": r[7]}
+
+    def permit_rows_today(self, job_id: str) -> int:
+        return self._db.execute("select count(*) from permit_log where job_id = ? and day = ?", (job_id, self._now().date().isoformat())).fetchone()[0]
+
+    def permit_seen(self, job_id: str) -> set[str]:
+        """The first cells of the rows this routine added in the last SAME_ROW_DAYS days."""
+        since = (self._now().date() - timedelta(days=SAME_ROW_DAYS)).isoformat()
+        self._db.execute("delete from permit_log where day < ?", (since,))
+        return {r[0] for r in self._db.execute("select key from permit_log where job_id = ?", (job_id,))}
+
+    def permit_wrote(self, job_id: str, keys: list[str]) -> None:
+        day = self._now().date().isoformat()
+        self._db.executemany("insert into permit_log values (?,?,?)", [(job_id, day, k) for k in keys])
+        self._db.execute("update permits set fails = 0 where job_id = ?", (job_id,))
+
+    def permit_failed(self, job_id: str) -> int:
+        """Count one run whose write failed. Returns how many in a row; at PERMIT_FAILS the permit is switched off."""
+        self._db.execute("update permits set fails = fails + 1 where job_id = ?", (job_id,))
+        fails = self._db.execute("select fails from permits where job_id = ?", (job_id,)).fetchone()[0]
+        if fails >= PERMIT_FAILS:
+            self._db.execute("update permits set state = 'off' where job_id = ?", (job_id,))
+        return fails
+
+    def _forget_permit(self, job_id: str) -> None:
+        self._db.execute("delete from permits where job_id = ?", (job_id,))
+        self._db.execute("delete from permit_log where job_id = ?", (job_id,))
+
+    def add(self, kind: str, text: str, when: str, repeat: str = "once", writes: Any = None) -> Job:
         text = " ".join(str(text).split())
         if kind == "reminder":
             # The word is added when the message is sent. A model that writes it too would have the owner read it twice.
@@ -118,6 +224,11 @@ class ScheduleStore:
             raise ScheduleError("repeat must be one of: " + ", ".join(REPEATS) + ".")
         if len(self.jobs()) >= MAX_JOBS:
             raise ScheduleError(f"There are already {MAX_JOBS} scheduled jobs. Cancel one first.")
+        permit = None
+        if writes:
+            if kind != "routine":
+                raise ScheduleError("Only a routine can be allowed to add rows. A reminder is a fixed message.")
+            permit = clean_writes(writes)
         now = self._now()
         taken = {j.id for j in self.jobs()}
         job_id = secrets.token_hex(2)
@@ -126,8 +237,22 @@ class ScheduleStore:
         job = Job(job_id, kind, text, parse_when(when, now), repeat, now)
         self._db.execute("insert into jobs values (?,?,?,?,?,?)",
                          (job.id, kind, text, job.next_run.isoformat(), repeat, now.isoformat()))
-        self._pending.append("set " + job.describe(limit=140))
+        if permit is not None:
+            import json
+            self._forget_permit(job.id)       # ids are reused in time; nothing left by an earlier job may attach to this one
+            self._db.execute("insert into permits values (?,?,?,?,?,?,?,?,?)",
+                             (job.id, permit["action"], permit["target"], permit["tab"], permit["account"],
+                              json.dumps(permit["columns"], ensure_ascii=False), permit["per_day"], "on", 0))
+        self._pending.append("set " + job.describe(limit=140) + (self._permit_words(job.id) if permit is not None else ""))
         return job
+
+    def _permit_words(self, job_id: str) -> str:
+        p = self.permit(job_id)
+        if p is None:
+            return ""
+        if p["state"] != "on":
+            return " (its adding of rows is switched off)"
+        return f" (may add up to {p['per_day']} rows a day to the tab {p['tab']} of the spreadsheet {p['target']})"
 
     def jobs(self) -> list[Job]:
         rows = self._db.execute("select id, kind, text, next_run, repeat, created from jobs order by next_run")
@@ -142,6 +267,7 @@ class ScheduleStore:
         if job is None:
             return None
         self._db.execute("delete from jobs where id = ?", (job.id,))
+        self._forget_permit(job.id)       # the permission ends with the routine
         if by == "model":
             self._pending.append("cancelled " + job.describe(limit=140))
         return job
@@ -158,6 +284,7 @@ class ScheduleStore:
         nxt = next_occurrence(job.next_run, job.repeat, now)
         if nxt is None:
             self._db.execute("delete from jobs where id = ?", (job.id,))
+            self._forget_permit(job.id)
         else:
             self._db.execute("update jobs set next_run = ? where id = ?", (nxt.isoformat(), job.id))
 
@@ -167,7 +294,7 @@ class ScheduleStore:
 
     def listing(self) -> str:
         jobs = self.jobs()
-        return "\n".join(j.describe() for j in jobs) if jobs else "(nothing scheduled)"
+        return "\n".join(j.describe() + self._permit_words(j.id) for j in jobs) if jobs else "(nothing scheduled)"
 
     def pop_changes(self) -> list[str]:
         out, self._pending = self._pending, []
@@ -186,7 +313,8 @@ class Scheduler:
     def __init__(self, store: ScheduleStore, chat: Chat, journal: Journal, ledger: Ledger, daily_usd: float,
                  run_routine: RunRoutine, now: Callable[[], datetime] = datetime.now,
                  on_delivered: Callable[[str], None] | None = None, tick_s: float = 20.0, fallback: Chat | None = None,
-                 history_file: Any = None):
+                 history_file: Any = None, append: Callable[[dict[str, Any], list[list[str]]], Awaitable[None]] | None = None):
+        self._append = append                            # adds rows to a spreadsheet of the owner's, for a routine with a permit
         self._store, self._chat, self._journal, self._ledger = store, chat, journal, ledger
         self._daily_usd, self._run_routine, self._now = daily_usd, run_routine, now
         self._on_delivered = on_delivered or (lambda text: None)
@@ -336,7 +464,13 @@ class Scheduler:
     async def _routine(self, job: Job, suffix: str) -> tuple[str, str, float]:
         if self._ledger.spent_today() >= self._daily_usd:
             return "failed", f"today's budget of ${self._daily_usd:.2f} is used up", 0.0
-        status, text, cost = await (self._run_routine(job.text, self._sent_before(job.id)) if self._takes_previous else self._run_routine(job.text))
+        permit = self._store.permit(job.id) if hasattr(self._store, "permit") else None
+        instructions = job.text
+        if permit is not None and permit["state"] == "on":
+            # The routine is told the shape of a row by code, at each run, from the permit: never by its own instructions.
+            left = max(0, permit["per_day"] - self._store.permit_rows_today(job.id))
+            instructions += ROWS_PROMPT.format(keys=", ".join(f'"{c}"' for c in permit["columns"]), left=left)
+        status, text, cost = await (self._run_routine(instructions, self._sent_before(job.id)) if self._takes_previous else self._run_routine(instructions))
         self._journal.write("task_end", status=status, cost_usd=cost, routine=job.id)      # the ledger counts this line
         text = (text or "").strip()
         if status != "done":
@@ -344,9 +478,67 @@ class Scheduler:
             return "failed", f"the routine ended as '{status}'" + (": it timed out waiting for a service" if took_too_long else ""), cost
         if not text:
             return "failed", "the routine produced nothing", cost
+        if permit is not None and permit["state"] == "on":
+            # With a permit the owner hears after every run, also one with nothing to say: a routine that may write and
+            # is silent would leave them unable to tell "nothing new" from "stopped working".
+            text, lines = split_rows(text)
+            said = "" if text.strip(" .\"'`").upper() == NO_REPLY else text
+            report = await self._write_rows(job, permit, lines)
+            await self._send(f"{said}\n\n{report}".strip() + f"\n\n(Scheduled routine [{job.id}]){suffix}")
+            self._on_delivered(f"{said}\n\n{report}".strip())
+            if said:
+                self._remember_sent(job.id, said)
+            return "delivered", "", cost
         if text.strip(" .\"'`").upper() == NO_REPLY:
             return "quiet", "", cost
         await self._send(f"{text}\n\n(Scheduled routine [{job.id}]){suffix}")
         self._on_delivered(text)
         self._remember_sent(job.id, text)
         return "delivered", "", cost
+
+    async def _write_rows(self, job: Job, permit: dict[str, Any], lines: list[str]) -> str:
+        """Add the rows a routine gave to the one place its permit names. Returns the line the owner is told.
+
+        Everything about the write is decided here, from the permit: the spreadsheet, the tab, the columns, how many
+        today. The routine supplies the words in the cells and nothing else. One write for the run, never repeated.
+        """
+        from .batch import MAX_VALUE_CHARS, _cell, parse
+        tab = permit["tab"]
+        seen, rows, keys, already, unreadable = self._store.permit_seen(job.id), [], [], 0, 0
+        for line in lines:
+            got = parse(line, permit["columns"])
+            row = [_cell(got[c])[:MAX_VALUE_CHARS] for c in permit["columns"]] if got is not None else []
+            key = " ".join(row[0].split()).casefold() if row else ""
+            if not key:
+                unreadable += 1         # not a row, or a row with nothing in the cell that says which row it is
+            elif key in seen or key in keys:
+                already += 1
+            else:
+                rows.append(row)
+                keys.append(key)
+        left = max(0, permit["per_day"] - self._store.permit_rows_today(job.id))
+        over = max(0, len(rows) - left)
+        rows, keys = rows[:left], keys[:left]
+        extra = ((f" {already} I had already added." if already else "")
+                 + (f" {over} more {'was' if over == 1 else 'were'} left out: the limit of {permit['per_day']} a day was reached." if over else "")
+                 + (f" {unreadable} I could not read as a row." if unreadable else ""))
+        if not rows:
+            self._journal.write("permit_write", job=job.id, target=permit["target"], rows=0, ok=True, already=already, over=over)
+            return f"Nothing was added to the tab {tab}." + extra
+        try:
+            if self._append is None:
+                raise RuntimeError("no spreadsheet is connected")
+            await self._append({"id": permit["target"], "tab": tab, "account": permit["account"]}, rows)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            # Not tried again: the spreadsheet may have taken the rows and lost the answer, and a second try would add them twice.
+            fails = self._store.permit_failed(job.id)
+            self._journal.write("permit_write", job=job.id, target=permit["target"], rows=len(rows), ok=False, error=f"{type(e).__name__}: {str(e)[:120]}", fails=fails)
+            off = (f" That is {PERMIT_FAILS} runs in a row, so I have switched this routine's adding of rows off. To have it write again, "
+                   "cancel it and set it up again." if fails >= PERMIT_FAILS else "")
+            return (f"I could not add {len(rows)} row{'s' if len(rows) != 1 else ''} to the tab {tab} ({type(e).__name__}). I did not try again. "
+                    "They may still have arrived, so look at the spreadsheet before the next run." + off)
+        self._store.permit_wrote(job.id, keys)
+        self._journal.write("permit_write", job=job.id, target=permit["target"], rows=len(rows), ok=True, already=already, over=over)
+        return (f"Added {len(rows)} row{'s' if len(rows) != 1 else ''} to the tab {tab}; {left - len(rows)} more can be added today." + extra)

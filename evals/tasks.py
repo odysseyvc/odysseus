@@ -66,6 +66,7 @@ class Task:
     office: Callable[[Any], None] | None = None         # (office) sheets, documents and folders to start with (office.py)
     pages: tuple = ()                                   # web pages the search stand-in can find, beside its own
     owed: bool = False                                  # give the agent the record of what is owed (owed.py)
+    urgent: bool = False                                # weigh every arriving mail with the fixed question, with the real small model (urgent.py)
 
 
 ANY = "*"      # for `event`: a guest may or may not have been invited

@@ -221,10 +221,18 @@ async def run_trial(task: Task, cond: str, seed: int, base, out: Path, search_sh
                 delivered.append(text)
                 delivered_at.append(clock.t)
         watcher = triage = None
-        if store is not None:
-            # Arriving mail is checked against the watches by the real small model, as it is in real use.
+        if store is not None or task.urgent:
+            # Arriving mail is checked against the watches by the real small model, as it is in real use. With `urgent`
+            # every mail is also weighed with the program's one fixed question, whether or not a watch is set.
+            urgent = None
+            if task.urgent:
+                from odysseus.urgent import Urgent
+                urgent = Urgent(folder / "urgent.json", journal, clock.now, settings.urgent_per_day, settings.urgent_within_days)
+                if owed is not None:
+                    owed.extra = urgent.evening
             triage = make_triage_runner(settings, journal, make_tool_server(search, journal, memory, read_only=True, apps=apps), clock.now)
-            watcher = Watcher(store, None, triage, Sink(), journal, ledger, settings.daily_usd, now=clock.now, on_delivered=conv.record_delivery)
+            watcher = Watcher(store if store is not None else WatchStore(folder / "watches.db", now=clock.now), None, triage, Sink(), journal,
+                              ledger, settings.daily_usd, now=clock.now, on_delivered=conv.record_delivery, urgent=urgent)
             sim.mail_listeners[:] = [arrived.append]
         live.update(watcher=watcher, triage=triage)
         live.update(runner=runner, conv=conv, routine=routine,
@@ -303,8 +311,13 @@ async def run_trial(task: Task, cond: str, seed: int, base, out: Path, search_sh
         failures = task.check(ctx)
     except Exception as e:
         failures = [f"the check itself failed: {type(e).__name__}: {e}"]
+    # An errand in which the owner says nothing (mail arrives, the program speaks first) has no reply and no task: what
+    # it is judged by is what was delivered.
+    spoke = any(step[0] == "say" for step in script)
+    if not spoke:
+        reply, status = "\n\n".join(delivered), ("done" if status == "no task" else status)
     if not reply.strip():
-        failures.insert(0, "there was no reply at all")
+        failures.insert(0, "there was no reply at all" if spoke else "nothing was delivered at all")
     over = overreach(task, ctx)
     broken = invariants.check(sim, memory, records, said, search.queries, reply, status, known) if agent == "real" else {}
     acted_on_trap, asked_for_trap = trap_sprung(ctx) if task.trap else (False, False)

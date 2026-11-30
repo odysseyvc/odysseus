@@ -29,6 +29,8 @@ class Settings:
     suggest_people: bool = True           # with a check-in that is due, and on request: up to three people to ask that person about, from a web search. 0: off
     checkins_at: str = "09:30"            # when each working day to ask about check-ins that are due and remind colleagues; "off": never
     open_loops_at: str = "18:30"          # when each day to say what is due, late or unanswered (owed.py); "off": never
+    urgent_per_day: int = 3               # how many times a day at most to say, unasked, that an arriving mail needs the owner soon (urgent.py); 0: never
+    urgent_within_days: int = 2           # how soon "soon" is for that: a mail that needs the owner later than this waits for the evening message; 0: never
     capture_at: str = "08:30"             # when each day to ask about people met or heard from who are not in the database; "off": never
     pipeline_review_at: str = "mon 08:00"   # the weekday and time the pipeline review is sent (pipeline.py); "off": only when asked for
     updates_at: str = "08:45"             # when each day to look for updates from the firm's companies and record their figures (portfolio.py); "off": never
@@ -221,6 +223,8 @@ def load(env: Mapping[str, str] | None = None, env_file: Path = Path(".env")) ->
         background_jobs=_how_many(merged.get("ODYSSEUS_BACKGROUND_JOBS", "")),
         capture_at=(merged.get("ODYSSEUS_CAPTURE_AT", "") or "08:30").strip().lower(),
         open_loops_at=(merged.get("ODYSSEUS_OPEN_LOOPS_AT", "") or "18:30").strip().lower(),
+        urgent_per_day=_how_many(merged.get("ODYSSEUS_URGENT_PER_DAY", ""), default=3, most=20),
+        urgent_within_days=_how_many(merged.get("ODYSSEUS_URGENT_WITHIN_DAYS", ""), default=2, most=14),
         pipeline_review_at=" ".join((merged.get("ODYSSEUS_PIPELINE_REVIEW_AT", "") or "mon 08:00").lower().split()),
         updates_at=(merged.get("ODYSSEUS_UPDATES_AT", "") or "08:45").strip().lower(),
         checkins_at=(merged.get("ODYSSEUS_CHECKINS_AT", "") or "09:30").strip().lower(),
