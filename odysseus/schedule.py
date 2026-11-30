@@ -74,12 +74,58 @@ class Job:
     next_run: datetime
     repeat: str
     created: datetime
+    until: datetime | None = None             # a repeating reminder only: after this time it is removed, and nothing more is said
+    quiet: tuple[str, str] | None = None      # a repeating reminder only: (from, to) as HH:MM; a firing inside these hours is skipped
 
     def describe(self, limit: int | None = None) -> str:
         when = self.next_run.strftime("%a %d %b %Y, %H:%M")
         every = "" if self.repeat == "once" else f", repeating {self.repeat}"
+        every += f" until {self.until:%a %d %b %Y, %H:%M}" if self.until is not None else ""
+        every += f", silent from {self.quiet[0]} to {self.quiet[1]}" if self.quiet is not None else ""
         text = self.text if limit is None or len(self.text) <= limit else self.text[:limit].rstrip() + "…"
         return f"[{self.id}] {self.kind} at {when}{every}: {text}"
+
+
+def in_quiet(t: datetime, quiet: tuple[str, str] | None) -> bool:
+    """Whether a time of day falls in the quiet hours: from the first time up to, and not including, the second.
+    The second may be the smaller, for hours that run over midnight (23:00 to 07:00)."""
+    if quiet is None:
+        return False
+    at, start, end = t.strftime("%H:%M"), quiet[0], quiet[1]
+    return start <= at < end if start < end else (at >= start or at < end)
+
+
+def clean_window(kind: str, repeat: str, when: datetime, now: datetime, until: Any, quiet_from: Any, quiet_to: Any) -> tuple[datetime | None, tuple[str, str] | None]:
+    """An end time and quiet hours for a repeating reminder, checked. Raises ScheduleError."""
+    until, quiet_from, quiet_to = (" ".join(str(v or "").split()) for v in (until, quiet_from, quiet_to))
+    if not (until or quiet_from or quiet_to):
+        return None, None
+    if kind != "reminder" or repeat == "once":
+        raise ScheduleError("`until`, `quiet_from` and `quiet_to` are for a repeating reminder only. Leave them out, or give `repeat`.")
+    end = None
+    if until:
+        try:
+            end = datetime.fromisoformat(until).replace(second=0, microsecond=0)
+        except ValueError:
+            raise ScheduleError("`until` must be a local date and time like 2026-11-19T09:00.") from None
+        if end.tzinfo is not None:
+            raise ScheduleError("Give `until` as local time with no zone or offset, like 2026-11-19T09:00.")
+        if end <= now:
+            raise ScheduleError(f"`until` ({end:%Y-%m-%d %H:%M}) is in the past. It is now {now:%Y-%m-%d %H:%M}.")
+        if end < when:
+            raise ScheduleError("`until` is before the first reminder in `when`, so it would never be sent.")
+    quiet = None
+    if quiet_from or quiet_to:
+        times = []
+        for name, value in (("quiet_from", quiet_from), ("quiet_to", quiet_to)):
+            m = re.fullmatch(r"(\d{1,2}):(\d\d)", value)
+            if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+                raise ScheduleError(f"`{name}` must be a time of day like 23:00. Quiet hours need both `quiet_from` and `quiet_to`.")
+            times.append(f"{int(m.group(1)):02d}:{m.group(2)}")
+        if times[0] == times[1]:
+            raise ScheduleError("Quiet hours from a time to the same time would cover the whole day, and the reminder would never be sent.")
+        quiet = (times[0], times[1])
+    return end, quiet
 
 
 def parse_when(value: str, now: datetime) -> datetime:
@@ -145,8 +191,9 @@ def split_rows(text: str) -> tuple[str, list[str]]:
     return text[:marks[-1].start()].strip(), [line.strip() for line in text[marks[-1].end():].splitlines() if line.strip().startswith("{")]
 
 
-def next_occurrence(after: datetime, repeat: str, now: datetime) -> datetime | None:
-    """The first time later than `now` on this job's rhythm, or None for a one-off."""
+def next_occurrence(after: datetime, repeat: str, now: datetime, quiet: tuple[str, str] | None = None) -> datetime | None:
+    """The first time later than `now` on this job's rhythm, or None for a one-off. With quiet hours, the first such
+    time outside them: a firing inside them is skipped, not kept for later. None too if the rhythm never leaves them."""
     if repeat == "once":
         return None
     step = {"half-hourly": timedelta(minutes=30), "hourly": timedelta(hours=1), "daily": timedelta(days=1), "weekdays": timedelta(days=1),
@@ -154,7 +201,11 @@ def next_occurrence(after: datetime, repeat: str, now: datetime) -> datetime | N
     t = after + step
     while t <= now or (repeat == "weekdays" and t.weekday() >= 5):
         t += step
-    return t
+    for _ in range(400):        # a daily reminder at an hour inside its own quiet hours would otherwise be looked for without end
+        if not in_quiet(t, quiet) and not (repeat == "weekdays" and t.weekday() >= 5):
+            return t
+        t += step
+    return None
 
 
 class ScheduleStore:
@@ -171,6 +222,9 @@ class ScheduleStore:
         self._db.execute("create table if not exists permits (job_id text primary key, action text, target text, tab text, account text, "
                          "columns text, per_day integer, state text, fails integer)")
         self._db.execute("create table if not exists permit_log (job_id text, day text, key text)")
+        # A repeating reminder's end time and quiet hours. Beside the job and under its id, so they survive a restart
+        # and go when the job goes.
+        self._db.execute("create table if not exists windows (job_id text primary key, until text, quiet_from text, quiet_to text)")
         self._pending: list[str] = []     # human-readable changes since the last pop_changes()
 
     # --- a routine's permit ---------------------------------------------------------------
@@ -208,7 +262,8 @@ class ScheduleStore:
         self._db.execute("delete from permits where job_id = ?", (job_id,))
         self._db.execute("delete from permit_log where job_id = ?", (job_id,))
 
-    def add(self, kind: str, text: str, when: str, repeat: str = "once", writes: Any = None) -> Job:
+    def add(self, kind: str, text: str, when: str, repeat: str = "once", writes: Any = None, until: Any = None,
+            quiet_from: Any = None, quiet_to: Any = None) -> Job:
         text = " ".join(str(text).split())
         if kind == "reminder":
             # The word is added when the message is sent. A model that writes it too would have the owner read it twice.
@@ -235,8 +290,21 @@ class ScheduleStore:
         while job_id in taken:       # ids are short so they are easy to type; that makes a clash possible
             job_id = secrets.token_hex(2)
         job = Job(job_id, kind, text, parse_when(when, now), repeat, now)
+        job.until, job.quiet = clean_window(kind, repeat, job.next_run, now, until, quiet_from, quiet_to)
+        if in_quiet(job.next_run, job.quiet):
+            # The first time asked for is inside the quiet hours: it starts at the first repeat after them.
+            first = next_occurrence(job.next_run, repeat, job.next_run, job.quiet)
+            if first is None:
+                raise ScheduleError("Every one of these reminders would fall inside the quiet hours, so none would be sent.")
+            job.next_run = first
+        if job.until is not None and job.next_run > job.until:
+            raise ScheduleError("With these quiet hours the first reminder would come after `until`, so none would be sent.")
         self._db.execute("insert into jobs values (?,?,?,?,?,?)",
                          (job.id, kind, text, job.next_run.isoformat(), repeat, now.isoformat()))
+        self._db.execute("delete from windows where job_id = ?", (job.id,))      # ids are reused in time
+        if job.until is not None or job.quiet is not None:
+            self._db.execute("insert into windows values (?,?,?,?)", (job.id, job.until.isoformat() if job.until else "",
+                                                                     job.quiet[0] if job.quiet else "", job.quiet[1] if job.quiet else ""))
         if permit is not None:
             import json
             self._forget_permit(job.id)       # ids are reused in time; nothing left by an earlier job may attach to this one
@@ -255,8 +323,10 @@ class ScheduleStore:
         return f" (may add up to {p['per_day']} rows a day to the tab {p['tab']} of the spreadsheet {p['target']})"
 
     def jobs(self) -> list[Job]:
-        rows = self._db.execute("select id, kind, text, next_run, repeat, created from jobs order by next_run")
-        return [Job(r[0], r[1], r[2], datetime.fromisoformat(r[3]), r[4], datetime.fromisoformat(r[5])) for r in rows]
+        rows = self._db.execute("select id, kind, text, next_run, repeat, created, until, quiet_from, quiet_to from jobs "
+                                "left join windows on windows.job_id = jobs.id order by next_run")
+        return [Job(r[0], r[1], r[2], datetime.fromisoformat(r[3]), r[4], datetime.fromisoformat(r[5]),
+                    datetime.fromisoformat(r[6]) if r[6] else None, (r[7], r[8]) if r[7] and r[8] else None) for r in rows]
 
     def due(self) -> list[Job]:
         now = self._now()
@@ -267,6 +337,7 @@ class ScheduleStore:
         if job is None:
             return None
         self._db.execute("delete from jobs where id = ?", (job.id,))
+        self._db.execute("delete from windows where job_id = ?", (job.id,))
         self._forget_permit(job.id)       # the permission ends with the routine
         if by == "model":
             self._pending.append("cancelled " + job.describe(limit=140))
@@ -281,9 +352,11 @@ class ScheduleStore:
         now = self._now()
         self._db.execute("insert into runs values (?,?,?,?,?,?,?)",
                          (job.id, job.kind, job.next_run.isoformat(), now.isoformat(), outcome, detail[:500], cost_usd))
-        nxt = next_occurrence(job.next_run, job.repeat, now)
-        if nxt is None:
+        nxt = next_occurrence(job.next_run, job.repeat, now, job.quiet)
+        if nxt is None or (job.until is not None and nxt > job.until):
+            # A one-off that has run, or a repeating reminder whose next time would be past its end: removed, in silence.
             self._db.execute("delete from jobs where id = ?", (job.id,))
+            self._db.execute("delete from windows where job_id = ?", (job.id,))
             self._forget_permit(job.id)
         else:
             self._db.execute("update jobs set next_run = ? where id = ?", (nxt.isoformat(), job.id))
@@ -410,6 +483,20 @@ class Scheduler:
         why = "I could not send it then" if tries else "I was not running"
         suffix = f" (This was due at {due:%H:%M on %a %d %b} and is late because {why}.)" if late else ""
         outcome, detail, cost = "failed", "", 0.0
+        if job.kind == "reminder" and (job.until is not None or job.quiet is not None):
+            # A reminder with an end or quiet hours that comes due outside them (the program was not running, or a
+            # message could not be sent until now) is not sent late: after the end it would be about something that is
+            # over, and in the quiet hours it would be the very thing the owner asked not to get.
+            now = self._now()
+            over = job.until is not None and now > job.until + LATE_AFTER
+            if over or in_quiet(now, job.quiet):
+                self._retries.pop(job.id, None)
+                if tries:
+                    job.next_run = due
+                self._store.finish(job, "quiet", "past its end" if over else "inside its quiet hours")
+                self._journal.write("scheduled_run", job=job.id, job_kind=job.kind, outcome="quiet", detail="past its end" if over else "inside its quiet hours")
+                self._keep()
+                return
         try:
             if job.kind == "reminder":
                 await self._send(f"Reminder: {job.text}{suffix}")

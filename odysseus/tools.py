@@ -421,7 +421,8 @@ def make_schedule_handlers(schedule: ScheduleStore, journal: Journal) -> dict[st
     async def add(args: dict[str, Any]) -> dict[str, Any]:
         try:
             job = schedule.add(str(args.get("kind", "")), args.get("text", ""), args.get("when", ""), args.get("repeat") or "once",
-                               **({"writes": args["writes"]} if args.get("writes") else {}))
+                               **({"writes": args["writes"]} if args.get("writes") else {}),
+                               **{k: args[k] for k in ("until", "quiet_from", "quiet_to") if args.get(k)})
         except ScheduleError as e:
             journal.write("tool", name="schedule", ok=False, error=str(e))
             return _err(str(e))
@@ -565,13 +566,18 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
                 "watching, able only to read (the web, your memory, and whichever of the owner's mail, calendar, sheets, documents, files, Attio and other services are connected), and sends the owner what you produce; `text` is "
                 "then the instructions for that run, written so they make sense with no other context, in at most 600 characters. If a routine "
                 "should speak only when something is true, say so in its instructions. Work out `when` from the time "
-                "stamped on the owner's message.",
+                "stamped on the owner's message. A repeating reminder can end and can keep silent hours: for 'every hour until 9 tomorrow "
+                "morning, except between 3 and 9', set ONE reminder with repeat=hourly, `until` at 9 tomorrow, quiet_from=03:00 and "
+                "quiet_to=09:00. Never set a row of one-off reminders for that.",
                 {"type": "object",
                  "properties": {
                      "kind": {"type": "string", "enum": ["reminder", "routine"]},
                      "text": {"type": "string", "maxLength": MAX_TEXT, "description": f"The reminder's message, or the routine's instructions. At most {MAX_TEXT} characters: longer is refused."},
                      "when": {"type": "string", "description": "Local date and time of the first run, like 2026-11-18T09:00. No zone."},
                      "repeat": {"type": "string", "enum": list(REPEATS), "description": "Default once."},
+                     "until": {"type": "string", "description": "Only for a repeating reminder: the local date and time of the last one, like 2026-11-19T09:00. After it the reminder is removed by the program and nothing more is sent."},
+                     "quiet_from": {"type": "string", "description": "Only for a repeating reminder: the start of hours to keep silent, as HH:MM on the owner's clock, like 23:00. Needs quiet_to. A reminder that falls inside them is skipped, not sent later."},
+                     "quiet_to": {"type": "string", "description": "The end of the silent hours, as HH:MM, like 07:00. It may be earlier than quiet_from, for hours that run over midnight. A reminder at exactly this time is sent."},
                      "writes": {"type": "object",
                                 "description": "Only for a routine the owner wants to add rows to a spreadsheet of theirs by itself, such as "
                                                "'every day add the new ones to my sheet'. The owner is always asked, with the spreadsheet, "

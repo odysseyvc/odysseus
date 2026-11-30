@@ -62,6 +62,9 @@ class Owed:
         # Lines from elsewhere for the day's message: mail that looked as if it needs the owner but was not worth an
         # interruption (urgent.py). A function that hands them over once; set where the program is assembled.
         self.extra: Callable[[], list[str]] | None = None
+        # Whole sections from elsewhere, each a function that looks when the message is being put together and gives its
+        # text or "" (catches.py: what code noticed on the calendar). One that fails is left out and written in the log.
+        self.sections: list[Callable[[], Awaitable[str]]] = []
 
     # --- kept on disk -------------------------------------------------------------------
     def _read(self) -> dict[str, Any]:
@@ -196,7 +199,15 @@ class Owed:
                 noticed = [str(x) for x in self.extra()][:20]
             except Exception as e:
                 self._journal.write("error", where="owed.extra", error=type(e).__name__)
-        if not (mine or theirs or mail or noticed):
+        more = []
+        for section in self.sections:
+            try:
+                text = await section()
+                if text:
+                    more.append(text)
+            except Exception as e:
+                self._journal.write("error", where="owed.section", error=type(e).__name__)
+        if not (mine or theirs or mail or noticed or more):
             return ""
         for e in raised:
             e["raised"] = today.isoformat()
@@ -214,6 +225,7 @@ class Owed:
         if noticed:
             # Each line is the program's reading of a stranger's mail, so it is said as that.
             parts.append("Mail that may need you, as I read it:\n" + "\n".join(noticed))
+        parts += more
         self._journal.write("owed", action="digest", mine=len(mine), theirs=len(theirs), mail=len(mail), **({"noticed": len(noticed)} if noticed else {}))
         if not (mine or theirs or mail):
             return "\n\n".join(parts)

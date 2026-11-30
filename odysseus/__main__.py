@@ -653,6 +653,11 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     if whatsapp is not None:
         me.closers += [attach(whatsapp, shared.door), close_http]
     me.tasks.append(asyncio.create_task(scheduler.run_forever()))
+    if apps is not None:
+        # Two events that overlap, and an event somebody else put on the calendar, found by code and said in the same
+        # evening message (catches.py). Nothing is read when the calendar is not connected.
+        from .catches import CalendarCatches
+        owed.sections.append(CalendarCatches(settings.data_dir / "catches.json", journal, apps.events_between, now, apps.my_address).section)
     if re.fullmatch(r"\d\d:\d\d", settings.open_loops_at):
         me.tasks.append(asyncio.create_task(owed.run_forever(settings.open_loops_at)))
     batches.resume_all()                # a long job that was running when the program stopped carries on from where it was
