@@ -436,6 +436,16 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
         drive.add_rules(gate)
         instructions += "\n\n" + drive_mod.PROMPT
 
+    # A kept HTML file published at a link the owner can hand on, and replaced in place later (pages_out.py). Only where
+    # the program has a public address and its door is open; the owner is asked before every publishing and every change.
+    published = None
+    if settings.public_url and getattr(getattr(shared, "door", None), "listening", False):
+        from . import pages_out as pages_out_mod
+        published = pages_out_mod.Published(settings.data_dir / "pages_out", journal, shelf, settings.public_url, now=now)
+        published.add_rules(gate)
+        me.closers.append(published.open(shared.door))
+        instructions += "\n\n" + pages_out_mod.PROMPT
+
     # What is owed (owed.py): promises and waits the owner states, mail nobody answered, and one message a day about them.
     from . import owed as owed_mod
     from .tools import _after_reading
@@ -453,7 +463,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                                 peers=peer_tools, skills=skills, portfolio=portfolio, reviewer=reviewer,
                                 manage=(said.handler(run_command, journal, host, later=lambda text: late["c"].after_task.append(text)), said.schema(host)),
                                 web=Web(shared.exa, journal, gate.taint) if getattr(shared, "exa", None) is not None else None,
-                                batches=batches, owed=owed, drive=drive)
+                                batches=batches, owed=owed, drive=drive, pages_out=published)
     runner = AgentRunner(settings, journal, tools_for_a_conversation(), gate=gate, system_prompt=instructions, persist=True)
     # More agents with the same tools, the same instructions and the same gate, each for one job at a time in the background:
     # a deck sent by itself, a document read from a link, a filing approved from a question. They keep no conversation.

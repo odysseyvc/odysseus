@@ -449,7 +449,7 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
                      on_watch: Any = None, attio: Any = None, services: Any = (), mail_only: bool = False, history: Any = None,
                      checkins: Any = None, leads: Any = None, files: Any = None, send_file: Any = None, inbox: Any = None, code: Any = None, peers: Any = None,
                      skills: Any = None, portfolio: Any = None, reviewer: Any = None, manage: Any = None, web: Any = None,
-                     batches: Any = None, owed: Any = None, own_files: Any = None, drive: Any = None):
+                     batches: Any = None, owed: Any = None, own_files: Any = None, drive: Any = None, pages_out: Any = None):
     """The full server for conversations, or (read_only) the small one for unattended routines."""
     # Earlier conversations are searched only in a conversation: an unattended run's recall reads the saved notes alone.
     m = make_memory_handlers(memory, journal, None if read_only else history, getattr(gate, "taint", None))
@@ -728,6 +728,13 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
         if gate is not None:
             dh = {**dh, "drive_put": gate.guarded(drive_mod.DRIVE_PUT, dh["drive_put"])}      # lock 2: only the file and folder that passed the gate
         tools += [tool(n, drive_mod.SCHEMAS[n][0], drive_mod.SCHEMAS[n][1])(dh[n]) for n in drive_mod.SCHEMAS]
+    if pages_out is not None and pages_out.offered and gate is not None and not read_only:
+        # A kept HTML file published at a link (pages_out.py). Only with a public address, only behind the gate, and
+        # never in an unattended run: nobody would be there to be asked.
+        from . import pages_out as pages_out_mod
+        ph = pages_out.handlers()
+        ph = {**ph, **{n: gate.guarded(full, ph[n]) for n, full in pages_out_mod.GUARDED.items()}}      # lock 2: only the page and file that passed the gate
+        tools += [tool(n, pages_out_mod.SCHEMAS[n][0], pages_out_mod.SCHEMAS[n][1])(ph[n]) for n in pages_out_mod.SCHEMAS]
     from . import rounds as rounds_mod
     tools.append(tool("round_maths", rounds_mod.SCHEMA[0], rounds_mod.SCHEMA[1])(rounds_mod.handler(journal)))
     if portfolio is not None:

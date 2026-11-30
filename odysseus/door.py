@@ -10,6 +10,7 @@ Telegram needs no door: the program fetches its messages. Two things do need one
   /vobiz        Vobiz's deliveries, if WhatsApp through Vobiz is switched on (vobiz.py).
   /health       answers "ok" and nothing else, for the host's own check that the process is running and its loop is
                 turning. It says nothing about who runs this or what is connected, and reads nothing that was sent.
+  /p/<name>     a page the owner chose to publish at a link (pages_out.py), under a long random name.
 
 What /callback will accept. Every sign-in begins with a long random mark (the standard's `state`) that the service
 returns in the address. The connector tells the door which mark it is waiting for; an address carrying any other mark
@@ -38,6 +39,7 @@ class Door:
     def __init__(self) -> None:
         self._waiting: dict[str, asyncio.Future] = {}
         self._routes: dict[tuple[str, str], Callable[[Any], Awaitable[Any]]] = {}
+        self._under: list[tuple[str, str, Callable[[Any], Awaitable[Any]]]] = []
         self._runner: Any = None
 
     @property
@@ -72,6 +74,17 @@ class Door:
         self._routes[(method.upper(), path)] = handler
         return lambda: self._routes.pop((method.upper(), path), None)
 
+    def under(self, method: str, prefix: str, handler: Callable[[Any], Awaitable[Any]]) -> Callable[[], None]:
+        """Offer every `method` path that begins with `prefix` to this handler. Returns what takes it away again.
+
+        The handler answers None for a path that is not its own, and the door then answers as it does for any path it
+        does not know. So what is and is not behind a prefix cannot be told apart from outside. Several may share one
+        prefix (each person's published pages, pages_out.py): each is offered the path in turn. A path named exactly
+        with route() is never offered here."""
+        entry = (method.upper(), prefix, handler)
+        self._under.append(entry)
+        return lambda: self._under.remove(entry) if entry in self._under else None
+
     async def _handle(self, request: Any) -> Any:
         from aiohttp import web
         if request.method == "GET" and request.path == "/callback":
@@ -81,6 +94,12 @@ class Door:
         if request.method == "GET" and request.path == "/health":
             return web.Response(text="ok", headers={"Cache-Control": "no-store"})
         handler = self._routes.get((request.method, request.path))
+        if handler is None:
+            for method, prefix, offered in list(self._under):
+                if request.method == method and request.path.startswith(prefix):
+                    answer = await offered(request)
+                    if answer is not None:
+                        return answer
         return await handler(request) if handler is not None else web.Response(status=404)
 
     async def open(self, port: int) -> None:
