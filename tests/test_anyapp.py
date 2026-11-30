@@ -143,7 +143,7 @@ async def test_every_change_in_an_app_is_asked_about_by_itself(tmp_path):
     assert (await x.run(first))["is_error"] is True and x.backend.calls == [], "no approval, no change"
     asked = approving(x)
     out = await x.gate.permission(APP_RUN, first)
-    assert asked[0].startswith("Do this in Google Sheets?") and "Append values to a spreadsheet" not in asked[0] and "Spreadsheet id: s1" in asked[0]
+    assert asked[0].startswith("Do this in Google Sheets?") and "Append values to a spreadsheet" not in asked[0] and "spreadsheet id s1" in asked[0]
     assert APPEND not in asked[0] and "{" not in asked[0] and "Values (1 row):\n1. a" in asked[0], "words and rows, not the service's name for it and not brackets"
     await x.run(out.updated_input)
     assert (await x.run(dict(second)))["is_error"] is True, "one approval does not cover the next change in the same app"
@@ -151,7 +151,7 @@ async def test_every_change_in_an_app_is_asked_about_by_itself(tmp_path):
     assert len(asked) == 2 and "Values update" in asked[1] and "GOOGLESHEETS" not in asked[1], "the second change is asked about too"
     await x.run(out.updated_input)
     assert [c[0] for c in x.backend.calls] == [APPEND, "GOOGLESHEETS_VALUES_UPDATE"]
-    assert x.anyapp.pop_changes() == ["spreadsheets values append in Google Sheets", "values update in Google Sheets"]
+    assert x.anyapp.pop_changes() == ["appended spreadsheets values in Google Sheets (1 row)", "updated values in Google Sheets (1 row)"]
     # An action whose name is on no list (the hole in the earlier design: one approval used to cover it) asks as well.
     unlisted = call("GOOGLESHEETS_VOID_SPREADSHEET", spreadsheetId="s1")
     assert x.gate.decide(APP_RUN, unlisted) == "ask"
@@ -303,7 +303,7 @@ async def test_with_less_asking_an_edit_in_the_owners_own_google_file_runs_and_i
     assert x.gate.decide(APP_RUN, row) == "allow"
     assert "is_error" not in await x.run(row) and asked == [] and x.backend.calls == [(APPEND, {"spreadsheetId": "s1", "values": [["a"]]})]
     told = x.anyapp.pop_changes()
-    assert told[0].startswith("spreadsheets values append in Google Sheets without asking (") and APPEND not in told[0]
+    assert told[0] == "appended spreadsheets values in Google Sheets (1 row) without asking" and APPEND not in told[0]
     assert x.gate.decide(APP_RUN, call("GOOGLEDOCS_CREATE_DOCUMENT", title="Memo")) == "allow"
 
 
@@ -337,7 +337,8 @@ async def test_the_same_action_on_many_things_is_one_question_that_lists_them_al
     assert "1. Notes 0.pdf: " in asked[0] and "60. Notes 59.pdf" in asked[0] and "61. " not in asked[0] and "and 10 more of the same kind" in asked[0]
     said = await gate_run(out.updated_input)
     assert said["content"][0]["text"] == "Done, all 70." and len(x.backend.calls) == 70
-    assert x.anyapp.pop_changes() == ["move file in Google Drive, 70 times"]
+    assert x.anyapp.pop_changes() == ["moved file in Google Drive: Notes 0.pdf, Notes 1.pdf, Notes 2.pdf, Notes 3.pdf and 66 more"]
+    assert "file0" not in asked[0] and "1. Notes 0.pdf: Folder: Archive\n" in asked[0], "what a person can judge, and no id"
     assert (await many(dict(move)))["is_error"] is True and len(x.backend.calls) == 70, "the approval was for that list, once"
 
 
@@ -356,7 +357,7 @@ async def test_many_at_once_stops_at_the_first_failure_and_says_where(tmp_path):
     out = await x.gate.permission(APP_MANY, drop)
     said = await x.gate.guarded(APP_MANY, x.h["app_run_many"])(out.updated_input)
     assert said["is_error"] is True and "done 2 of 5 times and then failed on Tab 3" in said["content"][0]["text"] and "Nothing after it was attempted" in said["content"][0]["text"]
-    assert len(x.backend.calls) == 2 and x.anyapp.pop_changes() == ["delete sheet in Google Sheets, 2 of 5 times, then it failed"]
+    assert len(x.backend.calls) == 2 and x.anyapp.pop_changes() == ["deleted sheet in Google Sheets, 2 of 5 times, then it failed"]
 
 
 async def test_many_reads_need_no_question_and_a_list_too_long_or_malformed_is_refused(tmp_path):

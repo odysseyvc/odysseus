@@ -394,7 +394,9 @@ class McpApp:
 
     def add_rules(self, gate: Gate) -> None:
         gate.rule(self.find_tool, ALLOW)
-        gate.rule(self.run_tool, self.decide, self.describe)
+        # On the floor (gate.py). Nothing here says which of another service's changes reach other people (a post, a
+        # message) and which do not, so every one is asked about, as before, and none is put to the authority judge.
+        gate.rule(self.run_tool, self.decide, self.describe, floor=True)
 
     # --- the tools --------------------------------------------------------------------
 

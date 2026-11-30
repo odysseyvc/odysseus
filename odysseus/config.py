@@ -40,6 +40,8 @@ class Settings:
     pages_check_model: str = ""           # the model that reads a document's pages against your request before it is sent (pagecheck.py). Empty: the background model
     review_model: str = ""                # the model that reads an email or invitation again before you are asked (review.py). Empty: the background model. "off": no second reading
     ask_every_change: bool = False        # 1: ask before every change, as before 19 Nov 2026. Default: small changes run and are reported
+    authority: bool = True                # an act you named, or ruled on, that reaches nobody and can be put back runs unasked and is listed in the reply (gate.py). off: every such act is asked about, as before 30 Nov 2026
+    judge_model: str = ""                 # the model that answers the four questions for that (review.make_judge). Empty: the review model, or the background model
     mistral_api_key: str = ""    # optional: without it, files the owner sends cannot be read
     agentmail_api_key: str = ""  # optional: with it, each person can give the assistant an email address of its own (mailbox.py)
     e2b_api_key: str = ""        # optional: with it, the assistant can run code on a throwaway machine (sandbox.py)
@@ -235,6 +237,8 @@ def load(env: Mapping[str, str] | None = None, env_file: Path = Path(".env")) ->
         review_model=merged.get("ODYSSEUS_REVIEW_MODEL", "").strip(),
         pages_check_model=merged.get("ODYSSEUS_PAGES_CHECK_MODEL", "").strip(),
         ask_every_change=merged.get("ODYSSEUS_ASK_EVERY_CHANGE", "").strip().lower() in ("1", "true", "yes", "on"),
+        authority=merged.get("ODYSSEUS_AUTHORITY", "").strip().lower() not in ("0", "false", "no", "off"),
+        judge_model=merged.get("ODYSSEUS_JUDGE_MODEL", "").strip(),
         model=merged.get("ODYSSEUS_MODEL", "claude-sonnet-5-5"),
         background_model=merged.get("ODYSSEUS_BACKGROUND_MODEL", "claude-haiku-5-5"),
         fallback_model=merged.get("ODYSSEUS_FALLBACK_MODEL", "claude-sonnet-5").strip(),

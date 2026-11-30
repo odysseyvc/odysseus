@@ -145,7 +145,7 @@ def describe_search(args: dict[str, Any], taint: Taint) -> str:
 #   once would each be checked before either was counted;
 # - reading an attachment is not: it keeps the file, and may pay for its pages against what is left of the budget;
 # - the `..._run` tools are not: one name covers reading and changing, and a label belongs to the name.
-READS = frozenset({"recall", "list_schedule", "checkin_list", "list_watches", "skill_read", "portfolio_show", "round_maths",
+READS = frozenset({"recall", "list_schedule", "checkin_list", "list_watches", "skill_read", "portfolio_show", "round_maths", "rule_list",
                    "mail_search", "mail_read", "calendar_list", "inbox_list", "inbox_read", "files_find", "attio_find", "app_find"})
 _READING = ToolAnnotations(readOnlyHint=True)
 
@@ -167,7 +167,7 @@ def empty_server() -> Any:
 def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: bool = False, with_browser: bool = False,
               browser_ask_signed_in: bool = True, anyapp: AnyApp | None = None, apps: Apps | None = None,
               with_watches: bool = False, taint_file: Any = None, browser: Browser | None = None, attio: Any = None,
-              services: Any = (), auto_small: bool = False, escalate: Any = None) -> Gate:
+              services: Any = (), auto_small: bool = False, escalate: Any = None, authority: Any = None, rules: Any = None) -> Gate:
     """The gate for conversations, with a rule for every tool that exists.
 
     `auto_small` is the owner's choice (19 November 2026) to be asked as little as possible: small changes that can be
@@ -178,6 +178,11 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
     Pass `apps` (the object, not just with_apps) so that the calendar rules can see which events have guests,
     and so that what is read from the accounts is remembered for the check on what leaves through search.
     `taint_file` is where that record is kept between runs of the program.
+
+    `authority` is the judge that can spare the owner a question (review.make_judge), and `rules` the owner's standing
+    rules (rules.py). The owner's decision of 30 November 2026: an act they named, or ruled on, that reaches nobody and
+    can be put back runs unasked and is listed in the reply. Without `authority` everything is asked about as before.
+    A rule below marked `floor` is never put to the judge: it reaches another person, spends money or signs in.
     """
     gate = Gate(journal, timeout_s)
     gate.now = now
@@ -250,7 +255,7 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
     def skill_text(a: dict[str, Any]) -> str:
         return f"{a.get('name', '')} {a.get('description', '')} {a.get('body', '')}"
     gate.rule(skills_mod.SKILL_SAVE, lambda a: ASK if _after_reading(taint, skill_text(a)) else ALLOW,
-              lambda a: skills_mod.describe_save(a, _after_reading(taint, skill_text(a))))
+              lambda a: skills_mod.describe_save(a, _after_reading(taint, skill_text(a))), floor=True)      # floor: it changes how the assistant behaves from then on
     gate.rule(_name("skill_read"), ALLOW)
     # The things the program does itself (said.py). Showing something needs no question. Changing something runs unasked
     # only while the task has read nothing but the owner's own words; after that the words may be someone else's, and the
@@ -260,7 +265,12 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
     def manage_decision(a: dict[str, Any]) -> str:
         k = said.kind(str(a.get("what", "")))
         return ALLOW if k in (said.SHOW, said.LINK) or (k == said.CHANGE and not taint.sources) else ASK
-    gate.rule(MANAGE_TOOL, manage_decision, said.describe)
+    # Floor: inviting a person, connecting an account, stopping somebody's assistant. Never put to the authority judge.
+    gate.rule(MANAGE_TOOL, manage_decision, said.describe, floor=True)
+    if rules is not None:
+        rules.add_rules(gate, lambda: taint.sources)
+    if authority is not None:
+        gate.set_authority(authority, rules.all if rules is not None else None)
     # Three tools that are code reading or code calculating. The round's sums change nothing. The pipeline review only
     # reads. Recording a company's figures writes numbers, and nothing else, to the assistant's own notebook, and code
     # shows the owner each one under the reply.
@@ -269,8 +279,9 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
     gate.rule(_name("skill_remove"), ALLOW)
     # A search is allowed unless it carries details recognised from the owner's accounts, or more that is not the owner's
     # own words than may leave unasked (taint.py); then the owner is asked.
+    # Floor: when it is asked about, it is because something of the owner's would go to another company.
     gate.rule(SEARCH_TOOL, lambda a: ASK if taint.leaked(_sent(a)) or taint.spill(_sent(a)) else ALLOW,
-              lambda a: describe_search(a, taint))
+              lambda a: describe_search(a, taint), floor=True)
     # Reading a page by its address, and research in many steps (web.py): both send something to the search company, so
     # both are held to the rule a search is. An address the owner gave, or a question in their words, leaves unasked.
     from . import web as web_mod
@@ -282,9 +293,9 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
                else "I have read your mail, calendar or apps, and this is more than I send out unasked.")
         return f"{what} This goes to a search company. {why}\n\n{shown}"
     gate.rule(web_mod.READ_TOOL, lambda a: ASK if taint.leaked(web_mod.sent(a)) or taint.spill(web_mod.sent(a)) else ALLOW,
-              lambda a: describe_web(a, "Fetch these pages?"))
+              lambda a: describe_web(a, "Fetch these pages?"), floor=True)
     gate.rule(web_mod.RESEARCH_TOOL, lambda a: ASK if taint.leaked(web_mod.sent(a)) or taint.spill(web_mod.sent(a)) else ALLOW,
-              lambda a: describe_web(a, "Send this research task out?"))
+              lambda a: describe_web(a, "Send this research task out?"), floor=True)
 
     def schedule_decision(a: dict[str, Any]) -> str:
         # A routine commits the owner to repeated unattended runs that cost money: always asked. A reminder is a fixed
@@ -306,7 +317,8 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
     def schedule_question(a: dict[str, Any]) -> str:
         return describe_routine(a, now, with_apps, (["your sheets, documents and files"] if anyapp is not None else [])
                                 + [s.title for s in services] + (["Attio"] if attio is not None else []))
-    gate.rule(SCHEDULE_TOOL, schedule_decision, schedule_question)
+    # Floor when it carries the standing permission to write: that approval is the owner's alone. Never judged.
+    gate.rule(SCHEDULE_TOOL, schedule_decision, schedule_question, floor=lambda a: bool(a.get("writes")))
     # People to keep in touch with (checkins.py). An entry that is the owner's own job only ever sends the owner a
     # message, as a reminder does: allowed. One that is a colleague's job sends that colleague email from the owner's
     # mailbox for as long as it stays on the list: asked once, with the email itself in the question.
@@ -316,14 +328,14 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
             return checkins_mod.describe_add(a, (now or datetime.now)().date())
         except checkins_mod.CheckinError as e:
             return f"Set up a check-in that emails {a.get('assignee_email')}?\n\n(As written it will be refused: {e})"
-    gate.rule(CHECKIN_ADD, lambda a: ASK if str(a.get("assignee_email") or "").strip() else ALLOW, checkin_question)
+    gate.rule(CHECKIN_ADD, lambda a: ASK if str(a.get("assignee_email") or "").strip() else ALLOW, checkin_question, floor=True)      # it emails a colleague
     gate.rule(CHECKIN_DONE, lambda a: ASK if _after_reading(taint, str(a.get("result", ""))) else ALLOW,
               lambda a: describe_memory({"text": a.get("result", "")}, taint, f"Record this against the check-in with {a.get('who', '')}?"))
     # Who to ask a contact about (leads.py): a web search for a name and a company, by an agent that sees nothing else.
     # Like any search, it is asked about if what would be searched for carries details read from the owner's accounts.
     gate.rule(LEADS_TOOL, lambda a: ASK if taint.leaked(f"{a.get('name', '')} {a.get('company', '')}") else ALLOW,
               lambda a: describe_search({"query": f"{a.get('name', '')} {a.get('company', '')}".strip(),
-                                         "objective": "who this person knows that the firm would want to meet"}, taint))
+                                         "objective": "who this person knows that the firm would want to meet"}, taint), floor=True)
     gate.rule(_name("checkin_list"), ALLOW)
     # The owner's own files, found in the owner's own index and sent to the owner's own chat (files.py): nothing leaves.
     gate.rule(_name("files_find"), ALLOW)
@@ -332,7 +344,7 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
         gate.rule(_name(n), ALLOW)
     # Sending from that address is always put to the owner, with the whole message in the question. No setting widens it.
     from .mailbox import INBOX_SEND, describe_own_send
-    gate.rule(INBOX_SEND, ASK, describe_own_send)
+    gate.rule(INBOX_SEND, ASK, describe_own_send, floor=True)
     # Code run on a throwaway machine with no internet (sandbox.py): it can reach nothing of the owner's but the kept
     # files it is handed, and can send them nowhere. What it makes goes to the owner's own chat. So it runs unasked.
     gate.rule(_name("run_code"), ALLOW)
@@ -352,11 +364,11 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
                    else f"I have read your mail, calendar or apps, and {taint.spill(q) or 'this is more than I send unasked'}.")
                 + f"\n\n{q}\n\nThey will see it exactly as shown.")
     gate.rule(_name("colleague_ask"), lambda a: ASK if taint.leaked(str(a.get("question", ""))) or taint.spill(str(a.get("question", ""))) else ALLOW,
-              ask_question)
+              ask_question, floor=True)
     # A file to a colleague's assistant (peers.py) leaves the owner's side for good: asked every time, by the file's name.
     # The assistant's start-up gives this rule the kept files, so the question can name the file (__main__.py).
     from .peers import COLLEAGUE_FILE, describe_file
-    gate.rule(COLLEAGUE_FILE, ASK, describe_file)
+    gate.rule(COLLEAGUE_FILE, ASK, describe_file, floor=True)
     gate.rule(_name("files_send"), ALLOW)
     gate.rule(_name("checkin_remove"), ALLOW)
     if with_watches:
@@ -449,7 +461,8 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
                      on_watch: Any = None, attio: Any = None, services: Any = (), mail_only: bool = False, history: Any = None,
                      checkins: Any = None, leads: Any = None, files: Any = None, send_file: Any = None, inbox: Any = None, code: Any = None, peers: Any = None,
                      skills: Any = None, portfolio: Any = None, reviewer: Any = None, manage: Any = None, web: Any = None,
-                     batches: Any = None, owed: Any = None, own_files: Any = None, drive: Any = None, pages_out: Any = None):
+                     batches: Any = None, owed: Any = None, own_files: Any = None, drive: Any = None, pages_out: Any = None,
+                     rules: Any = None):
     """The full server for conversations, or (read_only) the small one for unattended routines."""
     # Earlier conversations are searched only in a conversation: an unattended run's recall reads the saved notes alone.
     m = make_memory_handlers(memory, journal, None if read_only else history, getattr(gate, "taint", None))
@@ -568,7 +581,9 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
                 "should speak only when something is true, say so in its instructions. Work out `when` from the time "
                 "stamped on the owner's message. A repeating reminder can end and can keep silent hours: for 'every hour until 9 tomorrow "
                 "morning, except between 3 and 9', set ONE reminder with repeat=hourly, `until` at 9 tomorrow, quiet_from=03:00 and "
-                "quiet_to=09:00. Never set a row of one-off reminders for that.",
+                "quiet_to=09:00. Never set a row of one-off reminders for that. Bare hours given for the silent part of a reminder that "
+                "runs through a night are the hours of that night: there, 3 and 9 are 03:00 and 09:00, not 15:00. Before you answer, "
+                "count the times it will come under what you set; if that is far fewer than the owner's words imply, you misread the hours.",
                 {"type": "object",
                  "properties": {
                      "kind": {"type": "string", "enum": ["reminder", "routine"]},
@@ -735,6 +750,12 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
         ph = pages_out.handlers()
         ph = {**ph, **{n: gate.guarded(full, ph[n]) for n, full in pages_out_mod.GUARDED.items()}}      # lock 2: only the page and file that passed the gate
         tools += [tool(n, pages_out_mod.SCHEMAS[n][0], pages_out_mod.SCHEMAS[n][1])(ph[n]) for n in pages_out_mod.SCHEMAS]
+    if rules is not None and gate is not None and not read_only:
+        # The owner's standing rules about what they are not asked about (rules.py). Never in an unattended run.
+        from . import rules as rules_mod
+        rh = rules.handlers()
+        rh = {**rh, "rule_keep": gate.guarded(rules_mod.RULE_KEEP, rh["rule_keep"])}      # lock 2: only the sentence that passed the gate
+        tools += [tool(n, rules_mod.SCHEMAS[n][0], rules_mod.SCHEMAS[n][1])(rh[n]) for n in rules_mod.SCHEMAS]
     from . import rounds as rounds_mod
     tools.append(tool("round_maths", rounds_mod.SCHEMA[0], rounds_mod.SCHEMA[1])(rounds_mod.handler(journal)))
     if portfolio is not None:

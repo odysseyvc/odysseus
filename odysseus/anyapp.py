@@ -61,14 +61,23 @@ OWN_TOOLS = {"GMAIL": "mail", "GOOGLECALENDAR": "calendar"}   # these have their
 # The owner's own files, where an addition or an edit can be put back from the file's history and reaches nobody.
 OWN_APPS = frozenset({"googlesheets", "googledocs", "googledrive", "googleslides", "googletasks"})
 
-ALWAYS_ASK = {"SEND", "REPLY", "POST", "PUBLISH", "SHARE", "SHARING", "INVITE", "DELETE", "REMOVE", "TRASH", "DESTROY", "PURGE",
-              "PAY", "PAYMENT", "TRANSFER", "PURCHASE", "BUY", "ORDER", "CHARGE", "REFUND", "MESSAGE", "COMMENT", "FORWARD",
-              "EMAIL", "TWEET", "DM", "NOTIFY", "BROADCAST", "REVOKE", "GRANT", "PERMISSION", "PERMISSIONS", "TRANSFER",
-              # Not reaching anyone, but hard to undo or able to start something: asked every time, never covered by
-              # an earlier approval in the same app.
-              "CLEAR", "REPLACE", "OVERWRITE", "TRUNCATE", "RESET", "MERGE", "ARCHIVE", "UNARCHIVE", "RESTORE", "RUN", "EXECUTE",
-              "TRIGGER", "START", "STOP", "ENABLE", "DISABLE", "CANCEL", "CLOSE", "REOPEN", "APPROVE", "REJECT", "ACCEPT",
-              "DECLINE", "SUBMIT", "DEPLOY", "RELEASE", "LOCK", "UNLOCK", "MOVE", "BATCH", "BULK", "LEAVE", "JOIN", "KICK", "BAN"}
+# The words that make an action one the rules ask about, in two kinds. No word was added when they were told apart
+# (30 November 2026); the set as a whole is what it was.
+# REACHES: it sends or shows something to another person, changes who can see or do what, moves money, answers or acts
+# on other people, or sets something running. This is the floor: asked about every time, whatever the owner said or
+# ruled, and never put to the authority judge (gate.py).
+REACHES = {"SEND", "REPLY", "POST", "PUBLISH", "SHARE", "SHARING", "INVITE",
+           "PAY", "PAYMENT", "TRANSFER", "PURCHASE", "BUY", "ORDER", "CHARGE", "REFUND", "MESSAGE", "COMMENT", "FORWARD",
+           "EMAIL", "TWEET", "DM", "NOTIFY", "BROADCAST", "REVOKE", "GRANT", "PERMISSION", "PERMISSIONS",
+           "RUN", "EXECUTE", "TRIGGER", "APPROVE", "REJECT", "ACCEPT", "DECLINE", "SUBMIT", "DEPLOY", "RELEASE",
+           "LEAVE", "JOIN", "KICK", "BAN"}
+# HARD: it reaches nobody by its name, but removes, replaces or switches something. Still asked about by the rules, and
+# never covered by an earlier approval in the same app. These the authority judge may see: whether the owner named the
+# thing, and whether it can be put back, is what it is asked.
+HARD = {"DELETE", "REMOVE", "TRASH", "DESTROY", "PURGE",
+        "CLEAR", "REPLACE", "OVERWRITE", "TRUNCATE", "RESET", "MERGE", "ARCHIVE", "UNARCHIVE", "RESTORE",
+        "START", "STOP", "ENABLE", "DISABLE", "CANCEL", "CLOSE", "REOPEN", "LOCK", "UNLOCK", "MOVE", "BATCH", "BULK"}
+ALWAYS_ASK = REACHES | HARD
 CHANGES = {"CREATE", "UPDATE", "ADD", "APPEND", "SET", "WRITE", "INSERT", "COPY", "RENAME", "EDIT", "MODIFY", "PATCH", "PUT",
            "UPSERT", "DUPLICATE", "IMPORT", "UPLOAD", "FORMAT", "SORT", "OPEN", "ASSIGN", "UNASSIGN", "MARK", "UNMARK", "TOGGLE",
            "STAR", "UNSTAR", "PIN", "UNPIN", "LIKE", "UNLIKE", "FOLLOW", "UNFOLLOW", "SUBSCRIBE", "UNSUBSCRIBE", "MUTE", "UNMUTE",
@@ -149,6 +158,13 @@ class AnyApp:
     def kind(self, slug: str) -> str:
         return classify(slug, self._labels.get(slug.upper(), frozenset()))
 
+    def reaches(self, args: dict[str, Any]) -> bool:
+        """The floor for a catalogue action: its name carries a word that reaches another person (REACHES), or it is a
+        read. A read is asked about only when its inputs would carry the owner's private details to another company,
+        and that too is something leaving. Such a call is asked about every time and is never put to the judge."""
+        slug = str(args.get("tool", "")).strip().upper()
+        return bool(set(slug.split("_")[1:]) & REACHES) or self.kind(slug) == "read"
+
     async def _learn_labels(self, slugs: list[str]) -> None:
         """Ask the connector how it labels these actions. Failing to learn changes nothing: the name alone decides."""
         ask = getattr(self._b, "labels", None)
@@ -218,6 +234,13 @@ class AnyApp:
                     f"{', '.join(self._leak(args))}\n\n{what}\n{plain.inputs(inputs)}")
         return f"Do this in {app}?\n\n{what}\n{plain.inputs(inputs)}"
 
+    @staticmethod
+    def _one_of_many(n: int, e: dict[str, Any]) -> str:
+        """One line of a question about many: what this one is, and what of its inputs a person can judge."""
+        called = " ".join(str(e.get("name") or "").split())[:80]
+        brief = plain.inputs(e["arguments"], name=called, note=bool(not called)).replace("\n", "; ")[:160]
+        return f"{n}. {called + (': ' if brief else '') if called else ''}{brief}"
+
     # --- the same action, many times ---------------------------------------------------
     # Moving forty files is forty moves, and a move is asked about every time. Forty questions is not a safeguard, it is a
     # reason to stop reading them. So the same action on many things is put to the owner once, as a list of all of them.
@@ -240,20 +263,16 @@ class AnyApp:
         self.describe({"tool": args.get("tool"), "arguments": {}})      # the same checks on the name
         slug = str(args["tool"]).strip().upper()
         each = self._each(args)
-        lines = []
-        for n, e in enumerate(each[:SHOWN_AT_ONCE], 1):
-            called = " ".join(str(e.get("name") or "").split())[:80]
-            brief = plain.inputs(e["arguments"]).replace("\n", "; ")[:160]
-            lines.append(f"{n}. {called + ': ' if called else ''}{brief}")
+        lines = [self._one_of_many(n, e) for n, e in enumerate(each[:SHOWN_AT_ONCE], 1)]
         more = f"\n… and {len(each) - SHOWN_AT_ONCE} more of the same kind." if len(each) > SHOWN_AT_ONCE else ""
         return (f"Do this {len(each)} times in {self.name(toolkit_of(slug))}?\n\n{plain.action(slug)}\n\n" + "\n".join(lines) + more +
-                "\n\nThe names are the assistant's own words for each one; the details after them are what will be sent.")
+                "\n\nThe names are the assistant's own words for each one. Internal ids are not shown.")
 
     def add_rules(self, gate: Gate) -> None:
-        gate.rule(APP_MANY, self.decide_many, self.describe_many)
+        gate.rule(APP_MANY, self.decide_many, self.describe_many, floor=self.reaches)
         gate.rule(APP_FIND, ALLOW)
         gate.rule(APP_CONNECT, ALLOW)      # it only makes a link; the owner approves at the provider
-        gate.rule(APP_RUN, self.decide, self.describe)
+        gate.rule(APP_RUN, self.decide, self.describe, floor=self.reaches)
 
     # --- the tools --------------------------------------------------------------------
 
@@ -399,11 +418,13 @@ class AnyApp:
                     why = "did not answer in time" if isinstance(e, asyncio.TimeoutError) else str(e)[:300]
                     raise AppError(f"{slug} failed: {why}. It may still have happened. Read the app to check before trying again, "
                                    "so that nothing is done twice, and tell the owner what you found.") from None
-            self._journal.write("tool", name="app_run", ok=True, tool=slug, action=kind)
+            # A change's inputs are kept whole here. The record under the reply names the thing and no more, so this is
+            # where the rest can be looked up.
+            self._journal.write("tool", name="app_run", ok=True, tool=slug, action=kind, **({"inputs": inputs} if kind != "read" else {}))
             if kind != "read":
-                brief = plain.inputs(inputs).replace("\n", "; ")
-                unasked = f" without asking ({brief[:140]}{'…' if len(brief) > 140 else ''})" if self.small(slug) else ""
-                self._changes.append(f"{plain.action(slug).lower()} in {self.name(toolkit_of(slug))}{unasked}")
+                # The record under the reply: the act and the thing's own name, in words. The inputs themselves are in the
+                # journal and in what the model was given; a line of cells and ids under every reply told the owner nothing.
+                self._changes.append(plain.did(slug, self.name(toolkit_of(slug)), inputs) + (plain.UNASKED if self.small(slug) else ""))
             # One field per line, so that hiding a line that looks like a sign-in code hides that field and not the whole result.
             text = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False, default=str, indent=1)
             cut = "" if len(text) <= 8000 else f"\n[Cut: {len(text)} characters in all. Ask for less, or a narrower range.]"
@@ -428,7 +449,7 @@ class AnyApp:
                     why = "did not answer in time" if isinstance(err, asyncio.TimeoutError) else str(err)[:200]
                     self._journal.write("tool", name="app_run_many", ok=False, tool=slug, action=kind, done=done, of=len(each))
                     if kind != "read" and done:
-                        self._changes.append(f"{plain.action(slug).lower()} in {self.name(toolkit_of(slug))}, {done} of {len(each)} times, then it failed")
+                        self._changes.append(plain.did(slug, self.name(toolkit_of(slug))) + f", {done} of {len(each)} times, then it failed")
                     called = " ".join(str(e.get("name") or "").split())[:80] or f"number {done + 1}"
                     raise AppError(f"{slug} was done {done} of {len(each)} times and then failed on {called}: {why}. That one may still have "
                                    "happened. Nothing after it was attempted. Read the app to see where things stand, and tell the owner.") from None
@@ -439,8 +460,8 @@ class AnyApp:
                     out.append(f"[{done}]\n{text[:max(200, 8000 // len(each))]}")
             self._journal.write("tool", name="app_run_many", ok=True, tool=slug, action=kind, done=done, of=len(each))
             if kind != "read":
-                self._changes.append(f"{plain.action(slug).lower()} in {self.name(toolkit_of(slug))}, {done} times"
-                                     + (" without asking" if self.small(slug) else ""))
+                self._changes.append(plain.did(slug, self.name(toolkit_of(slug)), names=[e.get("name") or "" for e in each], times=done)
+                                     + (plain.UNASKED if self.small(slug) else ""))
                 return f"Done, all {done}."
             shown = hide_secrets("\n".join(out)[:8000])
             if self.taint is not None:
@@ -557,7 +578,8 @@ SCHEMAS: dict[str, tuple[str, dict[str, Any]]] = {
                     "provider. Use it when app_find says an app is not connected, or when the owner asks to connect something.",
                     {"type": "object", "properties": {"app": {"type": "string", "description": "The app's name, e.g. Google Sheets."}}, "required": ["app"]}),
     "app_run": ("Run one tool that app_find returned. Reading runs at once. The program decides whether anything else is put to the "
-                "owner first: sending, sharing, deleting, clearing and replacing always are, with the action and its inputs shown. Do as "
+                "owner first: sending and sharing always are, and deleting, clearing and replacing are unless the owner plainly asked for that "
+                "very thing by name, with the action and its inputs shown. Do as "
                 "much as you can in one call.",
                 {"type": "object",
                  "properties": {"tool": {"type": "string", "description": "A tool name from app_find, e.g. GOOGLESHEETS_VALUES_UPDATE."},

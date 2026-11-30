@@ -527,6 +527,13 @@ class Attio:
             return ALLOW
         return ALLOW if self.auto and row["name"] in SMALL else ASK
 
+    def overwrites(self, args: dict[str, Any]) -> bool:
+        """The floor (gate.py): anything here that is not a plain addition. The firm's database is seen by colleagues, so
+        a value overwritten or removed in it has reached them, and it cannot be put back from here. Asked about every
+        time, and never put to the authority judge. A tool not yet looked up counts as one."""
+        row = self._tools.get(str(args.get("tool", "")).strip())
+        return row is None or row["name"] not in SMALL
+
     def describe(self, args: dict[str, Any]) -> str:
         name = str(args.get("tool", "")).strip()
         if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name):
@@ -540,7 +547,7 @@ class Attio:
 
     def add_rules(self, gate: Gate) -> None:
         gate.rule(ATTIO_FIND, ALLOW)
-        gate.rule(ATTIO_RUN, self.decide, self.describe)
+        gate.rule(ATTIO_RUN, self.decide, self.describe, floor=self.overwrites)
         self.intake.add_rules(gate)
 
     # --- the tools --------------------------------------------------------------------

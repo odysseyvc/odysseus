@@ -382,11 +382,12 @@ class Batches:
 
     # --- the tools ----------------------------------------------------------------------
     def add_rules(self, gate: Gate) -> None:
-        gate.rule(START, ASK, lambda a: describe(a, self._count(a)))
+        # Both spend money, so both are on the floor: asked about every time, and never put to the authority judge (gate.py).
+        gate.rule(START, ASK, lambda a: describe(a, self._count(a)), floor=True)
         gate.rule(LIST, ALLOW)
         gate.rule(STOP, ALLOW)
         gate.rule(RESUME, lambda a: ASK if _usd(a.get("add_usd")) > 0 else ALLOW,
-                  lambda a: f"Let the long job {_clean(a.get('id'), 40)} spend up to ${_usd(a.get('add_usd')):.2f} more and carry on?")
+                  lambda a: f"Let the long job {_clean(a.get('id'), 40)} spend up to ${_usd(a.get('add_usd')):.2f} more and carry on?", floor=True)
 
     def _count(self, args: dict[str, Any]) -> int:
         return len(self._items(args, quiet=True))

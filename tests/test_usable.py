@@ -73,17 +73,19 @@ def test_reading_the_same_thing_twice_is_ordinary_and_different_inputs_are_diffe
 
 # --- a question a person can read ---------------------------------------------------------------------------------------
 
-def test_rows_are_shown_as_rows_fields_by_name_and_ids_last_with_nothing_left_out():
+def test_rows_are_shown_as_rows_fields_by_name_and_ids_last_labelled_when_nothing_else_names_the_thing():
     args = {"spreadsheetId": "1ONAnyGf2p9KaPgVMiemzE_cmtaK_EDcW0CzhXd0vj0U", "range": "Sheet1!A:F", "valueInputOption": "USER_ENTERED",
             "values": [["23 Oct", "Asha", "Mara Voss", "Robotics", "", "Exceptional"], ["30 Oct", "Sam", "Ines Okoro", "Diagnostics", "Dev", ""]]}
     shown = plain.inputs(args)
-    assert shown.splitlines() == ["Range: Sheet1!A:F", "Value input option: USER_ENTERED", "Values (2 rows):",
+    assert shown.splitlines() == ["Range: Sheet1!A:F", "Values (2 rows):",
                                   "1. 23 Oct | Asha | Mara Voss | Robotics | (empty) | Exceptional",
                                   "2. 30 Oct | Sam | Ines Okoro | Diagnostics | Dev | (empty)",
-                                  "(spreadsheet id 1ONAnyGf2p9KaPgVMiemzE_cmtaK_EDcW0CzhXd0vj0U)"]
+                                  "(Shown because nothing else here names the thing: its internal id, spreadsheet id 1ONAnyGf2p9KaPgVMiemzE_cmtaK_EDcW0CzhXd0vj0U)",
+                                  "(1 technical setting not shown.)"]
     assert not set("{}[]\"") & set(shown), "no brackets and no quotation marks"
-    for cell in ("Mara Voss", "Diagnostics", "USER_ENTERED", "1ONAnyGf2p9KaPgVMiemzE_cmtaK_EDcW0CzhXd0vj0U"):
-        assert cell in shown, "everything that will be sent is on the page"
+    for cell in ("Mara Voss", "Diagnostics", "1ONAnyGf2p9KaPgVMiemzE_cmtaK_EDcW0CzhXd0vj0U"):
+        assert cell in shown, "everything a person can judge is on the page"
+    assert "USER_ENTERED" not in shown, "a setting in the service's own code words is counted, not shown"
     assert plain.inputs({"people": [{"name": "Jo", "role": "Founder"}], "notify": False, "tags": ["a", "b"], "opts": {"deep": 1}}).splitlines() == [
         "People (1):", "1. name: Jo; role: Founder", "Notify: no", "Tags: a, b", "Opts:", "   deep: 1"]
     assert plain.inputs({}) == "(no inputs)"

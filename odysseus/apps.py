@@ -491,8 +491,15 @@ def add_rules(gate: Gate, now: Callable[[], datetime] = datetime.now, apps: "App
         event = apps.event(str(a.get("event_id", "")).strip()) if apps is not None else None
         return ALLOW if event is not None and not event["guests"] else ASK
 
-    gate.rule(CALENDAR_CHANGE, change_decision, lambda a: describe_change(a, now, apps))
-    gate.rule(CALENDAR_DELETE, ASK, lambda a: describe_delete(a, apps))
+    def tells_guests(a: dict[str, Any]) -> bool:
+        # Deleting an event that has guests tells them it is cancelled. An event the program has not seen counts as one.
+        event = apps.event(str(a.get("event_id", "")).strip()) if apps is not None else None
+        return event is None or bool(event["guests"])
+
+    # `floor`: what sends or shows something to another person is asked about every time, and the authority judge is
+    # never asked about it (gate.py). Changing an event is asked about only when it has guests, so all of that is floor.
+    gate.rule(CALENDAR_CHANGE, change_decision, lambda a: describe_change(a, now, apps), floor=True)
+    gate.rule(CALENDAR_DELETE, ASK, lambda a: describe_delete(a, apps), floor=tells_guests)
     gate.rule(MAIL_DRAFT, ALLOW)       # a draft stays in the owner's account until they send it themselves
     gate.rule(MAIL_ARCHIVE, ALLOW)     # archiving hides a message from the inbox; it deletes nothing
 
@@ -500,17 +507,19 @@ def add_rules(gate: Gate, now: Callable[[], datetime] = datetime.now, apps: "App
         if apps is None:
             raise AppError("Archiving many messages at once is not set up here.")
         return apps.describe_archive_all(a)
-    # Many at once is always the owner's decision, however harmless one is: the model wrote the search, and what a search
+    # Many at once is the owner's decision, however harmless one is: the model wrote the search, and what a search
     # matches is not known until it is run. The question is written from the mailbox as it is when the owner is asked.
+    # It reaches nobody and an archived message can be found again, so it is not on the floor: when the owner named
+    # what to archive, or has a rule for it, the authority judge can spare the question (gate.py).
     gate.rule(MAIL_ARCHIVE_ALL, ASK, describe_many)
     gate.rule(MAIL_UNSUBSCRIBE, ALLOW)      # reads one message's header and does nothing with it. Not in READ_TOOLS: unattended runs do not get it.
-    gate.rule(MAIL_SEND, ASK, describe_send)
-    gate.rule(MAIL_REPLY, ASK, describe_reply)
+    gate.rule(MAIL_SEND, ASK, describe_send, floor=True)
+    gate.rule(MAIL_REPLY, ASK, describe_reply, floor=True)
     # A reply's approval can be widened by the owner, with a third button, to later replies in the same thread to the
     # same people until midnight (gate.py). Who "the same people" are is worked out here, from the reply's own inputs.
     gate.set_thread_approval(MAIL_REPLY, lambda a: str(a.get("thread_id", "")).strip(), lambda a: frozenset(e.lower() for e in _emails(a.get("to"))))
     # An event with guests sends them email, so it is asked about. One with no guests only changes the owner's own calendar.
-    gate.rule(CALENDAR_CREATE, lambda a: ASK if a.get("attendees") else ALLOW, lambda a: describe_event(a, now))
+    gate.rule(CALENDAR_CREATE, lambda a: ASK if a.get("attendees") else ALLOW, lambda a: describe_event(a, now), floor=True)
 
 
 # --- the tools -------------------------------------------------------------------
@@ -1153,7 +1162,7 @@ class Apps:
             if not message_id:
                 raise AppError("mail_archive needs a message_id from mail_search.")
             await self._call("mail_archive", "GMAIL_ADD_LABEL_TO_EMAIL", {"message_id": message_id, "remove_label_ids": ["INBOX"]})
-            self._pending.append(f"archived message {message_id}")
+            self._pending.append("archived a message")       # its id means nothing to the owner; several are counted in the record
             return "Archived: it is out of the inbox and still in All Mail."
 
         async def mail_archive_all(a):

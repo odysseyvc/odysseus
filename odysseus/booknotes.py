@@ -1033,7 +1033,7 @@ class Desk:
         if gate is not None:
             from .gate import ASK
             for tool in (PUBLISH_TOOL, MUST_TOOL):
-                gate.rule(tool, ASK, describe=lambda a: a["question"])
+                gate.rule(tool, ASK, describe=lambda a: a["question"], floor=True)      # it publishes to the owner's site
 
     async def take(self, text: str, chat: Any, at: datetime | None = None) -> bool:
         cmd = parse(text, at or datetime.now(IST))

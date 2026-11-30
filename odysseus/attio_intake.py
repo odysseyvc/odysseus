@@ -393,7 +393,12 @@ class Intake:
 
     def add_rules(self, gate: Gate) -> None:
         gate.rule(ATTIO_PLAN, ALLOW)                                # reads and checks; changes nothing
-        gate.rule(ATTIO_FILE, self.decide, self.describe)           # the owner's decision whenever it changes what is there
+        def not_only_adding(a: dict[str, Any]) -> bool:
+            # The floor (gate.py): a plan that overwrites a value colleagues see, one the program does not have, and one
+            # with a doubt in it. Only a plan that plainly just adds may be put to the authority judge.
+            plan = self._plans.get(str(a.get("plan", "")).strip())
+            return plan is None or bool(plan.get("doubt") or plan.get("unnamed")) or any(s.get("updates") for s in plan["steps"])
+        gate.rule(ATTIO_FILE, self.decide, self.describe, floor=not_only_adding)       # the owner's decision whenever it changes what is there
 
     def _fill(self, value: Any, ids: dict[str, tuple[str, str]]) -> Any:
         if isinstance(value, str) and _LINK.fullmatch(value) and value[1:] in ids:

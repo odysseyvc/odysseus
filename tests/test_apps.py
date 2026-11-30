@@ -256,6 +256,6 @@ async def test_the_owner_sees_what_is_connected_and_what_was_done(tmp_path):
     assert "Mail: connected." in chat.sent[-1] and "Calendar: not connected" in chat.sent[-1] and "https://connect.example/googlecalendar" in chat.sent[-1]
     await conv.handle(OWNER, "put gym in my calendar tomorrow at 7", chat)
     await conv.wait()
-    assert chat.sent[-1] == 'Added.\n\nDone on your accounts: created "Gym" on Wed 18 Nov 2026 at 07:00.'
+    assert chat.sent[-1] == 'Added.\n\nDone on your accounts: Created "Gym" on Wed 18 Nov 2026 at 07:00.'
     await conv.handle(999, "/apps", chat)
     assert len(chat.sent) == 2, "a stranger learns nothing"

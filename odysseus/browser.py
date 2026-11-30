@@ -177,7 +177,9 @@ def add_rules(gate: Gate, ask_signed_in: bool = True, taint: Any = None) -> None
         return ("Give this task to the browser? It contains details that came from your mail, calendar or apps, and the "
                 f"browser may type them into websites.\n\nDetails recognised: {', '.join(found)}\n\nTask it will be given:\n{task}")
 
-    gate.rule(BROWSE_TOOL, decide, describe)
+    # On the floor (gate.py): a signed-in run acts as the owner on other people's sites, and the other two reasons to ask
+    # are both that something of the owner's would leave. Asked about every time; never put to the authority judge.
+    gate.rule(BROWSE_TOOL, decide, describe, floor=True)
 
 
 SCHEMA = (

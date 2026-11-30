@@ -253,8 +253,8 @@ class Published:
 
     def add_rules(self, gate: Gate) -> None:
         # Always asked, and not from a setting: this is what makes something readable by people the owner has not named.
-        gate.rule(PUBLISH, ASK, self.describe_publish)
-        gate.rule(UPDATE, ASK, self.describe_update)
+        gate.rule(PUBLISH, ASK, self.describe_publish, floor=True)       # floor: it shows something to people; never judged (gate.py)
+        gate.rule(UPDATE, ASK, self.describe_update, floor=True)
         gate.rule(REMOVE, ALLOW)        # it only withdraws
         gate.rule(LIST, ALLOW)
 

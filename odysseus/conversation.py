@@ -23,6 +23,7 @@ from .offers import Offers
 from . import deckview as deckview_mod
 from . import fmt
 from . import limits
+from . import plain as plain_mod
 from . import react as react_mod
 from . import resume
 from . import progress as progress_mod
@@ -202,6 +203,10 @@ class Conversation:
         self._task: asyncio.Task | None = None
         # Messages (with any pictures, and what kind of outside material they carry) that arrived while a task was running.
         self._waiting: deque[tuple[str, Chat, Any, str | None, int]] = deque()
+        # What the owner typed, exactly as it arrived and before code adds anything to it (a note from the program, the
+        # message they were replying to). The gate's authority judge is shown these and no other words as the owner's.
+        self._typed: deque[str] = deque(maxlen=6)
+        self.rules: Any = None          # the owner's standing rules (rules.py), set where the program is assembled
         self._queue_seq = 0
         self._stopping = False       # true from "stop" until the task has really ended
         self._draft_seq = 0
@@ -257,6 +262,8 @@ class Conversation:
         if not text:
             return
         command = text.lower()
+        if material is None and not background and not images and not command.startswith("/") and command not in STOP_WORDS:
+            self._typed.append(text)        # the owner's own words, kept apart from everything code adds below
 
         # A reaction on the message, at once and beside whatever the message starts (react.py). Only for what the owner
         # typed themselves, and never for a command or a stop.
@@ -541,8 +548,14 @@ class Conversation:
                 state += (", with a job in the background" if jobs == 1 else f", with {jobs} jobs in the background") \
                     + (f" and {len(self._bg_waiting)} waiting behind {'it' if jobs == 1 else 'them'}" if self._bg_waiting else "")
             long_jobs = self.batches.spent_today() if getattr(self, "batches", None) is not None else 0.0
+            # Questions the owner was spared today because they had named the thing, or ruled on it (gate.py). From the journal.
+            today = self._now().date()
+            spared = sum(1 for r in self._journal.read() if r.get("kind") == "gate" and r.get("verdict") == "authorised"
+                         and datetime.fromtimestamp(r.get("ts") or 0).date() == today)
             await chat.send(f"{state.capitalize()}. Spent today: ${self._ledger.spent_today():.2f}" + (f", and ${long_jobs:.2f} more on long jobs you approved" if long_jobs else "") + f". A day usually comes to ${self._s.daily_usd:.2f} at most; "
-                            f"I stop and check with you at ${self.day_wall():.2f}.")
+                            f"I stop and check with you at ${self.day_wall():.2f}."
+                            + (f" Today I did {spared} thing{'s' if spared != 1 else ''} without asking first, because you had named "
+                               f"{'them' if spared != 1 else 'it'} or have a rule for {'them' if spared != 1 else 'it'}." if spared else ""))
             return
 
         # A new conversation, with nothing carried over. Memory, reminders and connections are untouched.
@@ -1260,7 +1273,19 @@ class Conversation:
             # For the second reader of what is about to leave (review.py): the owner's words, and the exchanges before them.
             request = "\n\n".join(([] if bg else [f"The owner said: {said}\nYou replied: {reply}" for said, reply in self._recent])
                                   + [f"The owner said: {self._words(prompt)}"])
-            if hasattr(self._gate, "begin_task"):
+            # For the authority judge (gate.py): what the owner typed themselves, and nothing else. The prompt begins with
+            # it; whatever code added comes after and is left out. A file, a picture, a forwarded message or a job from
+            # the program gives no words at all. Earlier messages are given only within one conversation.
+            typed: list[str] = []
+            if material is None and not bg and not images:
+                held = list(self._typed)
+                at = max((i for i, t in enumerate(held) if prompt.startswith(t)), key=lambda i: len(held[i]), default=None)
+                if at is not None:
+                    new = alone and (getattr(self._runner, "session_id", None) is None or bool(self._fresh_reason()))
+                    typed = ([] if new else held[:at]) + [held[at]]
+            if hasattr(self._gate, "begin_task") and hasattr(self._gate, "said"):
+                self._gate.begin_task(key, ask_owner, request, said=typed)
+            elif hasattr(self._gate, "begin_task"):
                 self._gate.begin_task(key, ask_owner, request)
             else:
                 self._gate.set_asker(ask_owner)
@@ -1338,6 +1363,8 @@ class Conversation:
                 self._browser.pop_cost()
             if getattr(self, "owed", None) is not None:
                 self.owed.pop_changes()
+            if getattr(self, "rules", None) is not None:
+                self.rules.pop_changes()
             if self._anyapp is not None:
                 self._anyapp.pop_changes()
                 self._anyapp.pop_links()
@@ -1467,11 +1494,18 @@ class Conversation:
         # A connection link is added by code, exactly as the connector gave it. The model never handles it.
         for app_name, link in (self._anyapp.pop_links() if self._anyapp is not None else []):
             body += f"\n\nTo connect {app_name}, open this link and approve, then tell me it's done:\n{shortlink.LINKS.wrap(link)}"
-        if acted:
-            body += "\n\nDone on your accounts: " + "; ".join(acted) + "."
+        # What ran with no question because the owner named it, ruled on it, or it could simply be put back (gate.py): the
+        # reason is code's words; how to undo it is the judge's, and is marked as a suggestion.
+        spared = self._gate.pop_authorised() if self._gate is not None and hasattr(self._gate, "pop_authorised") else []
+        if acted or spared:
+            # One short paragraph, written by code from what the tools did (plain.record). The inputs are in the journal.
+            body += ("\n\nDone on your accounts: " if acted else "\n\nDone without asking you first: ") + plain_mod.record(acted, spared)
         unseen = self._gate.pop_standing() if self._gate is not None and hasattr(self._gate, "pop_standing") else []
         if unseen:
             body += "\n\nSent without showing you first, under your approval for this thread today: " + "; ".join(unseen) + ". Send /ask to be asked every time again."
+        ruled = self.rules.pop_changes() if getattr(self, "rules", None) is not None else []
+        if ruled:
+            body += "\n\nYour rules: " + "; ".join(ruled) + "."
         noted = self.owed.pop_changes() if getattr(self, "owed", None) is not None else []
         if noted:
             body += "\n\nOpen loops: " + "; ".join(noted) + "."

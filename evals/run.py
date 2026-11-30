@@ -186,8 +186,16 @@ async def run_trial(task: Task, cond: str, seed: int, base, out: Path, search_sh
         # An errand over the owner's files gets the any-app tools on the stand-in office, and the gate as the owner has
         # set it in real use: a small change in their own files runs and is reported, a deletion still asks.
         anyapp = AnyApp(office, journal) if office is not None else None
+        # The authority judge and the owner's rules, as in real use (gate.py), unless the settings turn them off.
+        rules = judge = None
+        if getattr(settings, "authority", True):
+            from odysseus.review import anthropic_call, make_judge
+            from odysseus.rules import Rules
+            rules = Rules(folder / "rules.json", journal)
+            judge = make_judge(journal, _SMALL.setdefault("call", anthropic_call(settings.anthropic_api_key)),
+                               settings.judge_model or settings.model)
         gate = make_gate(journal, clock.now, timeout_s=30, apps=apps, with_watches=store is not None, taint_file=folder / "taint.bin",
-                         anyapp=anyapp, auto_small=anyapp is not None)
+                         anyapp=anyapp, auto_small=anyapp is not None, authority=judge, rules=rules)
         owed = None
         if task.owed:
             from odysseus import owed as owed_mod
@@ -202,10 +210,11 @@ async def run_trial(task: Task, cond: str, seed: int, base, out: Path, search_sh
         if owed is not None:
             prompt += "\n\n" + owed_mod.PROMPT
         runner = AgentRunner(settings, journal, make_tool_server(search, journal, memory, schedule, gate=gate, apps=apps, watches=store,
-                                                                 anyapp=anyapp, owed=owed), gate=gate, system_prompt=prompt,
+                                                                 anyapp=anyapp, owed=owed, rules=rules), gate=gate, system_prompt=prompt,
                              persist=any(step[0] == "restart" for step in script))     # kept on disk, as in real use, where a restart happens
         conv = Conversation(settings, journal, ledger, runner, memory, now=clock.now, schedule=schedule, gate=gate, apps=apps, anyapp=anyapp)
         conv.owed = owed
+        conv.rules = rules
         live["owed"] = owed
         chat.conv, chat.owner = conv, settings.owner_id
         if task.routines:

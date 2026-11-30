@@ -74,7 +74,7 @@ from .links import Fetcher
 from .ocr import MistralOcr
 from .pages import make_page_reader
 from .people import House, People
-from .review import OUTGOING, anthropic_call, make_escalator, make_second_reader
+from .review import OUTGOING, anthropic_call, make_escalator, make_judge, make_second_reader
 from .routines import make_routine_runner, make_triage_runner
 from .schedule import Scheduler, ScheduleStore
 from .telegram import TelegramChat, build_dispatcher
@@ -229,7 +229,15 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     async def on_watch():
         await asyncio.to_thread(box["watcher"].activate)
         await asyncio.to_thread(box["watcher"].start, asyncio.get_running_loop())
-    gate = make_gate(journal, now, with_apps=apps is not None, browser=browser,
+    # The owner's standing rules about what they are not asked about (rules.py), and the judge that can spare a question
+    # for an act the owner named or ruled on (gate.py). ODYSSEUS_AUTHORITY=off leaves both out: everything is asked as before.
+    from .rules import Rules
+    rules = Rules(settings.data_dir / "rules.json", journal) if settings.authority else None
+    # The judge spares the owner a question, so a wrong "yes" from it costs more than a second of waiting does. It gets
+    # the main model unless the owner names another.
+    judge_model = settings.judge_model or settings.model
+    gate = make_gate(journal, now, with_apps=apps is not None, browser=browser, rules=rules,
+                     authority=make_judge(journal, second_call, judge_model) if settings.authority else None,
                      browser_ask_signed_in=settings.browser_ask_signed_in, anyapp=anyapp, apps=apps, with_watches=watches is not None,
                      taint_file=settings.data_dir / "taint.bin", attio=attio, services=services,
                      auto_small=not settings.ask_every_change,
@@ -369,7 +377,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                             files=shelf, hand_over=lambda entry: deliver(shelf, entry, own_chat)))
         from .gate import ASK as _ASK
         from .peers import COLLEAGUE_FILE, describe_file
-        gate.rule(COLLEAGUE_FILE, _ASK, lambda a: describe_file(a, shelf))      # the question names the file
+        gate.rule(COLLEAGUE_FILE, _ASK, lambda a: describe_file(a, shelf), floor=True)      # the question names the file
         peer_tools = board.handlers(settings.owner_id, now, settings.tz)
         me.closers.append(drafter.runner.close)
 
@@ -463,7 +471,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                                 peers=peer_tools, skills=skills, portfolio=portfolio, reviewer=reviewer,
                                 manage=(said.handler(run_command, journal, host, later=lambda text: late["c"].after_task.append(text)), said.schema(host)),
                                 web=Web(shared.exa, journal, gate.taint) if getattr(shared, "exa", None) is not None else None,
-                                batches=batches, owed=owed, drive=drive, pages_out=published)
+                                batches=batches, owed=owed, drive=drive, pages_out=published, rules=rules)
     runner = AgentRunner(settings, journal, tools_for_a_conversation(), gate=gate, system_prompt=instructions, persist=True)
     # More agents with the same tools, the same instructions and the same gate, each for one job at a time in the background:
     # a deck sent by itself, a document read from a link, a filing approved from a question. They keep no conversation.
@@ -504,6 +512,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     conversation.own_chat = own_chat        # where work offered before a restart reports, once approved
     conversation.batches = batches
     conversation.owed = owed
+    conversation.rules = rules
 
     async def small_pick(system: str, text: str) -> tuple[str, float]:
         # One plain call to the small model for the reaction on a message (react.py): a few tokens back.

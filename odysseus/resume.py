@@ -32,7 +32,8 @@ NOTICE = "I was restarted in the middle of your last message. Nothing had been c
 READS = frozenset({
     "web_search", "web_read", "research", "batch_list", "owed_list", "recall", "mail_search", "mail_read", "mail_each", "mail_attachment", "calendar_list", "calendar_busy", "mail_profile", "mail_for_code",
     "attio_find", "app_find", "files_find", "list_schedule", "list_watches", "checkin_list", "skill_read", "template", "see_pages", "page_check",
-    "times_find", "job_check", "inbox_list", "inbox_read", "portfolio_show", "who_to_ask_about", "pipeline_review", "round_maths", "review", "close"})
+    "times_find", "job_check", "inbox_list", "inbox_read", "portfolio_show", "who_to_ask_about", "pipeline_review", "round_maths", "review", "close",
+    "authority", "rule_list"})       # the judge of what may run unasked is a call that only reads (review.make_judge)
 
 
 def keep(path: Path, text: str, via: str, again: bool = False) -> bool:
@@ -59,7 +60,7 @@ def only_read(records: list[dict[str, Any]]) -> bool:
         return False
     for r in records[start + 1:]:
         kind = r.get("kind")
-        if kind == "gate" and r.get("verdict") in ("approved", "unasked", "standing", "widened to the thread"):
+        if kind == "gate" and r.get("verdict") in ("approved", "unasked", "standing", "widened to the thread", "authorised"):
             return False                            # something was let through that is not a plain read
         if kind != "tool":
             continue
