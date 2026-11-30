@@ -183,6 +183,11 @@ class AnyApp:
         # Reading runs unasked. But the catalogue includes search engines and scrapers, and "reading" through one of
         # those sends its inputs to another company, so a read whose inputs carry the owner's private details is asked about.
         if self.kind(slug) == "read":
+            # The owner's own Google files are the exception: a read there sends its inputs to the account they were
+            # read from, so nothing reaches anyone new. Without this, opening a sheet by the id that a file search had
+            # just returned was asked about every time, because the id itself was recognised as a detail from the apps.
+            if toolkit_of(slug) in OWN_APPS:
+                return ALLOW
             return ASK if self._leak(args) else ALLOW
         return ALLOW if self.small(slug) else ASK
 

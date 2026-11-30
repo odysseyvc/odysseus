@@ -370,3 +370,15 @@ async def test_many_reads_need_no_question_and_a_list_too_long_or_malformed_is_r
                 {"tool": "GOOGLEDRIVE_MOVE_FILE", "each": [{"arguments": {}}] * (MOST_AT_ONCE + 1)}, {"tool": "GMAIL_DELETE_MESSAGE", "each": [{"arguments": {}}]}):
         assert (await x.h["app_run_many"](bad))["is_error"] is True
     assert len(x.backend.calls) == 4
+
+
+def test_reading_one_of_the_owners_own_files_by_an_id_the_apps_returned_is_not_asked_about(tmp_path):
+    # Found by the errands drawn from use: a file search returned a sheet's id, the id was then recognised as a detail
+    # from the owner's apps, and opening that very sheet was put to the owner as sending their details away.
+    x = rig(tmp_path, connected=True)
+    x.gate.taint.add('{"id": "1Zq9fK2mX7pL4tB8", "name": "Companies"}', "one of your apps")
+    assert x.gate.taint.leaked("1Zq9fK2mX7pL4tB8")
+    read = {"tool": "GOOGLESHEETS_BATCH_GET", "arguments": {"spreadsheet_id": "1Zq9fK2mX7pL4tB8", "ranges": ["Sheet1"]}}
+    assert x.anyapp.decide(read) == "allow"
+    # Any other company's reader still asks: there the id would leave the owner's account.
+    assert x.anyapp.decide({"tool": "SERPAPI_SEARCH", "arguments": {"q": "1Zq9fK2mX7pL4tB8"}}) == "ask"

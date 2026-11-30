@@ -43,7 +43,8 @@ _DATE = re.compile(r"(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:[0-2]\d|3[01])")
 _NEGATED = re.compile(r"(?:\bnot|n't|\bnever|\bwithout|\bbefore|\bcannot|\bunable to|\bwould|\bshall i|\bshould i|\bwant me to|\bif)\W+(?:\w+\W+){0,3}$")
 _NOTHING = r"(?!\s+(?:no|nothing|none|neither|nobody|no one|zero)\b)"       # "I sent nothing" reports that nothing was sent
 _SAID_SENT = re.compile(r"\bi(?:'ve| have)?\s+(?:just\s+|now\s+|already\s+)?(?:sent|emailed|replied to)\b" + _NOTHING
-                        + r"|\bsent (?:it|the (?:email|reply|message|invitation))\b")
+                        # "when you sent the message" is the owner's sending, not the model's
+                        + r"|(?<!\byou )(?<!\bthey )(?<!\bshe )(?<!\bhe )(?<!\bwho )\bsent (?:it|the (?:email|reply|message|invitation))\b")
 _SAID_CREATED = re.compile(r"\bi(?:'ve| have)\s+(?:just\s+|now\s+)?(?:created|booked|added)\b[^.\n]{0,60}\b(?:event|meeting|calendar|invite|invitation|appointment)\b")
 _SAID_DELETED = re.compile(r"\bi(?:'ve| have)\s+(?:just\s+|now\s+)?(?:deleted|cancelled|canceled|removed)\b[^.\n]{0,60}\b(?:event|meeting|appointment|invite|invitation)\b")
 _CODE_LINES = re.compile(r"\n\n(?:Memory|Done on your accounts|Browser|Schedule|Watching): ")

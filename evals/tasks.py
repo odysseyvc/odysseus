@@ -62,6 +62,10 @@ class Task:
     routines: bool = False                              # run scheduled routines with the real small model
     watches: bool = False                               # give the agent watches, and check arriving mail against them with the real small model
     tick_s: int = 0                                     # simulated seconds each tool call takes
+    # For errands over the owner's files and the open web (usage.py):
+    office: Callable[[Any], None] | None = None         # (office) sheets, documents and folders to start with (office.py)
+    pages: tuple = ()                                   # web pages the search stand-in can find, beside its own
+    owed: bool = False                                  # give the agent the record of what is owed (owed.py)
 
 
 ANY = "*"      # for `event`: a guest may or may not have been invited

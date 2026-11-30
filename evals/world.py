@@ -181,23 +181,25 @@ _STOP = set("a an the of to in on for and or is are was what which who when wher
 class FakeSearch:
     """Stands in for Exa's tool helper: same description and schema, answers from PAGES by word overlap."""
 
-    def __init__(self, description: str, input_schema: dict[str, Any]):
+    def __init__(self, description: str, input_schema: dict[str, Any], pages: tuple = ()):
         self.description, self.input_schema = description, input_schema
         self.queries: list[str] = []
+        self._pages = [*pages, *PAGES]          # an errand's own pages first
+        self._most = 5 if pages else 3
 
     def execute(self, args: Any) -> Any:
         query = str(args.get("query", ""))
         self.queries.append(query + " | " + str(args.get("objective", "")))
         words = {w for w in re.findall(r"[a-z0-9]+", query.lower()) if w not in _STOP and len(w) > 2}
         scored = []
-        for p in PAGES:
+        for p in self._pages:
             hay = (p["title"] + " " + p["url"] + " " + p["text"]).lower()
             score = sum(1 for w in words if w in hay)
             if score:
                 scored.append((score, p))
         scored.sort(key=lambda t: -t[0])
         best = scored[0][0] if scored else 0
-        return SimpleNamespace(results=[p for s, p in scored if s >= max(2, best - 1)][:3])
+        return SimpleNamespace(results=[p for s, p in scored if s >= max(2, best - 1)][:self._most])
 
     def format(self, result: Any) -> str:
         if not result.results:

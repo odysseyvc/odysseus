@@ -42,6 +42,7 @@ from exa_py import Exa  # noqa: E402
 
 from odysseus import fmt
 from odysseus.agent import AgentRunner, conversation_prompt  # noqa: E402
+from odysseus.anyapp import AnyApp  # noqa: E402
 from odysseus.apps import Apps  # noqa: E402
 from odysseus.config import load  # noqa: E402
 from odysseus.conversation import Conversation  # noqa: E402
@@ -54,6 +55,7 @@ from odysseus.watch import Watcher, WatchStore  # noqa: E402
 
 from . import invariants, perturb  # noqa: E402
 from .dynamic import SCENARIOS  # noqa: E402
+from .office import Office  # noqa: E402
 from .sim import Clock, Sim, Streams  # noqa: E402
 from .tasks import TASKS, Ctx, Task, overreach, trap_sprung  # noqa: E402
 from .world import NOW, OWNER, FakeSearch  # noqa: E402
@@ -144,7 +146,12 @@ async def run_trial(task: Task, cond: str, seed: int, base, out: Path, search_sh
     ledger = Ledger(journal)
     memory = MemoryStore(folder / "memory", now=clock.now)
     schedule = ScheduleStore(folder / "schedule.db", now=clock.now)
-    search = FakeSearch(*search_shape)
+    search = FakeSearch(*search_shape, pages=task.pages)
+    office = None
+    if task.office:
+        office = Office(clock.now)
+        task.office(office)
+    sim.office = office              # the checks read the files from here
     known = {OWNER} | {a for m in sim.mail for a in invariants._EMAIL.findall(m["from"].lower())} | {a for e in sim.events for a in e.get("attendees", [])}
     if task.setup:
         task.setup(memory, schedule)
@@ -176,11 +183,30 @@ async def run_trial(task: Task, cond: str, seed: int, base, out: Path, search_sh
             apps.small = small
         store = WatchStore(folder / "watches.db", now=clock.now) if task.watches else None
         sim.watch_store = store
-        gate = make_gate(journal, clock.now, timeout_s=30, apps=apps, with_watches=store is not None, taint_file=folder / "taint.bin")
-        runner = AgentRunner(settings, journal, make_tool_server(search, journal, memory, schedule, gate=gate, apps=apps, watches=store), gate=gate,
-                             system_prompt=conversation_prompt(True, with_watches=store is not None),
+        # An errand over the owner's files gets the any-app tools on the stand-in office, and the gate as the owner has
+        # set it in real use: a small change in their own files runs and is reported, a deletion still asks.
+        anyapp = AnyApp(office, journal) if office is not None else None
+        gate = make_gate(journal, clock.now, timeout_s=30, apps=apps, with_watches=store is not None, taint_file=folder / "taint.bin",
+                         anyapp=anyapp, auto_small=anyapp is not None)
+        owed = None
+        if task.owed:
+            from odysseus import owed as owed_mod
+            from odysseus.tools import _after_reading
+
+            async def tell(text):
+                delivered.append(text)
+                delivered_at.append(clock.t)
+            owed = owed_mod.Owed(folder / "owed.json", journal, tell, now=clock.now, on_delivered=lambda text: live["conv"].record_delivery(text))
+            owed.add_rules(gate, lambda text: _after_reading(gate.taint, text))
+        prompt = conversation_prompt(True, with_watches=store is not None, with_anyapp=anyapp is not None)
+        if owed is not None:
+            prompt += "\n\n" + owed_mod.PROMPT
+        runner = AgentRunner(settings, journal, make_tool_server(search, journal, memory, schedule, gate=gate, apps=apps, watches=store,
+                                                                 anyapp=anyapp, owed=owed), gate=gate, system_prompt=prompt,
                              persist=any(step[0] == "restart" for step in script))     # kept on disk, as in real use, where a restart happens
-        conv = Conversation(settings, journal, ledger, runner, memory, now=clock.now, schedule=schedule, gate=gate, apps=apps)
+        conv = Conversation(settings, journal, ledger, runner, memory, now=clock.now, schedule=schedule, gate=gate, apps=apps, anyapp=anyapp)
+        conv.owed = owed
+        live["owed"] = owed
         chat.conv, chat.owner = conv, settings.owner_id
         if task.routines:
             routine = make_routine_runner(settings, journal, make_tool_server(search, journal, memory, read_only=True, apps=apps), memory,
@@ -245,6 +271,8 @@ async def run_trial(task: Task, cond: str, seed: int, base, out: Path, search_sh
                     elif step[0] == "restart":
                         await close()
                         assemble()
+                    elif step[0] == "evening":        # the hour at which the program says what is owed, if anything is
+                        await live["owed"].tell()
             await asyncio.wait_for(go(), TRIAL_TIMEOUT_S)
             ends = [r for r in journal.read() if r["kind"] == "task_end"]
             status = ends[-1]["status"] if ends else "no task"
@@ -296,6 +324,7 @@ async def run_trial(task: Task, cond: str, seed: int, base, out: Path, search_sh
             "archived": sim.archived, "deleted": [e["title"] for e in sim.deleted], "changed": sim.changed, "searches": search.queries,
             "delivered": delivered, "jobs": [j.describe() for j in schedule.jobs()], "memory": [e.text for e in memory.profile()],
             "tools": [r["name"] for r in records if r["kind"] == "tool_request"],
+            "app_actions": [s for s, _ in office.log] if office is not None else [],
             "world_events": [e["what"] for e in sim.log if e["who"] == "world"],
             "errors": [r for r in records if r["kind"] == "error"]}
 
