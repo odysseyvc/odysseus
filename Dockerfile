@@ -13,6 +13,13 @@ RUN pip install -r requirements.txt
 
 COPY odysseus ./odysseus
 
+# The backup tool the guard uses (see deploy/guard.py): one file, fetched from its makers and checked against the
+# checksum they publish before it is kept.
+RUN python -c "import bz2,hashlib,urllib.request as u; d=u.urlopen('https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_linux_amd64.bz2').read(); assert hashlib.sha256(d).hexdigest()=='0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7', 'checksum'; open('/usr/local/bin/restic','wb').write(bz2.decompress(d))"     && chmod 755 /usr/local/bin/restic && restic version
+
+# What starts first and stays beside the program: the fence, the restore of an empty disk, the backups.
+COPY deploy/guard.py deploy/bucket.py deploy/drill_stub.py ./deploy/
+
 # The program runs as an ordinary user, not as root.
 RUN useradd --create-home app && mkdir -p /data
 
@@ -22,4 +29,5 @@ ENV ODYSSEUS_DATA_DIR=/data
 
 # A mounted disk arrives owned by root, so its ownership is handed to the
 # program's user at start-up, and then the program is started as that user.
-CMD ["sh", "-c", "chown -R app:app /data && exec runuser -u app -- python -W ignore -m odysseus"]
+# The guard does both. With no bucket in the settings it does nothing else.
+CMD ["python", "/app/deploy/guard.py"]
