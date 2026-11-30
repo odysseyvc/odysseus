@@ -1,0 +1,27 @@
+# The watcher for Odysseus: one very small machine, in a different region from the one it watches, with no disk and no
+# open port. Change the app's name and the two addresses to yours.
+#
+#   fly apps create <name>
+#   fly secrets set -a <name> FLY_API_TOKEN=... BUCKET_NAME=... AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... #       AWS_ENDPOINT_URL_S3=... TELEGRAM_BOT_TOKEN=... OWNER_TELEGRAM_ID=...
+#   fly deploy deploy --config watcher.fly.toml --ha=false
+#
+# FLY_API_TOKEN is a deploy token for the watched app only (fly tokens create deploy -a <watched app>).
+app = "odysseus-watch-611755"
+primary_region = "nrt"
+
+[build]
+  dockerfile = "watcher.Dockerfile"
+
+[env]
+  WATCH_APP = "odysseus-611755"
+  WATCH_URL = "https://odysseus-611755.fly.dev"
+  # "1" lets the watcher make a new machine by itself when the host says the old one's host is unreachable.
+  # Anything else: it tells the owner and waits for a person.
+  WATCH_FAILOVER = "0"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
+
+[[restart]]
+  policy = "always"
