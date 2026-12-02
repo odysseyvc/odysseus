@@ -22,6 +22,9 @@ What is held by code:
   off by default    WATCH_FAILOVER must be "1" for a replacement to happen; without it the watcher says what it would
                     have done.
 
+Without WATCH_APP there is no host to ask and nothing to replace: the watcher then only notices and tells, which is
+what it does for a server at a provider whose machines it cannot make.
+
 Settings: WATCH_APP, WATCH_URL, FLY_API_TOKEN, the bucket's four, TELEGRAM_BOT_TOKEN and OWNER_TELEGRAM_ID (optional),
 WATCH_FAILOVER, WATCH_ALERT_AFTER_S (180), WATCH_FAILOVER_AFTER_S (600), WATCH_EVERY_S (60), and for trials
 WATCH_DEAD_WHEN_STOPPED and WATCH_KEEP_OLD.
@@ -75,8 +78,9 @@ def step(state: dict, seen: dict, now: float, cfg: dict) -> tuple[dict, list[tup
         s.pop("dead_since", None)
     if now - s["down_since"] >= cfg["alert_after"] and not s.get("told_down"):
         s["told_down"] = True
-        why = "The host says the machine's own host cannot be reached." if seen.get("dead") else "The host says the machine itself is reachable, so the program is failing or restarting."
-        acts.append(("tell", f"Odysseus has not answered for {mins(now - s['down_since'])}. {why}"))
+        why = "" if seen.get("asked") is False else (" The host says the machine's own host cannot be reached." if seen.get("dead")
+                                                     else " The host says the machine itself is reachable, so the program is failing or restarting.")
+        acts.append(("tell", f"Odysseus has not answered for {mins(now - s['down_since'])}.{why}"))
     if "dead_since" in s and now - s["dead_since"] >= cfg["failover_after"]:
         recent = "replaced_at" in s and now - s["replaced_at"] < AGAIN_AFTER_S
         if cfg["failover"] and not recent:
@@ -125,7 +129,7 @@ class Watcher:
         self.env = env
         self.url = env["WATCH_URL"].rstrip("/") + "/health"
         self.bucket = bucket if bucket is not None else Bucket(env)
-        self.host = host if host is not None else Host(env["WATCH_APP"], env["FLY_API_TOKEN"])
+        self.host = host if host is not None else (Host(env["WATCH_APP"], env.get("FLY_API_TOKEN", "")) if env.get("WATCH_APP") else None)
         self._open = opener or urllib.request.urlopen
         self.now, self.sleep = now, sleep
         self.say = say or (lambda text: tell(text, env))
@@ -166,6 +170,9 @@ class Watcher:
                 seen["backup_age"] = self.now() - status["at"]
         except BucketError as e:
             print("watch: bucket:", e, flush=True)
+        if self.host is None:
+            seen["asked"] = False       # no host to ask: nothing is known about the machine beyond its not answering
+            return seen, fence, None
         try:
             machine = self.the_machine(self.host.machines(), fence)
         except (OSError, ValueError) as e:

@@ -17,7 +17,8 @@ photograph of the disk is lost with it. The guard does three things about that, 
 Without a bucket in the settings the guard does nothing but start the program, exactly as before it existed.
 
 Settings read here: BUCKET_NAME, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_ENDPOINT_URL_S3, RESTIC_PASSWORD
-(all five, or the guard is off), FLY_MACHINE_ID (set by the host), ODYSSEUS_DATA_DIR, and for trials GUARD_CMD,
+(all five, or the guard is off), GUARD_MACHINE or else FLY_MACHINE_ID (this machine's name in the fence; one host
+sets the second by itself, on any other the first is set by hand), ODYSSEUS_DATA_DIR, and for trials GUARD_CMD,
 GUARD_MARKER, GUARD_BACKUP_EVERY_S, GUARD_FENCE_EVERY_S.
 """
 from __future__ import annotations
@@ -44,6 +45,11 @@ STAGE = ".stage"                    # where the databases' copies are put, insid
 HOST = "odysseus"                   # the name backups are filed under; the same on every machine, so a new one finds them
 NEEDED = ("BUCKET_NAME", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "RESTIC_PASSWORD")
 KEEP = ["--keep-within", "2d", "--keep-hourly", "168", "--keep-daily", "30"]
+
+
+def named(env: dict[str, str]) -> str:
+    """This machine's name in the fence."""
+    return env.get("GUARD_MACHINE", "") or env.get("FLY_MACHINE_ID", "") or "unnamed"
 
 
 def log(*words: Any) -> None:
@@ -182,7 +188,7 @@ class Guard:
     def __init__(self, env: dict[str, str], bucket: Any = None, restic: Any = None, sleep: Callable[[float], None] = time.sleep,
                  now: Callable[[], float] = time.time, say: Callable[[str], Any] | None = None):
         self.env = env
-        self.me = env.get("FLY_MACHINE_ID", "") or "unnamed"
+        self.me = named(env)
         self.data = Path(env.get("ODYSSEUS_DATA_DIR", "/data"))
         self.marker = env.get("GUARD_MARKER", "journal.jsonl")
         self.cmd = shlex.split(env.get("GUARD_CMD", "runuser -u app -- python -W ignore -m odysseus"))
@@ -299,12 +305,12 @@ class Guard:
             return False
         return True
 
-    def back_up(self) -> None:
+    def back_up(self, last: bool = False) -> None:
         began = self.now()
         ok = self.restic.backup(self.data, self.generation)
         try:
             self.bucket.write(STATUS, {"at": round(self.now()), "ok": ok, "seconds": round(self.now() - began, 1),
-                                       "generation": self.generation, "machine": self.me})
+                                       "generation": self.generation, "machine": self.me, **({"last": True} if last else {})})
         except BucketError as e:
             log("status not written:", e)
 
@@ -320,6 +326,9 @@ class Guard:
                 self.fenced = True
                 self.say(f"Odysseus: machine {self.me} found another machine named as the one that may run, and stopped its own copy.")
                 self.stop_program()
+                # One last backup, of a disk nothing writes to any more: what the machine now named restores from, so
+                # that handing over loses nothing. After it this copy takes no more.
+                self.back_up(last=True)
                 return
             if self.now() >= next_backup:
                 self.back_up()
@@ -372,8 +381,8 @@ class Guard:
 
 def main(argv: list[str]) -> int:
     env = dict(os.environ)
-    if argv[1:] == ["claim"]:
-        mine = claim(Bucket(env), env.get("FLY_MACHINE_ID", ""))
+    if argv[1:2] == ["claim"]:      # "claim" names this machine; "claim <name>" names another, to hand over to it
+        mine = claim(Bucket(env), sys.argv[2] if len(sys.argv) > 2 else named(env))
         print("claimed" if mine else "refused: someone else wrote first", json.dumps(mine or {}))
         return 0 if mine else 1
     if any(not env.get(k) for k in NEEDED):

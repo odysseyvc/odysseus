@@ -444,3 +444,41 @@ def test_a_start_refused_at_first_is_tried_again():
     w = a_watcher(b, h, lambda: up[0])
     assert w.replace({"id": "m1"}) is True
     assert b.objects["fence.json"][0]["machine"] == "new2"
+
+
+def test_a_machine_is_named_by_its_own_setting_before_the_hosts():
+    assert guard.named({"GUARD_MACHINE": "vps-1", "FLY_MACHINE_ID": "m1"}) == "vps-1"
+    assert guard.named({"FLY_MACHINE_ID": "m1"}) == "m1"
+    assert guard.named({}) == "unnamed"
+
+
+def test_a_displaced_copy_takes_one_last_backup_after_its_program_has_stopped(tmp_path):
+    b, r = FakeBucket(), FakeRestic([])
+    g = a_guard(tmp_path, bucket=b, restic=r)
+    g.allowed()
+    order = []
+
+    class Child:
+        def poll(self): return None
+
+    g.child = Child()
+    g.stop_program = lambda: order.append("stopped")
+    r.backup = lambda data, generation: order.append("backup") or True
+    guard.claim(b, "m2")
+    waits = iter([False, True])
+    g.stopping.wait = lambda s: next(waits)
+    g.beside()
+    assert order == ["stopped", "backup"] and g.fenced
+    note = b.objects["status.json"][0]
+    assert note["last"] is True and note["machine"] == "m1" and note["generation"] == 1
+
+
+def test_a_watcher_with_no_host_to_ask_only_notices_and_tells():
+    b = FakeBucket()
+    guard.look(b, "vps-1")
+    w = a_watcher(b, None, lambda: False, WATCH_APP="")
+    assert w.host is None
+    for _ in range(40):
+        w.once()
+        w.clock[0] += 60
+    assert w.said == ["Odysseus has not answered for 3 min."]
