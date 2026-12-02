@@ -47,6 +47,19 @@ NEEDED = ("BUCKET_NAME", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "RESTIC_P
 KEEP = ["--keep-within", "2d", "--keep-hourly", "168", "--keep-daily", "30"]
 
 
+PROGRAM = ["python", "-W", "ignore", "-m", "odysseus"]
+
+
+def as_app() -> dict[str, Any]:
+    """How to start the program as the ordinary user: as the guard's own child, with nothing in between. A helper that
+    switches user and then waits on the program does not hand an interrupt on to it, so a stop never reached the
+    program: the helper was killed after the wait and the program went on running with no parent."""
+    import pwd
+    u = pwd.getpwnam("app")
+    return {"user": u.pw_uid, "group": u.pw_gid, "extra_groups": os.getgrouplist("app", u.pw_gid),
+            "env": {**os.environ, "HOME": u.pw_dir, "USER": "app", "LOGNAME": "app", "SHELL": u.pw_shell}}
+
+
 def named(env: dict[str, str]) -> str:
     """This machine's name in the fence."""
     return env.get("GUARD_MACHINE", "") or env.get("FLY_MACHINE_ID", "") or "unnamed"
@@ -191,7 +204,8 @@ class Guard:
         self.me = named(env)
         self.data = Path(env.get("ODYSSEUS_DATA_DIR", "/data"))
         self.marker = env.get("GUARD_MARKER", "journal.jsonl")
-        self.cmd = shlex.split(env.get("GUARD_CMD", "runuser -u app -- python -W ignore -m odysseus"))
+        self.own = env.get("GUARD_CMD") is None      # the real program, as its own user; anything else is a trial's stand-in
+        self.cmd = PROGRAM if self.own else shlex.split(env["GUARD_CMD"])
         self.backup_every = float(env.get("GUARD_BACKUP_EVERY_S", 300))
         self.fence_every = float(env.get("GUARD_FENCE_EVERY_S", 60))
         self.bucket = bucket if bucket is not None else Bucket(env)
@@ -273,9 +287,9 @@ class Guard:
     # -- beside the program --
 
     def start(self) -> None:
-        if self.env.get("GUARD_CMD") is None:
+        if self.own:
             subprocess.run(["chown", "-R", "app:app", str(self.data)], check=False)
-        self.child = subprocess.Popen(self.cmd)
+        self.child = subprocess.Popen(self.cmd, **(as_app() if self.own else {}))
         for sig in (signal.SIGINT, signal.SIGTERM):
             signal.signal(sig, self.passed_on)
 
@@ -387,9 +401,14 @@ def main(argv: list[str]) -> int:
         return 0 if mine else 1
     if any(not env.get(k) for k in NEEDED):
         log("no bucket in the settings: starting the program with no fence and no backup")
-        cmd = shlex.split(env.get("GUARD_CMD", "runuser -u app -- python -W ignore -m odysseus"))
+        cmd = PROGRAM if env.get("GUARD_CMD") is None else shlex.split(env["GUARD_CMD"])
         if env.get("GUARD_CMD") is None:
             subprocess.run(["chown", "-R", "app:app", env.get("ODYSSEUS_DATA_DIR", "/data")], check=False)
+            how = as_app()
+            os.setgroups(how["extra_groups"])
+            os.setgid(how["group"])
+            os.setuid(how["user"])
+            os.environ.update({k: how["env"][k] for k in ("HOME", "USER", "LOGNAME", "SHELL")})
         os.execvp(cmd[0], cmd)
     return Guard(env).run()
 

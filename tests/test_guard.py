@@ -482,3 +482,45 @@ def test_a_watcher_with_no_host_to_ask_only_notices_and_tells():
         w.once()
         w.clock[0] += 60
     assert w.said == ["Odysseus has not answered for 3 min."]
+
+
+def test_the_program_is_the_guards_own_child_so_a_stop_reaches_it(tmp_path, monkeypatch):
+    """A helper that switches user and waits on the program does not hand an interrupt on: the program went on running
+    after the guard believed it stopped. So the guard starts the program itself, as the ordinary user."""
+    started = {}
+
+    class Child:
+        def poll(self):
+            return None
+
+        def send_signal(self, sig):
+            started["signal"] = sig
+
+        def wait(self, timeout=None):
+            return 0
+
+    def popen(cmd, **how):
+        started.update(cmd=cmd, how=how)
+        return Child()
+
+    monkeypatch.setattr(guard.subprocess, "Popen", popen)
+    monkeypatch.setattr(guard.subprocess, "run", lambda *a, **k: None)
+    monkeypatch.setattr(guard, "as_app", lambda: {"user": 1000, "group": 1000})
+    monkeypatch.setattr(guard.signal, "signal", lambda *a: None)
+    g = a_guard(tmp_path)
+    g.start()
+    assert started["cmd"][0] == "python" and "runuser" not in started["cmd"]
+    assert started["how"] == {"user": 1000, "group": 1000}
+    g.stop_program()
+    assert started["signal"] == guard.signal.SIGINT
+
+
+def test_a_trials_stand_in_is_started_as_given(tmp_path, monkeypatch):
+    started = {}
+    monkeypatch.setattr(guard.subprocess, "Popen", lambda cmd, **how: started.update(cmd=cmd, how=how))
+    monkeypatch.setattr(guard.signal, "signal", lambda *a: None)
+    g = guard.Guard({"FLY_MACHINE_ID": "m1", "ODYSSEUS_DATA_DIR": str(tmp_path), "BUCKET_NAME": "b", "AWS_ACCESS_KEY_ID": "k",
+                     "AWS_SECRET_ACCESS_KEY": "s", "RESTIC_PASSWORD": "p", "GUARD_CMD": "python stand_in.py"},
+                    bucket=FakeBucket(), restic=FakeRestic([]), sleep=lambda s: None, now=lambda: 1000.0, say=lambda t: None)
+    g.start()
+    assert started == {"cmd": ["python", "stand_in.py"], "how": {}}
