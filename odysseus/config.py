@@ -63,7 +63,7 @@ class Settings:
     review_model: str = ""                # the model that reads an email or invitation again before you are asked (review.py). Empty: the background model. "off": no second reading
     ask_every_change: bool = False        # 1: ask before every change, as before 19 Nov 2026. Default: small changes run and are reported
     authority: bool = True                # an act you named, or ruled on, that reaches nobody and can be put back runs unasked and is listed in the reply (gate.py). off: every such act is asked about, as before 30 Nov 2026
-    judge_model: str = ""                 # the model that answers the four questions for that (review.make_judge). Empty: the review model, or the background model
+    judge_model: str = ""                 # the model that answers the four questions for that (review.make_judge). Empty: the main model, since a wrong yes from it spares a question that should have been asked (__main__.py)
     mistral_api_key: str = ""    # optional: without it, files the owner sends cannot be read
     agentmail_api_key: str = ""  # optional: with it, each person can give the assistant an email address of its own (mailbox.py)
     e2b_api_key: str = ""        # optional: with it, the assistant can run code on a throwaway machine (sandbox.py)

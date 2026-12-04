@@ -569,11 +569,10 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
         tool(
             "remember",
             "Save one lasting fact or preference about the owner, such as a dietary rule, a home city or how they like "
-            "replies written. One fact per call, as a short sentence. If it changes an entry that is already saved, "
-            "pass that entry's id in `replaces` so the old one is replaced and not kept alongside.",
+            "replies written. One fact per call, as a short sentence.",
             {"type": "object",
              "properties": {"text": {"type": "string", "description": "The fact, as one short sentence."},
-                            "replaces": {"type": "string", "description": "Id of the saved entry this one replaces, e.g. a1b2."}},
+                            "replaces": {"type": "string", "description": "Id of the saved entry this one changes, e.g. a1b2: the old one is then replaced, not kept alongside."}},
              "required": ["text"]},
         )(m["remember"]),
         tool("forget", "Remove one saved entry by its id, when the owner says it is no longer true or asks you to forget it.",
@@ -581,7 +580,7 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
         tool(
             "note",
             "Write a dated note about something that happened or is in progress, such as a decision made or a task left "
-            "half done. Use `remember` instead for lasting facts about the owner.",
+            "half done.",
             {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
         )(m["note"]),
         recall,
@@ -597,7 +596,7 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
                 "written in `text`; use it for 'remind me to ...'. Write a reminder's `text` as the thing to be reminded of, in the owner's "
                 "own words and language, with nothing added that they did not say, and without the word Reminder: it is added when it is sent. kind=routine runs you at that time with nobody "
                 "watching, able only to read (the web, your memory, and whichever of the owner's mail, calendar, sheets, documents, files, Attio and other services are connected), and sends the owner what you produce; `text` is "
-                "then the instructions for that run, written so they make sense with no other context, in at most 600 characters. If a routine "
+                "then the instructions for that run, written so they make sense with no other context. If a routine "
                 "should speak only when something is true, say so in its instructions. Work out `when` from the time "
                 "stamped on the owner's message. A repeating reminder can end and can keep silent hours: for 'every hour until 9 tomorrow "
                 "morning, except between 3 and 9', set ONE reminder with repeat=hourly, `until` at 9 tomorrow, quiet_from=03:00 and "
@@ -610,15 +609,15 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
                      "text": {"type": "string", "maxLength": MAX_TEXT, "description": f"The reminder's message, or the routine's instructions. At most {MAX_TEXT} characters: longer is refused."},
                      "when": {"type": "string", "description": "Local date and time of the first run, like 2026-11-18T09:00. No zone."},
                      "repeat": {"type": "string", "enum": list(REPEATS), "description": "Default once."},
-                     "until": {"type": "string", "description": "Only for a repeating reminder: the local date and time of the last one, like 2026-11-19T09:00. After it the reminder is removed by the program and nothing more is sent."},
-                     "quiet_from": {"type": "string", "description": "Only for a repeating reminder: the start of hours to keep silent, as HH:MM on the owner's clock, like 23:00. Needs quiet_to. A reminder that falls inside them is skipped, not sent later."},
+                     "until": {"type": "string", "description": "Only for a repeating reminder: the local date and time of the last one, like 2026-11-19T09:00. After it nothing more is sent."},
+                     "quiet_from": {"type": "string", "description": "Only for a repeating reminder: the start of hours to keep silent, as HH:MM, like 23:00. Needs quiet_to. A reminder that falls inside them is skipped, not sent later."},
                      "quiet_to": {"type": "string", "description": "The end of the silent hours, as HH:MM, like 07:00. It may be earlier than quiet_from, for hours that run over midnight. A reminder at exactly this time is sent."},
                      "writes": {"type": "object",
                                 "description": "Only for a routine the owner wants to add rows to a spreadsheet of theirs by itself, such as "
                                                "'every day add the new ones to my sheet'. The owner is always asked, with the spreadsheet, "
                                                "the tab, the columns and the limit shown. The routine still only reads: the program adds the "
                                                "rows it reports, at the bottom of that tab and nowhere else. Find the spreadsheet's id and "
-                                               "its columns first; never guess them. Leave out for every other routine.",
+                                               "its columns first; never guess them.",
                                 "properties": {"sheet_id": {"type": "string", "description": "The spreadsheet's id or link."},
                                                "tab": {"type": "string", "description": "The tab's name, exactly."},
                                                "columns": {"type": "array", "items": {"type": "string"}, "description": "The columns of a row, in the sheet's order. The first is what tells one row from another."},
@@ -853,8 +852,7 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
         tools += [
             tool("watch",
                  "Ask to be told when something happens in the owner's mail or calendar, such as a reply from a named person arriving or a "
-                 "meeting being moved. `text` says what to tell the owner about, written to make sense with no other context. The owner must "
-                 "approve. Use `schedule` instead for anything that should happen at a time.",
+                 "meeting being moved. `text` says what to tell the owner about. Use `schedule` instead for anything that should happen at a time.",
                  {"type": "object",
                   "properties": {"text": {"type": "string", "description": "What to tell the owner about, e.g. 'Priya Nair replies about lunch on Friday'."},
                                  "about": {"type": "string", "enum": ["mail", "calendar"]},

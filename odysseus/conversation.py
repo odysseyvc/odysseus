@@ -417,6 +417,19 @@ class Conversation:
                                 if gone else "There was no computer to wipe, or it could not be reached. My next job starts on a new, empty one.")
             return
 
+        # The list of app actions and files used before (used.py): shown, or forgotten. No model is involved.
+        if command in ("/used", "/used forget"):
+            self._journal.write("command", name=command)
+            kept = getattr(self._anyapp, "used", None)
+            if kept is None:
+                await chat.send("I do not keep a list of app actions or files here.")
+            elif command == "/used":
+                await chat.send(kept.listing())
+            else:
+                kept.forget_all()
+                await chat.send("Forgotten. I will look up actions and files afresh, and the list will fill in again as I work.")
+            return
+
         # More than one account for a service (two mailboxes): what is signed in, and a link to add one. No model is involved.
         if command == "/accounts" or command.split()[0] == "/account":
             self._journal.write("command", name=command.split()[0])
@@ -1151,6 +1164,22 @@ class Conversation:
             brief = self._attio.brief()
             if brief:
                 out += f"ATTIO\n{brief}\nEND OF ATTIO\n\n"
+        if blank and self._anyapp is not None and getattr(self._anyapp, "used", None) is not None:
+            # The app actions and files this person's tasks have used before (used.py), once as a conversation begins.
+            # WHERE: here, in the owner's first message, and never in the instructions or a tool's description. The model
+            # is sent the tools, then the instructions, then the messages, and what is kept ready for the next call is that
+            # text from its start up to the first difference. This list changes whenever an action runs; in the
+            # instructions it would make every conversation pay for the whole opening afresh. In the message it sits
+            # after all of that, beside the memory, and the opening stays the same bytes for every task and conversation.
+            # WHAT IT COUNTS AS: it is not recorded as outside text having been read (no `taint.saw`). It holds no
+            # sentence anybody else wrote: action and input names by pattern, and names the apps gave, cut short and
+            # shown as names. If it were recorded, every conversation would begin as one that had read other people's
+            # words and every memory save would be asked about. The whole argument is at the top of used.py.
+            listed = self._anyapp.used.block()
+            if listed:
+                actions, things = self._anyapp.used.counts()
+                self._journal.write("used", outcome="shown", actions=actions, things=things, chars=len(listed))
+                out += listed
         if self._skills is not None and (blank or self._skills.version != self._shown_skills):
             # Only names and when to use each: a skill's body is read by the model when a task fits (skills.py).
             from .skills import SKILLS_NOTE

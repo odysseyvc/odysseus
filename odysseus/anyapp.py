@@ -43,6 +43,7 @@ from .apps import CALENDAR, CALL_TIMEOUT_S, GMAIL, AppError, hide_secrets
 from . import plain
 from .gate import ALLOW, ASK, Gate
 from .journal import Journal
+from . import used as used_mod
 
 APP_FIND, APP_CONNECT, APP_RUN = (f"mcp__odysseus__{n}" for n in ("app_find", "app_connect", "app_run"))
 APP_MANY = "mcp__odysseus__app_run_many"
@@ -137,19 +138,31 @@ class AnyAppBackend(Protocol):
     def execute(self, slug: str, arguments: dict[str, Any]) -> Any: ...
 
 
+class NotTried(AppError):
+    """Refused by the program before the app was asked anything (which account, for one). Nothing about the action or
+    the things it names is in doubt, so nothing remembered about them is dropped (used.py)."""
+
+
 def _pretty(args: dict[str, Any]) -> str:
     # Shown whole. The gate refuses a question too long to show in full, so nothing is ever approved unseen.
     return json.dumps(args, indent=2, ensure_ascii=False, default=str)
 
 
 class AnyApp:
-    def __init__(self, backend: AnyAppBackend, journal: Journal):
+    def __init__(self, backend: AnyAppBackend, journal: Journal, used: "used_mod.Used | None" = None):
         self._b, self._journal = backend, journal
+        # What this person's tasks have used before: actions and files, kept between conversations (used.py). None: nothing is kept.
+        self.used = used
+        self._found: dict[str, tuple[str, Any]] = {}    # tool slug -> what app_find last said of it: description, inputs
         self._names: dict[str, str] = {}        # toolkit slug -> display name, as learned
         self._changes: list[str] = []
         self._links: list[tuple[str, str]] = []
         self.taint = None                       # set by make_gate; remembers what was read from the apps
         self._labels: dict[str, frozenset[str]] = {}    # tool slug -> the connector's labels, learned in app_find
+        if used is not None:
+            # A remembered action is run without app_find, which is where labels are learned. Its labels as they were
+            # when it ran are kept with it, so that it is sorted (read, change, reach) exactly as it was then.
+            self._labels.update(used.labels())
         self.own_apps: frozenset[str] = frozenset()     # set by make_gate: apps where a small change runs unasked. Empty: every change asks
         self.sleep = asyncio.sleep              # the wait after a refusal for too many requests; replaced in tests
         # The names an app itself gave for the identifiers it returned, in this task. An action often names its target
@@ -250,6 +263,78 @@ class AnyApp:
             for value in data.values():
                 if isinstance(value, (dict, list)):
                     self._learn_names(value, depth + 1)
+
+    # --- what is kept between conversations (used.py) -----------------------------------------
+
+    @staticmethod
+    def _ids_in(inputs: Any, depth: int = 0) -> list[tuple[str, str]]:
+        """The identifiers among an action's inputs, each with the input's name. The same reading as `_named_by_app`:
+        only an input whose own name ends in "id" is an identifier."""
+        out: list[tuple[str, str]] = []
+        if depth > 4:
+            return out
+        pairs = inputs.items() if isinstance(inputs, dict) else (("", v) for v in inputs) if isinstance(inputs, list) else ()
+        for key, value in pairs:
+            if isinstance(value, (dict, list)):
+                out += AnyApp._ids_in(value, depth + 1)
+            elif str(key).lower().endswith("id") and isinstance(value, (str, int)) and not isinstance(value, bool) and str(value).strip():
+                out.append((str(key), str(value).strip()))
+        return list(dict.fromkeys(out))
+
+    @staticmethod
+    def _names_in(data: Any, out: list[tuple[str, str, str]], depth: int = 0) -> None:
+        """Which named things one answer holds, in order: (the field that carried the identifier, the identifier, the name).
+        The same rule as `_learn_names`: an object with a name-like field and identifier-like fields names them."""
+        if depth > 6 or len(out) > 200:
+            return
+        if isinstance(data, list):
+            for item in data[:100]:
+                AnyApp._names_in(item, out, depth + 1)
+        elif isinstance(data, dict):
+            name = next((str(data[k]) for k in ("title", "name", "subject", "displayName", "display_name", "summary")
+                         if isinstance(data.get(k), str) and data[k].strip()), "")
+            for key, value in data.items():
+                low = key.lower()
+                if name and (low == "id" or low.endswith("id")) and isinstance(value, (str, int)) and not isinstance(value, bool) and str(value).strip():
+                    out.append((key, str(value).strip(), name))
+                elif isinstance(value, (dict, list)):
+                    AnyApp._names_in(value, out, depth + 1)
+
+    def _remember(self, slug: str, each: list[Any], data: Any = None) -> None:
+        """An action has just run successfully: keep it, and the things it pointed at whose names the app has given.
+        A name is only ever one from `_seen_names`, which is filled from the apps' own answers and from nothing else."""
+        if self.used is None:
+            return
+        try:
+            about, schema = self._found.get(slug, (None, None))
+            self.used.ran(slug, about, schema, self._labels.get(slug))
+            ids = list(dict.fromkeys(pair for inputs in each[:20] for pair in self._ids_in(inputs)))[:20]
+            inside: list[tuple[str, str, str]] = []
+            if len(ids) == 1:           # one thing pointed at: what its answer names inside it (a spreadsheet's tabs) is kept with it
+                self._names_in(data, inside)
+            for key, value in ids:
+                if value in self._seen_names:
+                    kept = self.used.acted(toolkit_of(slug), key, value, self._seen_names[value], inside)
+                    if kept and self.taint is not None:
+                        self.taint.add(kept, None)      # recognised if it is ever carried out, like the answer it came from
+        except Exception as e:
+            self._journal.write("error", where="anyapp.remember", error=type(e).__name__)      # keeping a list must never fail the work
+
+    def _stale(self, a: dict[str, Any], error: BaseException) -> str:
+        """What to add to a failure when the call used something remembered from an earlier task. Those entries are
+        dropped, so the next conversation is not offered them again as they stand. A refusal for too many requests
+        says nothing about the action or the file, and drops nothing. Neither does a failure of something looked up in
+        this run of the program (an action app_find has just described, a file an answer in this task has just named):
+        that was not taken from the list, and the failure is the model's to read as it is."""
+        if self.used is None or RATE_LIMITED.search(str(error)):
+            return ""
+        slug = str(a.get("tool", "")).strip().upper()
+        inputs = [a.get("arguments") or {}] + [e.get("arguments") or {} for e in a.get("each") or [] if isinstance(e, dict)][:20]
+        dropped = self.used.failed("" if slug in self._found else slug, toolkit_of(slug),
+                                   [value for i in inputs for _, value in self._ids_in(i) if value not in self._seen_names])
+        if dropped:
+            self._journal.write("used", outcome="dropped", tool=slug)
+        return used_mod.STALE if dropped else ""
 
     def _named_by_app(self, inputs: Any, depth: int = 0) -> list[str]:
         """The names the app gave for the identifiers among these inputs, in order, each once."""
@@ -353,10 +438,10 @@ class AnyApp:
             hit = [f for f in named if f["name"].casefold() == want]
             if len(hit) == 1:
                 return (hit[0]["id"],)
-            raise AppError(f"There is no account called {wanted!r} in this app. The accounts are: {', '.join(f['name'] for f in named)}.")
+            raise NotTried(f"There is no account called {wanted!r} in this app. The accounts are: {', '.join(f['name'] for f in named)}.")
         if kind == "read":
             return ()
-        raise AppError(f"The owner has {len(named)} accounts in this app: {', '.join(f['name'] for f in named)}. Say which one in `account`. "
+        raise NotTried(f"The owner has {len(named)} accounts in this app: {', '.join(f['name'] for f in named)}. Say which one in `account`. "
                        "If the owner did not say which, ask them; do not choose for them.")
 
     def handlers(self) -> dict[str, Any]:
@@ -404,6 +489,10 @@ class AnyApp:
                 tag = "" if connected is None else (" [connected]" if connected else " [NOT connected: call app_connect first]")
                 lines.append(f"{slug}  (app: {kit}{tag}; {self.kind(slug)})\n  {' '.join(str(info.get('description', '')).split())[:240]}\n"
                              f"  inputs: {json.dumps(info.get('input_schema') or {}, ensure_ascii=False)[:1600]}")
+                # Kept for the moment the action runs: only one that has run successfully is remembered between conversations.
+                self._found[slug.upper()] = (str(info.get("description", "")), info.get("input_schema") or {})
+                if self.used is not None:
+                    self.used.seen(slug, *self._found[slug.upper()], self._labels.get(slug.upper()))
             self._journal.write("tool", name="app_find", ok=True, tools=len(wanted))
             if self.taint is not None:
                 # The descriptions are written by thousands of other parties and are now in front of the model like any
@@ -444,8 +533,25 @@ class AnyApp:
             return (f"{name} is not connected yet. A link to connect it is being sent to the owner with your reply. Tell them to open "
                     "it, approve, and then tell you. Do not invent or repeat a link yourself. When they say it is done, carry on.")
 
+        def afresh(run):
+            """A failure of something remembered from an earlier task says so, and the model is told to look it up afresh."""
+            async def tried(a):
+                try:
+                    return await run(a)
+                except NotTried:
+                    raise
+                except (Exception, asyncio.TimeoutError) as e:
+                    note = self._stale(a, e)
+                    if not note:
+                        raise
+                    raise AppError((str(e) if isinstance(e, AppError) else f"{type(e).__name__}: {str(e)[:300]}") + note) from None
+            return tried
+
         async def app_run(a):
             self.describe(a)     # the same checks the question went through
+            return await afresh(run_once)(a)
+
+        async def run_once(a):
             slug = str(a["tool"]).strip().upper()
             inputs = a.get("arguments") or {}
             kind = self.kind(slug)
@@ -488,6 +594,7 @@ class AnyApp:
             # A change's inputs are kept whole here. The record under the reply names the thing and no more, so this is
             # where the rest can be looked up.
             self._learn_names(data)
+            self._remember(slug, [inputs], data)
             self._journal.write("tool", name="app_run", ok=True, tool=slug, action=kind, **({"inputs": inputs} if kind != "read" else {}))
             if kind != "read":
                 # The record under the reply: the act and the thing's own name, in words. The inputs themselves are in the
@@ -505,6 +612,10 @@ class AnyApp:
 
         async def app_run_many(a):
             self.describe({"tool": a.get("tool"), "arguments": {}})
+            self._each(a)
+            return await afresh(many_once)(a)
+
+        async def many_once(a):
             slug = str(a["tool"]).strip().upper()
             each = self._each(a)
             kind = self.kind(slug)
@@ -530,6 +641,7 @@ class AnyApp:
                     text = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False, default=str, indent=1)
                     out.append(f"[{done}]\n{text[:max(200, 8000 // len(each))]}")
             self._journal.write("tool", name="app_run_many", ok=True, tool=slug, action=kind, done=done, of=len(each))
+            self._remember(slug, [e["arguments"] for e in each])
             if kind != "read":
                 self._changes.append(plain.did(slug, self.name(toolkit_of(slug)), names=[e.get("name") or "" for e in each], times=done)
                                      + (plain.UNASKED if self.small(slug) else ""))
@@ -643,8 +755,7 @@ class Unattended:
 
 
 SCHEMAS: dict[str, tuple[str, dict[str, Any]]] = {
-    "app_find": ("Find tools for a job in any app the owner uses other than mail and calendar: Google Sheets, Docs, Drive, Notion, "
-                 "Slack, GitHub and many more. Describe the job in plain words. Returns tool names with their inputs, and says "
+    "app_find": ("Find tools for a job in any app the owner uses other than mail and calendar. Returns tool names with their inputs, and says "
                  "whether each app is connected. Always call this before saying an app cannot be used. It answers one job at a time: "
                  "call it once for each different kind of thing to be done (making a sheet, then tick boxes, then freezing a row).",
                  {"type": "object", "properties": {"task": {"type": "string", "description": "One job with the app's name, e.g. 'append a row to a Google Sheets spreadsheet' or 'tick boxes in a Google Sheets spreadsheet'."}},
@@ -652,13 +763,12 @@ SCHEMAS: dict[str, tuple[str, dict[str, Any]]] = {
     "app_connect": ("Connect an app that is not connected yet, by name. A link is sent to the owner, who approves access at the "
                     "provider. Use it when app_find says an app is not connected, or when the owner asks to connect something.",
                     {"type": "object", "properties": {"app": {"type": "string", "description": "The app's name, e.g. Google Sheets."}}, "required": ["app"]}),
-    "app_run": ("Run one tool that app_find returned. Reading runs at once. The program decides whether anything else is put to the "
-                "owner first: sending and sharing always are, and deleting, clearing and replacing are unless the owner plainly asked for that "
-                "very thing by name, with the action and its inputs shown. Do as "
+    "app_run": ("Run one tool by its name: one that app_find returned, or one listed for you under USED BEFORE. Reading runs at once. The "
+                "program decides whether anything else is put to the owner first, with the action and its inputs shown. Do as "
                 "much as you can in one call.",
                 {"type": "object",
-                 "properties": {"tool": {"type": "string", "description": "A tool name from app_find, e.g. GOOGLESHEETS_VALUES_UPDATE."},
-                                "arguments": {"type": "object", "description": "The tool's inputs, as app_find described them."},
+                 "properties": {"tool": {"type": "string", "description": "The tool's name, e.g. GOOGLESHEETS_VALUES_UPDATE."},
+                                "arguments": {"type": "object", "description": "The tool's inputs, as they were described for it."},
                                 "account": {"type": "string", "description": "Only when the owner has more than one account in this app: which one, by its name."}},
                  "required": ["tool", "arguments"]}),
     "app_run_many": ("Run the same tool on many things at once: move forty files, delete twelve tabs, rename a folder's worth. Use it "

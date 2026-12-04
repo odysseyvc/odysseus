@@ -185,7 +185,21 @@ async def run_trial(task: Task, cond: str, seed: int, base, out: Path, search_sh
         sim.watch_store = store
         # An errand over the owner's files gets the any-app tools on the stand-in office, and the gate as the owner has
         # set it in real use: a small change in their own files runs and is reported, a deletion still asks.
-        anyapp = AnyApp(office, journal) if office is not None else None
+        # What the errand's tasks use in the apps is remembered between its conversations, as in real use (used.py).
+        # ODYSSEUS_NO_USED leaves that out, so the same errand can be run the old way beside it. ODYSSEUS_USED_FROM begins
+        # each errand with a list kept by an earlier run: a file for all of them, or the folder an earlier run wrote its
+        # results in, from which each errand takes its own. That is the errand done a second time, which is what the
+        # list is for, and how its saving is measured.
+        used = None
+        if office is not None and not os.environ.get("ODYSSEUS_NO_USED"):
+            from odysseus.used import Used
+            before = Path(os.environ.get("ODYSSEUS_USED_FROM") or "")
+            before = before / folder.name / "used.json" if before.is_dir() else before
+            if os.environ.get("ODYSSEUS_USED_FROM") and before.is_file() and not (folder / "used.json").exists():
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / "used.json").write_bytes(before.read_bytes())
+            used = Used(folder / "used.json", now=clock.now)
+        anyapp = AnyApp(office, journal, used=used) if office is not None else None
         # The authority judge and the owner's rules, as in real use (gate.py), unless the settings turn them off.
         rules = judge = None
         if getattr(settings, "authority", True):

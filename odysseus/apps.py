@@ -91,8 +91,9 @@ ARCHIVE_PAGE = 100          # messages listed at a time when many are to be arch
 ARCHIVE_AT_ONCE = 8         # archived at the same time; each is its own call, so each is known to have gone or not
 ARCHIVE_ASK_S = 60          # how long the question to the owner waits for the mailbox to be counted
 FOUND_BY_ID = frozenset({"mail_read", "mail_attachment"})       # reading one thing by its id: the account that has it is found
-ACCOUNT_FIELD = {"type": "string", "description": "Only when the owner has more than one account for this: which one, by the name it is listed under. "
-                 "Leave it out to read all of them, or when the thing has an id you were given (the right account is then known)."}
+# Said once, briefly: this field is on every mail and calendar tool, so each word of it is sent fourteen times over. When to
+# leave it out is in the instructions (agent.COMMANDS_PROMPT), once.
+ACCOUNT_FIELD = {"type": "string", "description": "Only when the owner has more than one account for this: which one, by the name it is listed under."}
 
 
 def _ids_in(data: Any, depth: int = 0) -> set[str]:
@@ -1339,9 +1340,8 @@ SCHEMAS: dict[str, tuple[str, dict[str, Any]]] = {
                         {"type": "object", "properties": {"message_id": {"type": "string"},
                                                           "name": {"type": "string", "description": "The attachment's file name. May be left out if the message has only one."}},
                          "required": ["message_id"]}),
-    "mail_send": ("Send a new email from the owner's account. The owner is shown the recipients, subject and full text and must approve, with "
-                  "one exception the program decides: a message the owner dictated, sent in their words to people they named, goes at once. "
-                  "So when the owner gives the words, send those words and add nothing.",
+    "mail_send": ("Send a new email from the owner's account. The owner must approve, with one exception the program decides: a message "
+                  "the owner dictated, sent in their words to people they named, goes at once.",
                   {"type": "object", "properties": {"to": {"type": "array", "items": {"type": "string"}}, "cc": {"type": "array", "items": {"type": "string"}},
                                                     "subject": {"type": "string"}, "body": {"type": "string", "description": "Plain text."}},
                    "required": ["to", "subject", "body"]}),
@@ -1353,18 +1353,18 @@ SCHEMAS: dict[str, tuple[str, dict[str, Any]]] = {
     "calendar_list": ("List events on the owner's calendar between two local times, like 2026-11-18T00:00 and 2026-11-19T00:00.",
                       {"type": "object", "properties": {"start": {"type": "string"}, "end": {"type": "string"}}, "required": ["start", "end"]}),
     "calendar_create": ("Create a calendar event. `start` is local time like 2026-11-18T12:30. If `attendees` are given they are "
-                        "emailed an invitation, and the owner must approve first.",
+                        "emailed an invitation.",
                         {"type": "object", "properties": {"title": {"type": "string"}, "start": {"type": "string"},
                                                           "duration_minutes": {"type": "integer", "description": "Default 60."},
                                                           "attendees": {"type": "array", "items": {"type": "string"}},
                                                           "description": {"type": "string"}},
                          "required": ["title", "start"]}),
     "calendar_change": ("Move, lengthen, shorten or rename an existing event, by the id calendar_list shows in [id: ...]. Give only what "
-                        "changes. If the event has guests they are emailed the change, and the owner must approve first.",
+                        "changes. If the event has guests they are emailed the change.",
                         {"type": "object", "properties": {"event_id": {"type": "string"}, "start": {"type": "string", "description": "New local start, like 2026-11-18T16:00."},
                                                           "duration_minutes": {"type": "integer"}, "title": {"type": "string"}},
                          "required": ["event_id"]}),
-    "calendar_delete": ("Delete an event, by the id calendar_list shows in [id: ...]. The owner must approve.",
+    "calendar_delete": ("Delete an event, by the id calendar_list shows in [id: ...].",
                         {"type": "object", "properties": {"event_id": {"type": "string"}}, "required": ["event_id"]}),
     "mail_draft": ("Save an email as a draft in the owner's mailbox WITHOUT sending it, for when the owner asks for a draft or wants "
                    "to look before anything goes out. Give `thread_id` to draft a reply inside an existing thread.",
@@ -1374,12 +1374,10 @@ SCHEMAS: dict[str, tuple[str, dict[str, Any]]] = {
                     "required": ["subject", "body"]}),
     "mail_archive": ("Archive one message, by the id mail_search returned: it leaves the inbox and is kept. Only when the owner asks.",
                      {"type": "object", "properties": {"message_id": {"type": "string"}}, "required": ["message_id"]}),
-    "mail_archive_all": ("Archive every message in the inbox that one search matches, up to 500 at a time: old promotions, everything from one "
-                         "sender, a month of notifications. The program counts what the search matches and asks the owner once, showing how many, "
+    "mail_archive_all": ("Archive every message in the inbox that one search matches, up to 500 at a time. The program counts what the search matches and asks the owner once, showing how many, "
                          "the dates they span, who most are from and the search itself; on their yes it archives them and tells you how many. "
                          "Use it instead of mail_archive whenever there are more than three or four. Archiving takes a message out of the inbox "
-                         "and keeps it in All Mail. This is all it does: it never deletes, and nothing here moves mail to the bin. If the owner "
-                         "asks for mail to be deleted, say that you can archive it and that deleting is theirs to do, and ask whether to archive.",
+                         "and keeps it in All Mail. This is all it does: it never deletes, and nothing here moves mail to the bin.",
                          {"type": "object",
                           "properties": {"query": {"type": "string", "description": "Which messages, in Gmail search syntax, e.g. 'category:promotions "
                                                    "older_than:30d' or 'from:alerts@shop.example'. Only the inbox is searched."}},
@@ -1388,7 +1386,7 @@ SCHEMAS: dict[str, tuple[str, dict[str, Any]]] = {
                          "unsubscribe header offers, an email address to write to, a web page, or neither. It only reads. It sends nothing and "
                          "opens nothing, so the owner is not unsubscribed by calling it. To act on an email address, send the message with "
                          "mail_send, which the owner is asked about. A web page is for the owner to open: give them the address, and never open "
-                         "it yourself. Report exactly what you did and what is left for the owner.",
+                         "it yourself.",
                          {"type": "object",
                           "properties": {"sender": {"type": "string", "description": "The sender's address, like news@shop.example, or its domain."}},
                           "required": ["sender"]}),

@@ -142,9 +142,12 @@ class Taint:
         self.sources.add(source)
 
     # --- what was read ------------------------------------------------------------------
-    def add(self, text: str, source: str = "your mail, calendar or apps") -> None:
-        """Remember something read from the owner's accounts."""
-        self.sources.add(source)
+    def add(self, text: str, source: str | None = "your mail, calendar or apps") -> None:
+        """Remember something read from the owner's accounts. With no `source`, only its fingerprints are kept: for text
+        that is already on the record as read (a name out of an app's answer, kept by used.py), so that recognising it
+        later does not depend on which part of that answer the model was shown."""
+        if source:
+            self.sources.add(source)
         for listener in self.listeners:
             try:
                 listener(text)

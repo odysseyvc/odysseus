@@ -212,7 +212,10 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
         # Every call through the connector leaves its name, how it ended and the connector's id for it. No contents.
         connector.note = lambda slug, ended, log: journal.write("connector", action=slug[:80], ended=ended[:20], log=log[:60])
     apps = me.apps = Apps(connector, journal, now, settings.tz) if connector else None
-    anyapp = AnyApp(connector, journal) if connector else None      # every other app in the connector's catalogue
+    # Every other app in the connector's catalogue. What this person's tasks use there is remembered between conversations
+    # in a file of their own (used.py): `settings.data_dir` is this person's folder, so one person's list is never another's.
+    from .used import Used
+    anyapp = AnyApp(connector, journal, used=Used(settings.data_dir / "used.json", now=now)) if connector else None
     # Attio, the firm's customer database, through Attio's own server. It exists once the owner has signed in (scripts/connect_attio.py).
     attio_tokens = FileTokens(settings.attio_file or settings.data_dir / "attio.json")
     attio = Attio(McpBackend(attio_tokens), journal) if attio_tokens.signed_in() else None
