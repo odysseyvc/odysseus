@@ -1,0 +1,10 @@
+{
+  "linkedin.com": {
+    "name": "LinkedIn",
+    "reads": "the owner's own pages and the profiles the owner names",
+    "acts": "sending invitations, messages, follows and reactions",
+    "act": false,
+    "runs_per_day": 10,
+    "gap_seconds": 180
+  }
+}

@@ -12,7 +12,8 @@ import pytest
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
 from odysseus.agent import AgentRunner, conversation_prompt
-from odysseus.anyapp import APP_CONNECT, APP_FIND, APP_NOTE, APP_RUN, AnyApp, classify, toolkit_of
+from odysseus.anyapp import APP_CONNECT, APP_FIND, APP_NOTE, APP_RUN, ONE_JOB, AnyApp, classify, toolkit_of
+from odysseus.anyapp import SCHEMAS as SCHEMAS_OF_ANYAPP
 from odysseus.apps import AppError
 from odysseus.config import Settings
 from odysseus.conversation import Conversation
@@ -107,6 +108,7 @@ async def test_app_find_lists_tools_with_inputs_and_says_what_is_not_connected(t
     assert "GMAIL_FETCH_EMAILS" not in text, "mail keeps its own, stricter tools"
     assert '"required": ["range"]' in text, "inputs missing from the search are fetched"
     assert "(app: googlesheets" in text and "; change)" in text and "; read)" in text
+    assert text.endswith(ONE_JOB) and "call app_find again with that part alone" in ONE_JOB, "what was found is said not to be all the app can do"
     assert (await x.h["app_find"]({"task": " "}))["is_error"] is True
 
 
@@ -237,6 +239,12 @@ def test_the_instructions_tell_the_model_not_to_refuse():
     assert "app_find" not in conversation_prompt(True)
 
 
+def test_the_instructions_say_that_how_a_thing_looks_is_found_by_a_search_of_its_own():
+    text = conversation_prompt(True, with_anyapp=True)
+    assert "Call app_find again for each one" in text and "gets real tick boxes" in text and "what you formatted and anything asked for that you could not" in text
+    assert "one job at a time" in SCHEMAS_OF_ANYAPP["app_find"][0]
+
+
 # --- the connector's own labels, used with the name ---------------------------------------------------------
 
 PIPELINE = "ATTIO_POST_V2_LISTS_LIST_ENTRIES_QUERY"
@@ -305,6 +313,17 @@ async def test_with_less_asking_an_edit_in_the_owners_own_google_file_runs_and_i
     told = x.anyapp.pop_changes()
     assert told[0] == "appended spreadsheets values in Google Sheets (1 row) without asking" and APPEND not in told[0]
     assert x.gate.decide(APP_RUN, call("GOOGLEDOCS_CREATE_DOCUMENT", title="Memo")) == "allow"
+
+
+def test_with_less_asking_how_the_owners_own_sheet_looks_is_changed_without_a_question(tmp_path):
+    # The real catalogue's names for tick boxes, a frozen row, widths, a filter and colour (read 3 December 2026). Each is
+    # an edit to the owner's own file that its history can put back, and each is recognised as one by a word in its name.
+    x = auto_rig(tmp_path)
+    for slug in ("GOOGLESHEETS_SET_DATA_VALIDATION_RULE", "GOOGLESHEETS_UPDATE_SHEET_PROPERTIES", "GOOGLESHEETS_UPDATE_DIMENSION_PROPERTIES",
+                 "GOOGLESHEETS_SET_BASIC_FILTER", "GOOGLESHEETS_FORMAT_CELL"):
+        assert classify(slug) == "change" and x.gate.decide(APP_RUN, call(slug, spreadsheet_id="s1")) == "allow", slug
+    assert x.gate.decide(APP_RUN, call("GOOGLESHEETS_CLEAR_BASIC_FILTER", spreadsheet_id="s1")) == "ask", "taking something away still asks"
+    assert rig(tmp_path / "asks", connected=True).gate.decide(APP_RUN, call("GOOGLESHEETS_FORMAT_CELL", spreadsheet_id="s1")) == "ask"
 
 
 def test_with_less_asking_everything_that_reaches_someone_or_cannot_be_put_back_still_asks(tmp_path):

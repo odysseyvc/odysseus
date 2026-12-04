@@ -218,7 +218,8 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     attio = Attio(McpBackend(attio_tokens), journal) if attio_tokens.signed_in() else None
     services = connected_services(settings.data_dir, journal)       # other services with a server of their own, once signed in to
     mark("services")
-    browser = Browser(BrowserUseBackend(settings.browser_use_api_key, settings.data_dir / "browser.json"), journal, settings.task_usd) \
+    browser = Browser(BrowserUseBackend(settings.browser_use_api_key, settings.data_dir / "browser.json", proxy_country=settings.browser_proxy_country),
+                      journal, settings.task_usd, sites_file=settings.data_dir / "browser_sites.json", site_acts=settings.browser_site_acts) \
         if settings.browser_use_api_key else None
     ocr = MistralOcr(settings.mistral_api_key) if settings.mistral_api_key else None
     voice = MistralVoice(settings.mistral_api_key, settings.voice_model) if settings.mistral_api_key else None     # same key: it also listens
@@ -464,18 +465,30 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     owed.add_rules(gate, lambda text: _after_reading(gate.taint, text))
     instructions += "\n\n" + owed_mod.PROMPT
 
-    def tools_for_a_conversation():
+    def research_for(who: dict):
+        # A research run is refused when what is left of the day cannot cover it, and its count of runs starts again
+        # with each task of the agent these tools belong to (web.py). The agent is made after its tools, so it is
+        # looked up when asked for: the record of a task's model calls is a new object for every task.
+        return Web(shared.exa, journal, gate.taint, task=lambda: getattr(who.get("agent"), "_calls", None),
+                   room=lambda: (late["c"].day_wall() if "c" in late else settings.daily_usd) - ledger.spent_today())
+
+    def tools_for_a_conversation(who: dict):
         return make_tool_server(search, journal, memory, schedule, gate=gate, apps=apps, browser=browser, anyapp=anyapp, watches=watches,
                                 on_watch=on_watch, attio=attio, services=services, history=history, checkins=checkins, leads=leads,
                                 files=shelf, send_file=lambda entry: deliver(shelf, entry, files_go_to()), inbox=inbox_tools, code=code_tools,
                                 peers=peer_tools, skills=skills, portfolio=portfolio, reviewer=reviewer,
                                 manage=(said.handler(run_command, journal, host, later=lambda text: late["c"].after_task.append(text)), said.schema(host)),
-                                web=Web(shared.exa, journal, gate.taint) if getattr(shared, "exa", None) is not None else None,
+                                web=research_for(who) if getattr(shared, "exa", None) is not None else None,
                                 batches=batches, owed=owed, drive=drive, pages_out=published, rules=rules)
-    runner = AgentRunner(settings, journal, tools_for_a_conversation(), gate=gate, system_prompt=instructions, persist=True)
+
+    def agent_for_a_conversation(**more):
+        who: dict = {}
+        who["agent"] = AgentRunner(settings, journal, tools_for_a_conversation(who), gate=gate, system_prompt=instructions, **more)
+        return who["agent"]
+    runner = agent_for_a_conversation(persist=True)
     # More agents with the same tools, the same instructions and the same gate, each for one job at a time in the background:
     # a deck sent by itself, a document read from a link, a filing approved from a question. They keep no conversation.
-    workers = [AgentRunner(settings, journal, tools_for_a_conversation(), gate=gate, system_prompt=instructions) for _ in range(settings.background_jobs)]
+    workers = [agent_for_a_conversation() for _ in range(settings.background_jobs)]
     mark("runner")
     gate.taint.listeners.append(tracing.hide)      # what is read from mail, calendar and apps is kept out of the traces
     async def viewer_address() -> str:

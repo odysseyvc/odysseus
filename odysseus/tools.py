@@ -193,7 +193,7 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
     if browser is not None:
         browser.taint = taint
     if with_browser or browser is not None:
-        browser_mod.add_rules(gate, browser_ask_signed_in, taint)
+        browser_mod.add_rules(gate, browser_ask_signed_in, taint, acts=getattr(browser, "site_acts", ()))
     if anyapp is not None:
         anyapp.taint = taint
         anyapp.own_apps = anyapp_mod.OWN_APPS if auto_small else frozenset()
@@ -279,9 +279,13 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
     gate.rule(_name("skill_remove"), ALLOW)
     # A search is allowed unless it carries details recognised from the owner's accounts, or more that is not the owner's
     # own words than may leave unasked (taint.py); then the owner is asked.
-    # Floor: when it is asked about, it is because something of the owner's would go to another company.
+    # It was on the floor, as something of the owner's going to another company. Since 3 December 2026 it is a lookup
+    # (`query`): it reaches a search service and no person, and the owner had been asked whether the names in their own
+    # sheet might be searched for when they had asked for exactly that. When the rule says ask, the authority judge is
+    # asked whether the owner's words asked for this lookup and whether it carries only that; two yeses spare the
+    # question (gate.authorised). With no judge every such search is asked about, as before.
     gate.rule(SEARCH_TOOL, lambda a: ASK if taint.leaked(_sent(a)) or taint.spill(_sent(a)) else ALLOW,
-              lambda a: describe_search(a, taint), floor=True)
+              lambda a: describe_search(a, taint), query=True)
     # Reading a page by its address, and research in many steps (web.py): both send something to the search company, so
     # both are held to the rule a search is. An address the owner gave, or a question in their words, leaves unasked.
     from . import web as web_mod
@@ -293,9 +297,9 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
                else "I have read your mail, calendar or apps, and this is more than I send out unasked.")
         return f"{what} This goes to a search company. {why}\n\n{shown}"
     gate.rule(web_mod.READ_TOOL, lambda a: ASK if taint.leaked(web_mod.sent(a)) or taint.spill(web_mod.sent(a)) else ALLOW,
-              lambda a: describe_web(a, "Fetch these pages?"), floor=True)
+              lambda a: describe_web(a, "Fetch these pages?"), query=True)
     gate.rule(web_mod.RESEARCH_TOOL, lambda a: ASK if taint.leaked(web_mod.sent(a)) or taint.spill(web_mod.sent(a)) else ALLOW,
-              lambda a: describe_web(a, "Send this research task out?"), floor=True)
+              lambda a: describe_web(a, "Send this research task out?"), query=True)
 
     def schedule_decision(a: dict[str, Any]) -> str:
         # A routine commits the owner to repeated unattended runs that cost money: always asked. A reminder is a fixed
@@ -335,7 +339,7 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
     # Like any search, it is asked about if what would be searched for carries details read from the owner's accounts.
     gate.rule(LEADS_TOOL, lambda a: ASK if taint.leaked(f"{a.get('name', '')} {a.get('company', '')}") else ALLOW,
               lambda a: describe_search({"query": f"{a.get('name', '')} {a.get('company', '')}".strip(),
-                                         "objective": "who this person knows that the firm would want to meet"}, taint), floor=True)
+                                         "objective": "who this person knows that the firm would want to meet"}, taint), query=True)
     gate.rule(_name("checkin_list"), ALLOW)
     # The owner's own files, found in the owner's own index and sent to the owner's own chat (files.py): nothing leaves.
     gate.rule(_name("files_find"), ALLOW)
@@ -371,6 +375,20 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
     gate.rule(COLLEAGUE_FILE, ASK, describe_file, floor=True)
     gate.rule(_name("files_send"), ALLOW)
     gate.rule(_name("checkin_remove"), ALLOW)
+
+    def more_of_the_same(tool: str, a: dict[str, Any]) -> str:
+        """What the owner's approval of one step covers for the rest of its task (gate.covered): the same tool, and for a
+        tool that runs a named action, the same action. Three kinds of step are shown every time all the same. One on
+        the floor, which the gate itself leaves out. A lookup that carries a detail recognised from the owner's
+        accounts: an approval to look some names up is not one to send a reference number after them. And what is kept
+        for later conversations (a note, a line in memory, a watch): it is read again long after this task, so each is
+        seen."""
+        if tool in (_name("remember"), _name("note"), WATCH_TOOL):
+            return ""
+        if gate.is_query(tool, a) and taint.leaked(json.dumps(a, ensure_ascii=False, default=str)):
+            return ""
+        return f"{tool} {str(a.get('tool') or '').strip().upper()}".strip()
+    gate.set_cover(more_of_the_same)
     if with_watches:
         # A watch commits the owner to unattended, paid checks of everything that arrives, so the owner is asked once.
         gate.rule(WATCH_TOOL, lambda a: ALLOW if auto_small and not _after_reading(taint, str(a.get("text", ""))) else ASK, describe_watch)

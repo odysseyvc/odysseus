@@ -9,12 +9,41 @@ For every tool call the gate gives one of three answers:
 
 The model can request anything. It cannot grant anything.
 
-Since 30 November 2026 a question can be spared in one case. For a call the rules would ask about, and that does not
-reach another person, spend money or sign in (the floor, marked where each rule is registered), a separate model with
-no tools is asked four things: did the owner's own words ask for this very act, does a standing rule of theirs cover
-it, does it reach anyone, and can it be put back. Code decides from the answers (authorised, below), and lets the act
-run only when it reaches nobody and can be put back and the owner asked for it, ruled for it, or nothing other people
-wrote has been read. That model is never shown anything the task read. Every other answer, and every failure, asks.
+Since 30 November 2026 a question can be spared. For a call the rules would ask about, a separate model with no
+tools is asked about it, and code decides from its answers (authorised, below). That model is never shown anything the
+task read. Every answer but the ones named below, and every failure, asks.
+
+On 3 December 2026 the owner, asked three times in one task about steps of what they had themselves asked for, put the
+principle at the level of the task: "when say yes to a task, none of the intermediate steps should need an approval".
+So the judge's first question is now whether this step is PART OF the task the owner asked for in their own words. A
+step runs unasked if it is, or if a standing rule of theirs covers it, or if it can be put back and the task has read
+nothing other people wrote. That it must reach nobody and be undoable is no longer asked of a step of the owner's own
+task. A lookup (a web search, a page fetched by its address, a research task, a read in an app that would carry the
+owner's details to it: marked `query` where the rule is registered) needs one more yes: that it carries only what the
+owner asked about. Whether a question arises at all is decided as before, by each tool's rule.
+
+What is asked about every time, in code, and never put to the judge (the floor, marked where each rule is registered),
+with the reason:
+
+  a message, reply, invitation, post, share or publication   it goes to another person or the public; the owner is shown,
+                                                             once, the thing that will leave and who gets it
+  paying, buying, or starting a job that spends more          money
+  entering or storing a credential, connecting an account    it opens the owner's accounts to something
+  a signed-in browser run that may act                        it acts as the owner on other people's sites
+  a routine's permission to write                             nobody is there when it runs
+  saving a skill, keeping a standing rule                     it changes how the assistant behaves from then on
+  overwriting values in the firm's database                   colleagues see them, and they cannot be put back from here
+
+One thing on that list can still go without its question (the owner's word, 3 December 2026): a message the owner
+DICTATED. A rule for a tool that sends a message may carry `message`, a function in which code alone establishes who
+the message goes to: every address is one the owner typed or has written to before, a reply goes only to people already
+on its thread, nothing is attached. Only when that holds is the judge asked one thing: did the owner's own words say to
+send this message to these people, with every sentence of it theirs? A yes sends it. A message the assistant composed,
+or one with anything added, is shown once before it leaves, as always. No other answer of the judge's counts for a
+message, the second reader still reads it and can still put it to the owner, and nothing else on the list is ever judged.
+
+And when the owner does approve a question, that approval covers the rest of the task for more of the same: the same
+tool and the same action (`covered`, below). It ends with the task and never covers anything in the list above.
 
 Two locks guard an action that needs asking, and they are independent:
 
@@ -55,33 +84,47 @@ AUTHORISED_NOTE = ("(The owner was NOT asked before this ran. The program let it
                    "your reply, with how to put it back. Do not say they approved it.)")
 # The fixed words the owner is shown for why an act ran unasked. Chosen by code from the judge's answers, never written by a model.
 WHY_ASKED, WHY_RULE, WHY_UNDO = "as you asked", "under your rule", "it can be put back"
+WHY_COVERED = "under your approval earlier in this task"
+# For a message that went without its question: the reason, for the owner and the journal, and the note to the model.
+WHY_DICTATED = "as you dictated"
+MESSAGE_NOTE = ("(The owner was NOT shown this before it went. The program sent it because the owner dictated it, to people the owner named or "
+                "has written to before. The program says so under your reply. Do not say they approved it.)")
+# For a lookup that ran unasked: why, in the journal and to the model, and the line for the owner's record under the reply.
+WHY_LOOKUP = "it is a lookup that is part of what the owner asked for, and it carries only what they asked about"
+LOOKUP_DONE = "looked up what you asked for on the web, using details from your files"
+LOOKUP_NOTE = ("(The owner was NOT asked before this lookup went out. The program let it go because the owner's own words asked for it. "
+               "The program says so under your reply. Do not say they approved it.)")
 SAID_NOW, SAID_EARLIER = 4000, 600      # characters of the owner's newest message, and of each earlier one, that are kept for the judge
 SAID_KEPT = 6                           # how many of the owner's messages are kept for it, the newest included
 HOW_WORDS, HOW_CHARS = 15, 140          # the most of the judge's "how to put it back" that is ever shown
 
 
-def authorised(verdict: Any, rules: int, read: bool) -> str:
-    """The one place that decides whether the authority judge's answers let an act run without the owner being asked.
+def authorised(verdict: Any, rules: int, read: bool, query: bool = False) -> str:
+    """The one place that decides whether the authority judge's answers let a step run without the owner being asked.
 
     Returns the reason in fixed words, or "" for "ask the owner", which is the answer to everything else: a reply that
-    is not the fixed shape, a field that is missing, "unsure", a rule number that names no rule. An act runs unasked
-    only if it reaches nobody, and then only if the owner's own words asked for it, or it can be put back and either a
-    standing rule of theirs covers it or the task has read nothing other people wrote. The judge cannot widen this: it
-    supplies four answers and code does the rest.
+    is not the fixed shape, a field that is missing, "unsure", a rule number that names no rule. A step runs unasked if
+    the judge says it is part of the task the owner asked for, or names a standing rule of theirs that exists, or (as
+    before) if it reaches nobody, can be put back, and the task has read nothing other people wrote. The judge cannot
+    widen this: it supplies answers and code does the rest. What reaches another person, spends money or signs in never
+    comes here at all (the floor).
 
-    What the owner asked for by name is the approval itself, so there the judge need not be sure the act can be put back:
-    in the first real runs it was unsure whether a deleted tab could be, and the owner was asked about two tabs they
-    had named. Only an act the judge says cannot be put back at all still goes to the owner, named or not."""
-    if not isinstance(verdict, dict) or verdict.get("reaches") != "no":
-        return ""
-    if verdict.get("asked") == "yes" and verdict.get("undo") in ("yes", "unsure"):
-        return WHY_ASKED
-    if verdict.get("undo") != "yes":
+    `query`: the step is a lookup, which sends something out of the owner's accounts to a search service or an app.
+    Then "only" must be yes whatever else is said: everything in it is what the owner asked about. And "it can be put
+    back" never lets a lookup out: what has been sent cannot be fetched back."""
+    if not isinstance(verdict, dict):
         return ""
     n = verdict.get("rule")
-    if isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= rules:
+    ruled = isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= rules
+    if query:
+        if verdict.get("only") != "yes":
+            return ""
+        return WHY_LOOKUP if verdict.get("part") == "yes" else WHY_RULE if ruled else ""
+    if verdict.get("part") == "yes":
+        return WHY_ASKED
+    if ruled:
         return WHY_RULE
-    return WHY_UNDO if read is False else ""
+    return WHY_UNDO if verdict.get("reaches") == "no" and verdict.get("undo") == "yes" and read is False else ""
 
 
 def tidy_how(how: Any) -> str:
@@ -103,6 +146,13 @@ class Rule:
     # The floor. True, or a function of the inputs that says so: this call sends or shows something to another person,
     # spends money or signs in. Such a call is asked about every time and is never put to the authority judge.
     floor: Callable[[dict[str, Any]], bool] | bool = False
+    # A lookup. True, or a function of the inputs that says so: what this call sends goes to a search service or an app
+    # and to no person. When its rule says ask, the judge is put one more question (authorised).
+    query: Callable[[dict[str, Any]], bool] | bool = False
+    # For a tool on the floor that sends a message: message(inputs, the owner's typed words) -> who it goes to, as code
+    # itself established them ({"people": [...], "subject": "..."}), or None when any of them could not be established
+    # or something is attached. Only with this, and only when it does not return None, may a dictated message be judged.
+    message: Callable[[dict[str, Any], list[str]], Awaitable[dict[str, Any] | None]] | None = None
 
 
 @dataclass
@@ -176,23 +226,29 @@ class Gate:
         self._authority_used: list[dict[str, Any]] = []     # what ran that way in this task, for the owner's report: what, why, how to undo
         self.avoided = 0                                    # questions the judge spared the owner since the program started
         self._described: dict[str, str] = {}                # a call's question, written once for the judge and used again if the owner is asked
+        self._cover_of: Callable[[str, dict[str, Any]], str] | None = None     # what an approval covers for the rest of its task (covered)
+        self._second_note: dict[str, str] = {}              # what the second reader said of a message that was about to go unasked
 
     # --- set-up ----------------------------------------------------------------
 
     def rule(self, tool: str, decide: Callable[[dict[str, Any]], str] | str,
              describe: Callable[[dict[str, Any]], str] | None = None,
              after: Callable[[dict[str, Any]], None] | None = None,
-             floor: Callable[[dict[str, Any]], bool] | bool = False) -> None:
+             floor: Callable[[dict[str, Any]], bool] | bool = False, query: Callable[[dict[str, Any]], bool] | bool = False,
+             message: Callable[[dict[str, Any], list[str]], Awaitable[dict[str, Any] | None]] | None = None) -> None:
         """`floor`: this tool (or, given a function, this call of it) reaches another person, spends money or signs in.
-        It is then asked about every time, whatever the owner said or ruled, and the authority judge never sees it."""
+        It is then asked about every time, whatever the owner said or ruled, and the authority judge never sees it.
+        `query`: this tool (or this call of it) only looks something up (see Rule).
+        `message`: this tool sends a message, and this establishes who to (see Rule)."""
         if callable(decide):
-            self._rules[tool] = Rule(decide, describe, after=after, floor=floor)
+            self._rules[tool] = Rule(decide, describe, after=after, floor=floor, query=query, message=message)
         else:
-            self._rules[tool] = Rule(lambda args, d=decide: d, describe, constant=decide, floor=floor)
+            self._rules[tool] = Rule(lambda args, d=decide: d, describe, constant=decide, floor=floor, query=query, message=message)
 
     def set_authority(self, judge: Callable[..., Awaitable[Any]] | None, rules: Callable[[], list[str]] | None = None) -> None:
-        """Have `judge(said, rules, action, read)` answer the four questions for a call that would otherwise be asked
-        about. `rules()` gives the owner's standing rules, in order. None for the judge: every such call is asked about."""
+        """Have `judge(said, rules, action, read)` answer its questions for a call that would otherwise be asked about
+        (with query=True for a lookup, message=True for a message). `rules()` gives the owner's standing rules, in
+        order. None for the judge: every such call is asked about, and no approval covers a later step."""
         self._judge, self._standing_rules = judge, rules
 
     @property
@@ -211,6 +267,54 @@ class Gate:
         except Exception:
             return True
 
+    def is_query(self, tool: str, args: dict[str, Any]) -> bool:
+        """Whether this call is a lookup. A rule that fails to say counts as saying yes: the stricter of the two."""
+        rule = self._rules.get(tool)
+        if rule is None:
+            return True
+        try:
+            return bool(rule.query(args)) if callable(rule.query) else bool(rule.query)
+        except Exception:
+            return True
+
+    def set_cover(self, cover_of: Callable[[str, dict[str, Any]], str] | None) -> None:
+        """`cover_of(tool, args)` names what an approval of this call covers for the rest of its task (the tool and the
+        action), or "" when each such call is to be shown: see covered."""
+        self._cover_of = cover_of
+
+    def _cover(self, tool: str, args: dict[str, Any]) -> str:
+        """The name under which an approval of this call covers later ones, or "". Never for a call on the floor, never
+        while two tasks run together, and a function that fails covers nothing. Never with the judge switched off
+        either: that setting puts every question back as it was before any was spared, this one included."""
+        if self._cover_of is None or self._judge is None or self.overlapping or self.on_floor(tool, args):
+            return ""
+        try:
+            name = str(self._cover_of(tool, args) or "")
+            return "cover:" + name if name else ""
+        except Exception:
+            return ""
+
+    def covered(self, tool: str, args: dict[str, Any]) -> bool:
+        """Whether the owner already approved, in this task, a step of the same tool and the same action. One approval
+        covers the task: the owner was asked three times in one job for steps of what they had asked for. Such a step
+        runs with no further question and is listed under the reply as having run on that approval. It is bound as an
+        approval is, to this tool and these inputs, once."""
+        name = self._cover(tool, args)
+        if not name or name not in self._covered or self._asker is None:
+            return False
+        rule = self._rules[tool]
+        try:
+            text = rule.describe(copy.deepcopy(args)) if rule.describe else ""
+        except Exception:
+            return False        # a call that cannot be put into words is put to the owner, where it is refused in words
+        key = _key(tool, args)
+        self._grants.append(key)
+        first, _, rest = text.partition("\n")
+        what = " ".join((rest if first.rstrip().endswith("?") and rest.strip() else text).split())
+        self._authority_keys[key] = {"why": WHY_COVERED, "how": "", "what": what[:120] + ("…" if len(what) > 120 else "")}
+        self._journal.write("gate", tool=tool, verdict="covered", by="an approval earlier in this task")
+        return True
+
     def pop_authorised(self) -> list[dict[str, Any]]:
         out, self._authority_used = self._authority_used, []
         return out
@@ -219,11 +323,23 @@ class Gate:
         """Whether a call the rules would ask about may run without the question. Any doubt, failure or slowness is False,
         and the owner is then asked exactly as before. What the judge is given is assembled here and only here: the
         owner's typed words, their rules, the action in code's words, and one yes or no. Nothing that was read is passed."""
-        if self._judge is None or self._asker is None or self.overlapping or self.on_floor(tool, args):
+        if self._judge is None or self._asker is None or self.overlapping:
             return False
-        rule = self._rules[tool]
-        if rule.describe is None:
+        rule = self._rules.get(tool)
+        if rule is None or rule.describe is None:
             return False        # an act code cannot put into words is not one a judge can be asked about
+        to = None
+        if self.on_floor(tool, args):
+            # The floor is never judged, with one exception: a message, when code has itself established everyone it
+            # goes to and the owner typed something in this task. Then one question is put, whether they dictated it.
+            if rule.message is None or not self.said:
+                return False
+            try:
+                to = await rule.message(copy.deepcopy(args), self.said)
+            except Exception:
+                to = None
+            if not isinstance(to, dict) or not to.get("people"):
+                return False
         began = time.monotonic()
         try:
             text = rule.describe(copy.deepcopy(args))
@@ -234,14 +350,31 @@ class Gate:
             # No record of what was read is treated as "something was": the stricter of the two.
             read = bool(self.taint.sources) if self.taint is not None else True
             said = self.said
-            verdict = await self._judge(said, rules, text, read)
+            # A judge that does not take the extra word for a lookup fails here, and a failure asks.
+            query = to is None and self.is_query(tool, args)
+            more = {"message": True} if to is not None else {"query": True} if query else {}
+            verdict = await self._judge(said, rules, text, read, **more)
             if isinstance(verdict, dict) and not said:
-                verdict = {**verdict, "asked": "no"}        # with no words of the owner's on record, nothing was asked for, whatever the judge says
-            why = authorised(verdict, len(rules), read)
+                verdict = {**verdict, "part": "no"}         # with no words of the owner's on record, no task was asked for, whatever the judge says
+            if to is not None:
+                # For a message one answer counts and no other: not that it is part of the task, not a rule, not an undo.
+                why = WHY_DICTATED if isinstance(verdict, dict) and verdict.get("dictated") == "yes" else ""
+                if why:
+                    # What reaches other people is still read once more. A reader with something to say puts it to the owner.
+                    note = await self._second_reading(tool, copy.deepcopy(args), text)
+                    if note:
+                        self._second_note = {_key(tool, args): note}
+                        why = ""
+            else:
+                why = authorised(verdict, len(rules), read, query)
         except Exception as e:      # a judge that fails must never stop the owner being asked
             self._journal.write("error", where="gate.authority", error=type(e).__name__)
             return False
-        fields = {k: verdict.get(k) for k in ("asked", "rule", "reaches", "undo")} if isinstance(verdict, dict) else {}
+        fields = {k: verdict.get(k) for k in ("part", "rule", "reaches", "undo")} if isinstance(verdict, dict) else {}
+        if to is not None:
+            fields = {"dictated": verdict.get("dictated") if isinstance(verdict, dict) else None, "message": True, "people": len(to["people"])}
+        if query:
+            fields = {**fields, "only": verdict.get("only") if isinstance(verdict, dict) else None, "query": True}
         cost = {"cost_usd": verdict["cost_usd"]} if isinstance(verdict, dict) and verdict.get("cost_usd") is not None else {}
         ms = int((time.monotonic() - began) * 1000)
         if not why:
@@ -255,8 +388,17 @@ class Gate:
         first, _, rest = text.partition("\n")
         what = " ".join((rest if first.rstrip().endswith("?") and rest.strip() else text).split())
         self._authority_keys[key] = {"why": why, "how": tidy_how(verdict.get("how")), "what": what[:120] + ("…" if len(what) > 120 else "")}
+        if query:
+            # The record for the owner is fixed words and nothing of the query or of the judge's: no way to undo is offered.
+            self._authority_keys[key] = {"why": WHY_ASKED if why == WHY_LOOKUP else why, "how": "", "what": LOOKUP_DONE, "lookup": True}
+        if to is not None:
+            # Fixed words, the people as code established them, and the subject: nothing of the judge's.
+            subject = " ".join(str(to.get("subject") or "").split())[:80]
+            self._authority_keys[key] = {"why": WHY_DICTATED, "how": "", "sent": True,
+                                         "what": f"sent as you dictated, to {', '.join(to['people'])}" + (f': "{subject}"' if subject else "")}
         self.avoided += 1
-        self._journal.write("gate", tool=tool, verdict="authorised", **fields, **cost, ms=ms, read=read, avoided=self.avoided)
+        self._journal.write("gate", tool=tool, verdict="authorised", **fields, **cost, ms=ms, read=read, avoided=self.avoided,
+                            **({"why": why} if query or to is not None else {}))
         return True
 
     def set_scope(self, scope_of: Callable[[str, dict[str, Any]], str] | None) -> None:
@@ -360,13 +502,14 @@ class Gate:
             self._asker = None              # between tasks nobody is being asked, so nothing can be approved
             self.cancel_all()
             self._drop_authority()
+            self._covered.clear()           # what an approval covered, it covered for that task and no other
 
     @property
     def overlapping(self) -> bool:
         return len(self._tasks) > 1
 
     def _drop_authority(self) -> None:
-        """An allowance the judge gave and no tool used does not outlive its task: it is taken back, with its grant."""
+        """An allowance the judge or an earlier approval gave and no tool used does not outlive its task: it is taken back, with its grant."""
         for key in self._authority_keys:
             if key in self._grants:
                 self._grants.remove(key)
@@ -442,10 +585,15 @@ class Gate:
             return PermissionResultDeny(message=f"{tool} is not available.")
         if await self._standing_covers(tool, args):
             return PermissionResultAllow(updated_input=copy.deepcopy(args))
+        if self.covered(tool, args):
+            return PermissionResultAllow(updated_input=copy.deepcopy(args))
         if await self._authority(tool, args):
             return PermissionResultAllow(updated_input=copy.deepcopy(args))
-        approved, why, approval = await self.ask(tool, args, text=self._described.pop(_key(tool, args), None))
+        approved, why, approval = await self.ask(tool, args, note=self._second_note.pop(_key(tool, args), ""), text=self._described.pop(_key(tool, args), None))
         if approved:
+            name = self._cover(tool, approval.args)
+            if name:
+                self._covered.add(name)     # the rest of this task's steps of the same kind go on this approval
             return PermissionResultAllow(updated_input=copy.deepcopy(approval.args))
         return PermissionResultDeny(message=why)
 
@@ -565,7 +713,8 @@ class Gate:
                 failed = isinstance(result, dict) and bool(result.get("is_error"))
                 self._authority_used.append({**judged, "how": "" if failed else judged["how"], "failed": failed})
                 if isinstance(result, dict) and isinstance(result.get("content"), list):
-                    return {**result, "content": [*result["content"], {"type": "text", "text": AUTHORISED_NOTE.format(why=judged["why"])}]}
+                    note = LOOKUP_NOTE if judged.get("lookup") else MESSAGE_NOTE if judged.get("sent") else AUTHORISED_NOTE.format(why=judged["why"])
+                    return {**result, "content": [*result["content"], {"type": "text", "text": note}]}
                 return result
             if standing and isinstance(result, dict) and isinstance(result.get("content"), list):
                 return {**result, "content": [*result["content"], {"type": "text", "text": STANDING_NOTE}]}

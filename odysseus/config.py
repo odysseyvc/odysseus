@@ -25,6 +25,8 @@ class Settings:
     composio_api_key: str = ""   # optional: without it, mail and calendar are simply not there
     browser_use_api_key: str = ""  # optional: without it, there is no browser
     browser_ask_signed_in: bool = True    # ask the owner before a browser run that is signed in as them; 0 turns it off
+    browser_proxy_country: str = "in"     # the one country the browser is seen from, for the owner's sign-in and for every signed-in run; empty: the service's default
+    browser_site_acts: tuple = ()         # sites (linkedin.com) where the owner has switched on more than reading; such a run is still asked about each time
     background_jobs: int = 2              # how many jobs may run in the background at once (a deck sent by itself, a filing you approved) while you go on talking; 0: one thing at a time
     suggest_people: bool = True           # with a check-in that is due, and on request: up to three people to ask that person about, from a web search. 0: off
     checkins_at: str = "09:30"            # when each working day to ask about check-ins that are due and remind colleagues; "off": never
@@ -222,6 +224,8 @@ def load(env: Mapping[str, str] | None = None, env_file: Path = Path(".env")) ->
         langfuse_base_url=merged.get("LANGFUSE_BASE_URL", "") or merged.get("LANGFUSE_HOST", ""),
         langfuse_full_content=merged.get("LANGFUSE_FULL_CONTENT", "").strip().lower() in ("1", "true", "yes", "on"),
         browser_ask_signed_in=merged.get("ODYSSEUS_BROWSER_ASK_SIGNED_IN", "").strip().lower() not in ("0", "false", "no", "off"),
+        browser_proxy_country=merged.get("ODYSSEUS_BROWSER_PROXY_COUNTRY", "in").strip().lower(),
+        browser_site_acts=tuple(h.strip().lower() for h in merged.get("ODYSSEUS_BROWSER_SITE_ACTS", "").split(",") if h.strip()),
         background_jobs=_how_many(merged.get("ODYSSEUS_BACKGROUND_JOBS", "")),
         capture_at=(merged.get("ODYSSEUS_CAPTURE_AT", "") or "08:30").strip().lower(),
         open_loops_at=(merged.get("ODYSSEUS_OPEN_LOOPS_AT", "") or "18:30").strip().lower(),

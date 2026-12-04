@@ -120,6 +120,7 @@ class Conversation:
         self._running = 0            # tasks running now, the conversation's and the background's together
         self._viewing = False
         self._reading: asyncio.Task | None = None      # a DocSend document being read in the background
+        self._signing: asyncio.Task | None = None      # a site being opened for the owner to sign in to, in the background
         self._view_next: deque = deque(maxlen=3)       # links that arrived while one was being read
         self._connector = None       # set by the program once it can restart itself: connect.py
         self._inbox = None           # the assistant's own email address, if there is a key for one: mailbox.py
@@ -348,13 +349,29 @@ class Conversation:
                 return
 
         # Signing in to sites is done by the owner, by hand, in a live view of the browser. No model is involved,
-        # and no password passes through Odysseus.
+        # and no password passes through Odysseus. Named with a site, the program opens that site's sign-in page itself,
+        # sends the link only if a sign-in is needed, and says when it is done (browser.py). That runs in the background,
+        # so that the owner's "done" can arrive while it waits.
         if command.startswith("/browser"):
+            wanted = command.split()[1:]
             if self._browser is None:
                 await chat.send("There is no browser: no browser key is in my settings.")
-            elif command.split()[1:] == ["done"]:
+            elif wanted == ["done"]:
                 closed = await self._browser.login_done()
                 await chat.send("Closed, and your sign-ins are saved." if closed else "No sign-in browser was open.")
+            elif wanted == ["sites"]:
+                await chat.send(self._browser.sites_line())
+            elif wanted:
+                from . import browser as browser_mod
+                host = browser_mod.host_of(" ".join(wanted), self._browser._rules)
+                if not host:
+                    await chat.send("Tell me the site's address, for example example.com, and I will open its sign-in page for you.")
+                elif self._signing is not None and not self._signing.done():
+                    await chat.send("I am already opening one site for you to sign in to. Finish that one first, or tell me to stop.")
+                else:
+                    await chat.send(f"Opening {browser_mod.site_name(self._browser._rules, host)}. If it needs you to sign in, "
+                                    "I will send you a link in a moment.")
+                    self._signing = asyncio.create_task(self._browser.sign_in(host, chat.send))
             else:
                 try:
                     link = await self._browser.login_link()
@@ -364,7 +381,7 @@ class Conversation:
                     return
                 await chat.send("Open this link to use my browser yourself, and sign in to any site you want me to be able to use "
                                 "as you. Treat the link like a password: anyone who has it can control that browser. It closes by "
-                                f"itself after 20 minutes.\n\n{link}\n\nWhen you have finished, send /browser done so that your sign-ins are saved.")
+                                f"itself after 20 minutes.\n\n{link}\n\nWhen you have finished, tell me you are done so that your sign-ins are saved.")
             return
 
         # Connecting a service that has a server of its own, by name or by address. No model is involved: connect.py.
@@ -600,6 +617,14 @@ class Conversation:
                 await chat.send(self._day_full() + ", so I have not started this.")
                 return
             self._bg_tasks[free] = asyncio.create_task(self._bg_work(free, text, chat, material))
+            return
+
+        # The program is waiting for the owner at a site they were sent a link to (browser.py). Whatever they type next
+        # ends that wait, and the page is looked at again. A few words ("done", "signed in") are that answer and nothing
+        # more; a longer message also goes on below, as a request of its own.
+        if self._browser is not None and getattr(self._browser, "waiting", False) and material is None and not background \
+                and not images and not command.startswith("/") and self._browser.owner_spoke(text):
+            self._journal.write("command", name="signed in")
             return
 
         # 3. One task runs at a time. A message that arrives meanwhile waits its turn; it is not thrown away.
@@ -923,6 +948,8 @@ class Conversation:
             reading = self._reading
             if reading is not None and not reading.done():
                 await asyncio.gather(reading, return_exceptions=True)
+            if self._signing is not None and not self._signing.done():
+                await asyncio.gather(self._signing, return_exceptions=True)
             if self._task is not None:
                 await asyncio.gather(self._task, return_exceptions=True)
             if self._bg_tasks:
@@ -949,6 +976,17 @@ class Conversation:
             self._journal.write("stop_requested", reading=True)
             if (task is None or task.done()) and not self._jobs():
                 await chat.send("Stopped reading that document.")
+                return
+        signing = self._signing
+        if signing is not None and not signing.done():
+            # A site being opened for the owner to sign in to is stopped too: the wait ends and that browser is closed.
+            self._journal.write("stop_requested", signing=True)
+            await self._browser.stop()
+            await asyncio.wait({signing}, timeout=self._s.stop_grace_s)
+            if not signing.done():
+                signing.cancel()
+            if (task is None or task.done()) and not self._jobs():
+                await chat.send("Stopped. Nothing was signed in to.")
                 return
         jobs = self._jobs()
         if jobs:
@@ -1361,6 +1399,8 @@ class Conversation:
             if self._browser is not None:
                 self._browser.pop_changes()
                 self._browser.pop_cost()
+                if hasattr(self._browser, "begin"):
+                    self._browser.begin(chat.send)   # where a link goes if a site wants the owner to sign in: to them, never to the model
             if getattr(self, "owed", None) is not None:
                 self.owed.pop_changes()
             if getattr(self, "rules", None) is not None:
@@ -1497,6 +1537,17 @@ class Conversation:
         # What ran with no question because the owner named it, ruled on it, or it could simply be put back (gate.py): the
         # reason is code's words; how to undo it is the judge's, and is marked as a suggestion.
         spared = self._gate.pop_authorised() if self._gate is not None and hasattr(self._gate, "pop_authorised") else []
+        # A lookup the owner's words asked for is no change to anything, so it is said in its own fixed line and not
+        # counted among the changes above it.
+        lookups = [s for s in spared if s.get("lookup")]
+        spared = [s for s in spared if not s.get("lookup")]
+        # A message that went because the owner dictated it: said by itself too, in fixed words, with who it went to.
+        dictated = [s for s in spared if s.get("sent")]
+        spared = [s for s in spared if not s.get("sent")]
+        for s in dictated:
+            body += f"\n\nWithout showing you first, I {s['what']}."
+        if lookups:
+            body += f"\n\nWithout asking you first, I {lookups[0]['what']}" + (f" ({len(lookups)} lookups)" if len(lookups) > 1 else "") + "."
         if acted or spared:
             # One short paragraph, written by code from what the tools did (plain.record). The inputs are in the journal.
             body += ("\n\nDone on your accounts: " if acted else "\n\nDone without asking you first: ") + plain_mod.record(acted, spared)

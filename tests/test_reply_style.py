@@ -63,7 +63,7 @@ async def test_a_sheet_made_and_filled_is_recorded_in_one_plain_line_and_the_jou
 
 async def test_tabs_the_owner_named_are_recorded_by_name_with_the_reason_and_how_to_undo(tmp_path):
     async def judge(said, rules, action, read):
-        return {"asked": "yes", "rule": 0, "reaches": "no", "undo": "yes", "how": "Restore from version history."}
+        return {"part": "yes", "rule": 0, "reaches": "no", "undo": "yes", "how": "Restore from version history."}
     x = rig(tmp_path, judge)
     settings = Settings(telegram_token="t", owner_id=OWNER, anthropic_api_key="k", exa_api_key="e", data_dir=tmp_path, stop_grace_s=0.3)
     ToolCallingClient.requests, ToolCallingClient.handlers, ToolCallingClient.log = [(APP_MANY, DELETE)], {APP_MANY: x.many}, []

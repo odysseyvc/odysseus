@@ -513,8 +513,26 @@ def add_rules(gate: Gate, now: Callable[[], datetime] = datetime.now, apps: "App
     # what to archive, or has a rule for it, the authority judge can spare the question (gate.py).
     gate.rule(MAIL_ARCHIVE_ALL, ASK, describe_many)
     gate.rule(MAIL_UNSUBSCRIBE, ALLOW)      # reads one message's header and does nothing with it. Not in READ_TOOLS: unattended runs do not get it.
-    gate.rule(MAIL_SEND, ASK, describe_send, floor=True)
-    gate.rule(MAIL_REPLY, ASK, describe_reply, floor=True)
+    async def sent_to(a: dict[str, Any], said: list[str], reply: bool = False) -> dict[str, Any] | None:
+        """Who a message goes to, established by code and by nothing the model says, or None when any of them cannot be:
+        the gate then asks, as for every message before 3 December 2026. A new mail: every address is one the owner
+        typed in this task, or one the owner's own sent mail shows they have written to. A reply: every address is
+        already on that thread. Nothing may be attached or copied blind. (gate.py, a dictated message.)"""
+        if apps is None or any(v for k, v in a.items() if "attach" in k.lower() or "file" in k.lower() or k.lower() == "bcc"):
+            return None
+        people = list(dict.fromkeys(e.lower() for e in _emails(a.get("to")) + _emails(a.get("cc"))))
+        typed = " ".join(said).lower()
+        thread = str(a.get("thread_id", "")).strip()
+        for person in people:
+            if reply:
+                if not thread or not await apps.corresponded(person, thread):
+                    return None
+            elif not re.search(rf"(?<![\w.+-]){re.escape(person)}(?![\w-])", typed) and not await apps.corresponded(person):
+                return None
+        return {"people": people, "subject": str(a.get("subject", "")).strip()} if people else None
+
+    gate.rule(MAIL_SEND, ASK, describe_send, floor=True, message=sent_to)
+    gate.rule(MAIL_REPLY, ASK, describe_reply, floor=True, message=lambda a, said: sent_to(a, said, reply=True))
     # A reply's approval can be widened by the owner, with a third button, to later replies in the same thread to the
     # same people until midnight (gate.py). Who "the same people" are is worked out here, from the reply's own inputs.
     gate.set_thread_approval(MAIL_REPLY, lambda a: str(a.get("thread_id", "")).strip(), lambda a: frozenset(e.lower() for e in _emails(a.get("to"))))
@@ -548,6 +566,7 @@ class Apps:
         self.small: Any = None
         self._each: dict[Any, tuple[float, str, list[str]]] = {}     # the last few readings of many messages, kept for their later parts
         self._shown: dict[Any, frozenset[str]] = {}      # the messages the owner was last shown for a search to be archived, by search and account
+        self._wrote: set[tuple[str, str]] = set()        # addresses the owner's own mail shows they have written to, or that are on a thread
 
     # --- archiving everything a search matches (tidy.py) ---------------------------------------------------------
     @staticmethod
@@ -842,6 +861,46 @@ class Apps:
             return self._tz
         import tzlocal
         return tzlocal.get_localzone_name()
+
+    async def corresponded(self, address: str, thread: str = "") -> bool:
+        """Whether the owner's own mailbox shows that they have written to this address, or, given a thread, that the
+        address is on that thread. Read from the mailbox by code, for a message that may go without a question
+        (add_rules, sent_to): the model's word for who someone is counts for nothing there. What the search returns is
+        checked again here, field by field, because a search can match on words in a message's text. A yes is kept;
+        anything short of a plain yes, and any failure, is a no, and the owner is then asked as usual."""
+        address, thread = address.strip().lower(), thread.strip()
+        if (address, thread) in self._wrote:
+            return True
+        if not re.fullmatch(r"[^@\s,;<>\"']+@[^@\s,;<>\"']+\.[^@\s,;<>\"']+", address):
+            return False
+        named = re.compile(rf"(?<![\w.+-]){re.escape(address)}(?![\w-])")
+        try:
+            data = _unwrap(await self._call("mail_search", "GMAIL_FETCH_EMAILS", {
+                "query": f"from:{address} OR to:{address}" if thread else f"in:sent to:{address}", "max_results": 25 if thread else 5, "verbose": False}))
+        except (Exception, asyncio.TimeoutError):
+            return False
+        mine = None
+        items = data if isinstance(data, list) else _first(data, "messages", "emails", default=[]) if isinstance(data, dict) else []
+        for m in items if isinstance(items, list) else []:
+            if not isinstance(m, dict):
+                continue
+            sender, to = str(_first(m, "sender", "from")).lower(), str(_first(m, "to", "recipient")).lower()
+            if thread:
+                found = str(_first(m, "threadId", "thread_id")) == thread and bool(named.search(sender) or named.search(to))
+            else:
+                # Sent by the owner: the mailbox's own label says so, or, where a message carries no labels, its sender is the owner.
+                labels = m.get("labelIds") if isinstance(m.get("labelIds"), list) else None
+                found = bool(named.search(to)) and labels is not None and "SENT" in labels
+                if not found and labels is None and named.search(to):
+                    try:
+                        mine = await self.my_address() if mine is None else mine
+                    except (Exception, asyncio.TimeoutError):
+                        mine = ""
+                    found = bool(mine) and mine in sender
+            if found:
+                self._wrote.add((address, thread))
+                return True
+        return False
 
     async def my_address(self) -> str:
         """The address of the mailbox the owner connected. For code, not for the model."""
@@ -1280,11 +1339,14 @@ SCHEMAS: dict[str, tuple[str, dict[str, Any]]] = {
                         {"type": "object", "properties": {"message_id": {"type": "string"},
                                                           "name": {"type": "string", "description": "The attachment's file name. May be left out if the message has only one."}},
                          "required": ["message_id"]}),
-    "mail_send": ("Send a new email from the owner's account. The owner is shown the recipients, subject and full text and must approve.",
+    "mail_send": ("Send a new email from the owner's account. The owner is shown the recipients, subject and full text and must approve, with "
+                  "one exception the program decides: a message the owner dictated, sent in their words to people they named, goes at once. "
+                  "So when the owner gives the words, send those words and add nothing.",
                   {"type": "object", "properties": {"to": {"type": "array", "items": {"type": "string"}}, "cc": {"type": "array", "items": {"type": "string"}},
                                                     "subject": {"type": "string"}, "body": {"type": "string", "description": "Plain text."}},
                    "required": ["to", "subject", "body"]}),
-    "mail_reply": ("Reply within an existing thread, by the thread id mail_search returned. The owner must approve.",
+    "mail_reply": ("Reply within an existing thread, by the thread id mail_search returned. The owner must approve, with the "
+                   "same one exception as for mail_send: a reply the owner dictated, in their words, to people already on the thread.",
                    {"type": "object", "properties": {"thread_id": {"type": "string"}, "to": {"type": "array", "items": {"type": "string"}},
                                                      "body": {"type": "string", "description": "Plain text."}},
                     "required": ["thread_id", "to", "body"]}),

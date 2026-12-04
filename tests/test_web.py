@@ -34,7 +34,8 @@ class Pages:
         return N(id="run-1")
 
     def _poll(self, run_id, **more):
-        return self.run
+        self.waited = more
+        return self.run.pop(0) if isinstance(self.run, list) else self.run
 
 
 class Seen:
@@ -104,8 +105,8 @@ async def test_a_past_date_is_passed_on_and_its_refusal_is_said_plainly(tmp_path
     assert [r["ok"] for r in journal.read() if r.get("name") == "web_read"] == [True, False, False]
 
 
-def finished(status="completed", stop="schema_satisfied", text="| Name | Address |", cites=("https://a.example/1", "https://b.example/2")):
-    return N(status=status, stop_reason=stop, cost_dollars=N(total=0.11),
+def finished(status="completed", stop="schema_satisfied", text="| Name | Address |", cites=("https://a.example/1", "https://b.example/2"), cost=0.11):
+    return N(status=status, stop_reason=stop, cost_dollars=N(total=cost),
              output=N(text=text, grounding=[N(citations=[N(url=u) for u in cites])]))
 
 
@@ -122,8 +123,8 @@ async def test_research_returns_the_answer_the_pages_it_rests_on_and_its_cost(tm
 
 
 async def test_research_that_stopped_short_or_failed_says_so(tmp_path):
-    w, _, _ = made(tmp_path, Pages(run=finished(stop="budget_exhausted")))
-    assert "stopped at its spending ceiling" in text_of(await w.research({"question": "Find every made-up company of a kind there is."}))
+    w, _, _ = made(tmp_path, Pages(run=finished(stop="budget_reached")))
+    assert web.BUDGET_STOP in text_of(await w.research({"question": "Find every made-up company of a kind there is."}))
     w, _, _ = made(tmp_path, Pages(run=finished(cites=())))
     assert "It named no pages for this." in text_of(await w.research({"question": "Find every made-up company of a kind there is."}))
     w, journal, seen = made(tmp_path, Pages(run=finished(status="failed")))
@@ -138,6 +139,96 @@ async def test_research_that_stopped_short_or_failed_says_so(tmp_path):
 
 def test_the_ceiling_of_a_research_run_is_never_below_what_the_service_accepts(tmp_path):
     assert Web(Pages(), Journal(tmp_path / "j.jsonl"), research_usd=0.1)._usd == 1.0
+
+
+LIST = "Find ten made-up companies in each of two fields, ranked, with the founder and the stage of each."
+
+
+async def test_the_depth_asked_for_in_a_word_is_the_ceiling_in_dollars(tmp_path):
+    exa = Pages(run=finished())
+    w, journal, _ = made(tmp_path, exa)
+    for depth in ("quick", "normal", "thorough", None):
+        got = await w.research({"question": LIST, **({"depth": depth} if depth else {})})
+        assert not got.get("is_error"), depth
+    quick, normal, thorough, unsaid = exa.asked
+    assert quick == {"query": LIST, "effort": "medium"}, "a fixed effort has a flat price and takes no ceiling"
+    assert normal["budget"] == unsaid["budget"] == {"maxCostDollars": 1.0} and normal["effort"] == "auto"
+    assert thorough["budget"] == {"maxCostDollars": 3.0} and thorough["effort"] == "auto"
+    assert exa.waited["timeout_ms"] == web.RESEARCH_TIMEOUT_S * 1000, "the last, a normal run, is waited for as long as before"
+    recs = [r for r in journal.read() if r.get("name") == "research"]
+    assert [(r["depth"], r["ceiling_usd"]) for r in recs] == [("quick", 0.1), ("normal", 1.0), ("thorough", 3.0), ("normal", 1.0)]
+    assert all(r["cost_usd"] == 0.11 for r in recs), "what is written down is what the run cost, not what it might have"
+    got = await w.research({"question": LIST, "depth": "bottomless"})
+    assert got["is_error"] and "quick, normal, thorough" in text_of(got) and len(exa.asked) == 4
+    about, shape = web.SCHEMAS["research"]
+    assert shape["properties"]["depth"]["enum"] == ["quick", "normal", "thorough"] and "complete, ranked or exhaustive" in about and "$3.00" in about
+
+
+async def test_thorough_is_refused_when_the_day_cannot_cover_it_and_the_refusal_says_so(tmp_path):
+    left = [2.50]
+    exa = Pages(run=finished())
+    journal = Journal(tmp_path / "j.jsonl")
+    w = Web(exa, journal, Seen(), room=lambda: left[0])
+    got = await w.research({"question": LIST, "depth": "thorough"})
+    t = text_of(got)
+    assert got["is_error"] and not exa.asked, "nothing is sent that the day cannot pay for"
+    assert "a thorough run may cost $3.00 and today has $2.50 left" in t and 'Depth "normal" is covered' in t and "raise today's limit" in t
+    assert not (await w.research({"question": LIST})).get("is_error") and exa.asked[0]["budget"] == {"maxCostDollars": 1.0}
+    left[0] = 0.05
+    got = await w.research({"question": LIST, "depth": "quick"})
+    assert got["is_error"] and "Tell the owner what could not be done" in text_of(got) and len(exa.asked) == 1
+    assert [r.get("error") for r in journal.read() if r.get("name") == "research"] == ["allowance", None, "allowance"]
+    assert not any(r.get("cost_usd") for r in journal.read() if r.get("error")), "a run that was refused cost nothing and is counted as nothing"
+
+
+async def test_one_task_buys_a_normal_run_and_a_thorough_one_and_the_next_task_starts_again(tmp_path):
+    task = [object()]
+    exa = Pages(run=finished(cost=1.0))
+    w = Web(exa, Journal(tmp_path / "j.jsonl"), Seen(), task=lambda: task[0])
+    assert not (await w.research({"question": LIST})).get("is_error")
+    assert not (await w.research({"question": LIST})).get("is_error")
+    got = await w.research({"question": LIST, "depth": "thorough"})
+    assert got["is_error"] and "this task has $2.00 left for research" in text_of(got) and "raise today's limit" not in text_of(got)
+    task[0] = object()
+    assert not (await w.research({"question": LIST, "depth": "thorough"})).get("is_error"), "a new task has its own allowance"
+
+
+async def test_a_run_that_ends_on_its_budget_says_so_in_fixed_words_and_may_be_run_again_once_and_not_twice(tmp_path):
+    task = [object()]
+    exa = Pages(run=[finished(stop="budget_reached", cost=0.68), finished(stop="budget_reached", cost=2.1), finished()])
+    journal = Journal(tmp_path / "j.jsonl")
+    w = Web(exa, journal, Seen(), task=lambda: task[0])
+    first = text_of(await w.research({"question": LIST}))
+    assert web.BUDGET_STOP + web.STOP_AGAIN.format(deeper="thorough") in first, "the stop and the one thing that may follow, in fixed words"
+    second = await w.research({"question": LIST, "depth": "thorough"})
+    assert not second.get("is_error") and web.BUDGET_STOP + web.STOP_REPORT in text_of(second), "the deepest run ended the same way: report, do not run again"
+    third = await w.research({"question": LIST, "depth": "thorough"})
+    assert third["is_error"] and text_of(third) == web.NO_THIRD and len(exa.asked) == 2, "never a loop: the third is refused before anything is sent"
+    recs = [r for r in journal.read() if r.get("name") == "research"]
+    assert [r.get("stop") for r in recs[:2]] == ["budget_reached"] * 2 and [r.get("cost_usd") for r in recs] == [0.68, 2.1, None]
+    task[0] = object()
+    assert not (await w.research({"question": LIST})).get("is_error"), "the next task is not held to this one's stop"
+
+
+async def test_a_budget_stop_offers_no_second_run_that_the_allowance_cannot_cover(tmp_path):
+    w = Web(Pages(run=finished(stop="budget_reached", cost=0.7)), Journal(tmp_path / "j.jsonl"), Seen(), room=lambda: 1.5)
+    t = text_of(await w.research({"question": LIST}))
+    assert web.BUDGET_STOP + web.STOP_REPORT in t and "run it again once" not in t
+
+
+async def test_a_run_not_waited_out_is_stopped_and_what_it_cost_is_written_down(tmp_path):
+    exa = Pages(run=RuntimeError("no"))
+    exa._create = None
+    exa.agent.runs.create = lambda **asked: N(id="run-9")
+    exa.agent.runs.poll_until_finished = lambda run_id, **more: (_ for _ in ()).throw(TimeoutError("slow"))
+    stopped = []
+    exa.agent.runs.cancel = lambda run_id: stopped.append(run_id) or N(cost_dollars=N(total=0.4))
+    journal = Journal(tmp_path / "j.jsonl")
+    w = Web(exa, journal, Seen())
+    got = await w.research({"question": LIST})
+    assert got["is_error"] and stopped == ["run-9"]
+    rec = [r for r in journal.read() if r.get("name") == "research"][0]
+    assert not rec["ok"] and rec["cost_usd"] == 0.4, "the ledger counts a run that was paid for and gave nothing"
 
 
 def test_an_address_the_owner_could_have_given_leaves_unasked_and_one_carrying_their_details_is_asked_about(tmp_path):

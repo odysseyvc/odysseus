@@ -59,8 +59,11 @@ THINGS: dict[str, tuple[str, str, bool, str]] = {
     "spending": ("/status", SHOW, False, "Show what has been spent today and whether anything is running."),
     "computer": ("/computer", SHOW, False, "Say what the assistant's own computer is: that its files stay, whether it reaches the internet."),
     "wipe_computer": ("/computer wipe", ALWAYS_ASK, False, "Destroy the assistant's own computer and every file on it. It cannot be undone."),
-    "browser_sign_in": ("/browser", LINK, False, "Let the owner sign in to websites in the assistant's browser. `detail` is empty to begin, "
-                        "or the word done when the owner says they have finished signing in."),
+    "browser_sign_in": ("/browser", LINK, False, "Sign the owner in to a website in the assistant's browser. `detail` is the site's address, for "
+                        "example example.com: the program opens it and, if a sign-in is needed, sends the owner a link and tells them when it "
+                        "is done. Empty `detail` opens the browser on nothing in particular; the word done closes that one when the owner says "
+                        "they have finished."),
+    "browser_sites": ("/browser sites", SHOW, False, "Show which websites the assistant's browser has been seen signed in to, and when each last worked."),
     "sharing_with_colleagues": ("/trust", CHANGE, False, "Show what colleagues' assistants may ask this one, or change it. `detail` is empty to show, "
                                 "or the owner's own words for the change."),
     "report_wrong_answer": ("/report", CHANGE, False, "Send the owner's last message and the reply to it to the person who runs the assistant, "

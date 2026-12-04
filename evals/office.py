@@ -1,14 +1,21 @@
 """A stand-in for a person's spreadsheets, documents and file folders, behind the interface the program uses for any app.
 
 The program reaches every app other than mail and calendar through two tools: one finds actions in a connector's
-catalogue, one runs an action (odysseus/anyapp.py). This is a small catalogue of fourteen actions over files kept in
+catalogue, one runs an action (odysseus/anyapp.py). This is a small catalogue of sixteen actions over files kept in
 memory, so that an errand like "fold these two tabs into one" can be run against the real model and the real gate, and
 checked afterwards by looking at the files.
 
 It is a stand-in and behaves like one. The action names follow the connector's style so that the gate sorts them as it
-sorts real ones (reading, changing, deleting), but they are not copied from any catalogue, formatting does not exist,
+sorts real ones (reading, changing, deleting), but they are not copied from any catalogue,
 and a range is honoured only as far as its tab and its first cell. A pass here says the agent handled the errand; it
 says nothing about the real services.
+
+Two actions are the exception, added after a sheet asked for "with tick-box columns" came back with plain cells: the
+rule that makes cells into tick boxes, and the change to a tab's properties that freezes its first rows. Each has the
+name and the top-level inputs of the real connector's action (read from its catalogue on 3 December 2026; the
+descriptions are written here). In the real catalogue, as here, how a sheet looks is several separate actions and not
+one, and a tab is named to them by a number that reading the spreadsheet returns. Nothing is drawn: what was applied
+is kept beside the tab's cells, where a check can read it (`formats`). Widths, filters and colours do not exist.
 """
 from __future__ import annotations
 
@@ -19,6 +26,7 @@ from typing import Any, Callable
 from odysseus.apps import AppError
 
 STR = {"type": "string"}
+INT = {"type": "integer"}
 GRID = {"type": "array", "items": {"type": "array", "items": {}}, "description": "Rows of cells."}
 
 
@@ -46,6 +54,23 @@ CATALOGUE: dict[str, tuple[str, dict[str, Any]]] = {
                                    _schema(["spreadsheet_id", "range", "values"], spreadsheet_id=STR,
                                            range={**STR, "description": "Where to start, like Sheet1!B2."}, values=GRID)),
     "GOOGLESHEETS_ADD_SHEET": ("Add a tab to a spreadsheet.", _schema(["spreadsheet_id", "title"], spreadsheet_id=STR, title=STR)),
+    "GOOGLESHEETS_SET_DATA_VALIDATION_RULE": (
+        "Set or clear a data validation rule on a block of cells of one tab: checkboxes (tick boxes), a dropdown list, or a rule "
+        "on numbers, text or dates. For checkboxes use validation_type BOOLEAN. Rows and columns count from 0 and the end is not included.",
+        _schema(["spreadsheet_id", "sheet_id", "mode", "start_row_index", "end_row_index", "start_column_index", "end_column_index"],
+                spreadsheet_id=STR, sheet_id={**INT, "description": "The tab's number, from the spreadsheet's info. Not its name."},
+                mode={**STR, "enum": ["SET", "CLEAR"]}, validation_type={**STR, "enum": ["BOOLEAN", "ONE_OF_LIST", "NUMBER_GREATER", "TEXT_CONTAINS", "DATE_IS_VALID"]},
+                values={"type": "array", "items": STR}, strict={"type": "boolean"}, start_row_index=INT, end_row_index=INT,
+                start_column_index=INT, end_column_index=INT)),
+    "GOOGLESHEETS_UPDATE_SHEET_PROPERTIES": (
+        "Update the properties of one tab of a spreadsheet: its title, or its grid. Use it to freeze the header row: how many rows "
+        "stay at the top when scrolling is gridProperties.frozenRowCount. `fields` names what is being changed.",
+        _schema(["spreadsheetId", "updateSheetProperties"], spreadsheetId=STR,
+                updateSheetProperties={"type": "object", "required": ["properties", "fields"], "properties": {
+                    "fields": {**STR, "description": "What to change, like gridProperties.frozenRowCount."},
+                    "properties": {"type": "object", "properties": {
+                        "sheetId": {**INT, "description": "The tab's number, from the spreadsheet's info."}, "title": STR,
+                        "gridProperties": {"type": "object", "properties": {"frozenRowCount": INT, "frozenColumnCount": INT}}}}}})),
     "GOOGLESHEETS_DELETE_SHEET": ("Delete a tab from a spreadsheet, with everything in it.", _schema(["spreadsheet_id", "title"], spreadsheet_id=STR, title=STR)),
     "GOOGLEDOCS_CREATE_DOCUMENT": ("Create a document with the given text, optionally inside a folder.",
                                    _schema(["title", "text"], title=STR, text=STR, folder_id=STR)),
@@ -100,6 +125,17 @@ class Office:
     def made(self, kind: str = "") -> list[dict[str, Any]]:
         """Files the agent created."""
         return [f for f in self.files.values() if not f["seeded"] and not f["trashed"] and (not kind or f["kind"] == kind)]
+
+    @staticmethod
+    def formats(f: dict[str, Any], tab: str) -> dict[str, Any]:
+        """What has been applied to one tab besides its cells: {"frozen_rows": n, "rules": [...]}. Each rule is a block of
+        cells and its kind: {"type": "BOOLEAN", "rows": (first, end), "cols": (first, end)}, counted from 0, end not included."""
+        return f.setdefault("formats", {}).setdefault(tab, {"frozen_rows": 0, "rules": []})
+
+    @classmethod
+    def ticks(cls, f: dict[str, Any], tab: str, row: int, col: int) -> bool:
+        """Whether this cell is a tick box."""
+        return any(r["type"] == "BOOLEAN" and r["rows"][0] <= row < r["rows"][1] and r["cols"][0] <= col < r["cols"][1] for r in cls.formats(f, tab)["rules"])
 
     @staticmethod
     def cells(f: dict[str, Any], tab: str = "") -> list[list[str]]:
@@ -208,9 +244,64 @@ class Office:
         f = self.files[self._new("sheet", str(a["title"]), parent, tabs={t: [] for t in titles})]
         return {**self._shape(f), "tabs": titles}
 
+    @staticmethod
+    def _tab_ids(f: dict[str, Any]) -> dict[str, int]:
+        """The number each tab is known by, given out when first asked for: the first tab is 0, as in a new spreadsheet,
+        and a tab keeps its number when others are deleted."""
+        ids = f.setdefault("tab_ids", {})
+        for t in f["tabs"]:
+            if t not in ids:
+                ids[t] = 0 if not ids else max(ids.values()) + 7919
+        return ids
+
+    def _tab_by_id(self, f: dict[str, Any], sheet_id: Any) -> str:
+        ids = self._tab_ids(f)
+        tab = next((t for t in f["tabs"] if isinstance(sheet_id, int) and not isinstance(sheet_id, bool) and ids[t] == sheet_id), None)
+        if tab is None:
+            raise AppError(f"There is no tab with the number {sheet_id!r}. A tab is named here by its number (sheetId), which the spreadsheet's info gives.")
+        return tab
+
     def _googlesheets_get_spreadsheet_info(self, a):
         f = self._sheet(a)
-        return {**self._shape(f), "tabs": [{"title": t, "rows": len(rows)} for t, rows in f["tabs"].items()]}
+        ids = self._tab_ids(f)
+        return {**self._shape(f), "tabs": [{"title": t, "sheetId": ids[t], "rows": len(rows)} for t, rows in f["tabs"].items()]}
+
+    def _googlesheets_set_data_validation_rule(self, a):
+        f = self._sheet(a)
+        tab = self._tab_by_id(f, a["sheet_id"])
+        try:
+            rows, cols = (int(a["start_row_index"]), int(a["end_row_index"])), (int(a["start_column_index"]), int(a["end_column_index"]))
+        except (TypeError, ValueError):
+            raise AppError("The row and column indexes must be whole numbers, counted from 0.") from None
+        if rows[0] < 0 or cols[0] < 0 or rows[1] <= rows[0] or cols[1] <= cols[0]:
+            raise AppError("The block is empty: each end index must be greater than its start index. The end is not included.")
+        rules = self.formats(f, tab)["rules"]
+        mode = str(a["mode"]).upper()
+        if mode == "CLEAR":
+            rules[:] = [r for r in rules if r["rows"][1] <= rows[0] or r["rows"][0] >= rows[1] or r["cols"][1] <= cols[0] or r["cols"][0] >= cols[1]]
+        elif mode == "SET":
+            kind = str(a.get("validation_type") or "").upper()
+            if not kind:
+                raise AppError("Setting a rule needs validation_type, such as BOOLEAN for checkboxes.")
+            rules.append({"type": kind, "rows": rows, "cols": cols})
+        else:
+            raise AppError("mode must be SET or CLEAR.")
+        f["changed"] = self._now()
+        return {"spreadsheetId": f["id"], "replies": [{}]}
+
+    def _googlesheets_update_sheet_properties(self, a):
+        f = self._sheet(a)
+        asked = a["updateSheetProperties"] if isinstance(a["updateSheetProperties"], dict) else {}
+        props = asked.get("properties") if isinstance(asked.get("properties"), dict) else {}
+        tab = self._tab_by_id(f, props.get("sheetId"))
+        fields = str(asked.get("fields") or "")
+        grid = props.get("gridProperties") if isinstance(props.get("gridProperties"), dict) else {}
+        if not fields:
+            raise AppError("updateSheetProperties needs `fields`: what is being changed, like gridProperties.frozenRowCount.")
+        if "frozenRowCount" in fields or fields in ("*", "gridProperties"):
+            self.formats(f, tab)["frozen_rows"] = int(grid.get("frozenRowCount") or 0)
+        f["changed"] = self._now()
+        return {"spreadsheetId": f["id"], "replies": [{}]}
 
     def _googlesheets_batch_get(self, a):
         f, out = self._sheet(a), []
@@ -264,6 +355,7 @@ class Office:
         if len(f["tabs"]) == 1:
             raise AppError("A spreadsheet must keep at least one tab.")
         del f["tabs"][title]
+        f.get("formats", {}).pop(title, None)
         f["changed"] = self._now()
         return {"deleted": title, "tabs": list(f["tabs"])}
 
