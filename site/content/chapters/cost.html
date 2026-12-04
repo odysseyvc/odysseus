@@ -141,12 +141,18 @@ def cost_of(rec: dict[str, Any]) -> float:
 <p>The library reports a running total for the conversation. The cost of one task is the difference (<code>odysseus/agent.py</code>):</p>
 <pre><code>        total = float(result.total_cost_usd or 0.0)
         continued = bool(result.session_id) and result.session_id == self.session_id
-        cost = max(0.0, total - self._session_cost) if continued else total
+        if continued and self._unbased:
+            cost = sum(calls.values())
+            self._session_cost = total
+        else:
+            cost = max(0.0, total - self._session_cost) if continued else total
+        self._unbased = False
         if result.session_id and result.session_id != self.session_id:
             self.session_id = result.session_id
             self._save_session()
         self._session_cost = max(total, self._session_cost) if continued else total</code></pre>
 <p>In the same conversation, the task's cost is the new total minus the last one seen; in a new one, the whole total. The <code>max</code> calls guard against a total that goes backwards. Without this, summing running totals overstates spending more as the conversation grows.</p>
+<p>A difference needs a total to start from, and a new client that picks up a conversation which already exists has none. The server's journal showed why that matters. On four of the nine occasions when the program was restarted in the middle of a conversation, the next message was recorded as costing its own tokens and the whole earlier conversation again: 29.3 cents over its token price where the conversation had so far been recorded at 29.3, and 20.8 where it had been 20.7. On the other five the excess was 0 to 4 cents, so the library sometimes carries its total over a restart and sometimes begins from nothing, and the program cannot know which. So <code>_unbased</code> is set when a client takes up an existing conversation, and the first message on it is priced from its own model calls, which the program already estimates one by one; the total it ends on becomes the starting point for the differences that follow. The record was wrong and the bill was not: $1.11 in a week of $5.37 recorded. It was found only because the same messages had been priced a second way, from their token counts, and the two did not agree.</p>
 
 <h3>Estimating during the task</h3>
 <pre><code>def estimate_usd(model: str, usage: dict[str, Any]) -> float:
@@ -381,7 +387,7 @@ def cost_of(rec: dict[str, Any]) -> float:
 <p>The day's budget is checked before a task starts and again after each of its model calls, so a task that begins a cent under the limit is ended after one more call, not at its own $0.50. Both checks act only after the call that crossed the limit has been paid for, and both rest on an estimate that leaves out the small model's higher price for very long prompts, a browser run inside the task and a reading of a file's pages, which are counted only when their lines are written. The agent library's own hard cap is not set. The per-task mark lets a task that is getting somewhere run to four times its figure, and the signs of getting nowhere see only a call repeated with the same inputs or failures in a row: a task that makes different calls each time and still goes round in circles is ended only by the ceiling. These are known and not repaired.</p>
 
 <h3>Costs nobody reconciled</h3>
-<p>Every figure here is what a service said or what the program estimated. The code itself says the per-page and per-minute prices "should be checked against an invoice". X's estimate has never met a read that returned posts. Whether the running total continues correctly after a conversation is resumed from disk has not been measured.</p>
+<p>Every figure here is what a service said or what the program estimated. The code itself says the per-page and per-minute prices "should be checked against an invoice". X's estimate has never met a read that returned posts. The running total after a conversation is resumed from disk was seen to continue on some restarts and to begin again on others; the first message after a restart is therefore an estimate from its own calls.</p>
 
 <h2 id="testing">How to test it</h2>
 <p>A test of cost handling must check that each paid kind of line is priced and each that must not be (a browser line, a scheduling record) is priced at zero; that the ledger after a restart equals the ledger before it; that a day ends at the owner's midnight; that a task's cost is a difference of running totals; that each budget ends or refuses work, the daily one with no model call; that an estimate errs high for an unknown model; and that a separate run writes its own cost line.</p>

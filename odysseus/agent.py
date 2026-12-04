@@ -349,6 +349,11 @@ class AgentRunner:
         # The SDK reports cost as a running total for the whole session, not per task
         # (measured in the first live run). We keep the last total and work with differences.
         self._session_cost = 0.0
+        # True from the moment a new client picks up a conversation that already exists until its first result. The
+        # library's total for such a client may or may not include what the conversation cost before (seen both ways
+        # on the server), so the first difference cannot be trusted: after a restart it charged the whole earlier
+        # conversation to one message a second time. That one message is priced from its own calls instead.
+        self._unbased = False
         self._blank = True   # True while the model has not yet been shown the memory in this context
         self._resumed = self.session_id is not None
         self.lost_session = False    # a saved conversation existed and could not be picked up
@@ -481,6 +486,7 @@ class AgentRunner:
                 client = self._factory(options=self.options())
                 await client.connect()
             self._client = client
+            self._unbased = self.session_id is not None
         return self._client
 
     async def _weigh(self, client: Any) -> None:
@@ -651,7 +657,12 @@ class AgentRunner:
         await self._weigh(client)
         total = float(result.total_cost_usd or 0.0)
         continued = bool(result.session_id) and result.session_id == self.session_id
-        cost = max(0.0, total - self._session_cost) if continued else total
+        if continued and self._unbased:
+            cost = sum(calls.values())
+            self._session_cost = total
+        else:
+            cost = max(0.0, total - self._session_cost) if continued else total
+        self._unbased = False
         if result.session_id and result.session_id != self.session_id:
             self.session_id = result.session_id
             self._save_session()
