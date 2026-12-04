@@ -968,7 +968,7 @@ class Apps:
             if "Subject: " in text:
                 text += ("\n\n[Added by the program: the list above shows only the first 300 characters of each message. What a message says "
                          "further down is not there. To answer anything about what these messages say"
-                         + (", use mail_each with a query for them and the question: it reads every match to its end and costs far less than "
+                         + (", use mail_each with a query for them and the question: it reads every match to its end and is far quicker than "
                             "opening them yourself. For one message, mail_read." if self.small is not None else ", read each with mail_read.")
                          + " Do not answer from the openings.]")
             # A search that finds a few messages is nearly always followed by opening each of them, which costs the owner
@@ -1325,7 +1325,7 @@ SCHEMAS: dict[str, tuple[str, dict[str, Any]]] = {
                   "figures, all mail from someone over some months. The program finds the messages, reads each one to its end, and gives you "
                   "what was asked for from each, with a count of how many were read. Use this, and not mail_search with mail_read, whenever "
                   "the owner wants something from more than three or four messages or says all, every or the entire: it reads everything, "
-                  "and costs a fraction of opening them yourself. Then put the answer together from what comes back, and report the count.",
+                  "in a fraction of the time of opening them yourself. Then put the answer together from what comes back, and report the count.",
                   {"type": "object",
                    "properties": {"query": {"type": "string", "description": "Which messages, in Gmail search syntax, e.g. 'subject:(weekly review) after:2026/10/01'."},
                                   "question": {"type": "string", "description": "What to pull out of each message, as a full sentence, naming every field you need "
@@ -1335,7 +1335,7 @@ SCHEMAS: dict[str, tuple[str, dict[str, Any]]] = {
                    "required": ["query", "question"]}),
     "mail_attachment": ("Read one attachment of a message: a PDF, a Word or PowerPoint file, a scan or a picture. mail_search and mail_read "
                         "list a message's attachments by name. Returns the file's text, page by page, with notes on charts and pictures "
-                        "for a short PDF. It costs a little each time, so read an attachment when the owner's request needs it.",
+                        "for a short PDF. Read an attachment when the owner's request needs it.",
                         {"type": "object", "properties": {"message_id": {"type": "string"},
                                                           "name": {"type": "string", "description": "The attachment's file name. May be left out if the message has only one."}},
                          "required": ["message_id"]}),

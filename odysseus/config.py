@@ -16,6 +16,26 @@ class ConfigError(Exception):
     pass
 
 
+# What a dollar setting holds when the owner has given no figure for it, which is how the program starts: nothing is
+# stopped, refused or asked about on account of money (the owner's word, 4 December 2026). It is infinity, so that every
+# check of spending against a figure is simply never met and needs no second branch. The cost of everything is still
+# written in the journal and shown by /status. A figure in the settings puts that limit back, as it worked before.
+NO_LIMIT = float("inf")
+
+
+def limited(usd: float) -> bool:
+    """Whether the owner has set a figure for this, for the few places that say the figure in words."""
+    return usd != NO_LIMIT
+
+
+def _usd(value: object) -> float:
+    """A dollar limit from a setting: empty, 0 and "off" all mean there is none."""
+    v = str(value).strip().lower()
+    if v in ("", "off", "none", "no", "false"):
+        return NO_LIMIT
+    return float(v) if float(v) > 0 else NO_LIMIT
+
+
 @dataclass(frozen=True)
 class Settings:
     telegram_token: str
@@ -93,12 +113,12 @@ class Settings:
     voice_model: str = "voxtral-small-transcribe-3"   # turns voice notes into text; uses the Mistral key
     speak: str = "voice"         # voice: a reply to a voice note is also spoken. off: never
     tz: str = ""                 # IANA zone such as Asia/Kolkata; empty means the machine's own clock
-    max_turns: int = 25          # model round-trips allowed in one task
-    task_usd: float = 0.50       # what one task is expected to cost at most. A mark, not a wall: see task_stretch
-    task_stretch: float = 4.0    # a task still getting somewhere may run to this many times task_usd and max_turns (progress.py)
-    daily_usd: float = 3.00      # what one calendar day is expected to cost at most. A mark for the owner's own requests, a wall for unattended work
+    max_turns: int = 100         # a guard against a task that runs away, not a budget: the model round-trips in one task after which it must be getting somewhere, and task_stretch times this ends it
+    task_usd: float = NO_LIMIT   # what one task is expected to cost at most; none unless set. A mark, not a wall: see task_stretch
+    task_stretch: float = 4.0    # a task still getting somewhere may run to this many times max_turns, and task_usd if one is set (progress.py)
+    daily_usd: float = NO_LIMIT  # what one calendar day is expected to cost at most; none unless set. A mark for the owner's own requests, a wall for unattended work
     reactions: bool = True       # a reaction on the owner's message the moment it arrives (react.py)
-    day_stretch: float = 4.0     # the owner's own requests may take a day to this many times daily_usd; past it the owner is asked (conversation.py)
+    day_stretch: float = 4.0     # with daily_usd set: the owner's own requests may take a day to this many times it; past it the owner is asked (conversation.py)
     fresh_after_min: int = 120   # after this long without a message, the next one starts a new conversation. 0: never
     fresh_above_tokens: int = 40000   # ...and after ten idle minutes, if the conversation has grown past this size
     effort: str = ""             # how hard the model thinks before each step: low, medium or high; empty leaves it to the model's default. Measured: medium moved nothing, so it is off (agent.py)
@@ -114,7 +134,7 @@ class Settings:
     reading_studio: str = ""          # the site's editor, e.g. https://example.com/studio/, for links in that message; empty: no links
     people_max: int = 10         # how many people this copy serves at most, the host included (people.py)
     park_after_min: int = 15     # an invited person silent this long has their agents' processes let go until they speak. 0: never
-    member_daily_usd: float = 0.0   # the daily spending limit of each invited person. 0: the same as daily_usd
+    member_daily_usd: float = 0.0   # the daily spending limit of each invited person. 0: the same as daily_usd, which is none unless set
     attio_file: Path | None = None  # set by the program for the group's assistant when the host shares the firm's database with it
 
 
@@ -250,17 +270,17 @@ def load(env: Mapping[str, str] | None = None, env_file: Path = Path(".env")) ->
         voice_model=merged.get("ODYSSEUS_VOICE_MODEL", "voxtral-small-transcribe-3"),
         speak="off" if merged.get("ODYSSEUS_SPEAK", "voice").strip().lower() in ("off", "0", "no", "false") else "voice",
         tz=merged.get("ODYSSEUS_TZ", ""),
-        max_turns=int(merged.get("ODYSSEUS_MAX_TURNS", 25)),
+        max_turns=int(merged.get("ODYSSEUS_MAX_TURNS", 100)),
         fresh_after_min=int(merged.get("ODYSSEUS_FRESH_AFTER_MIN", 120)),
         fresh_above_tokens=int(merged.get("ODYSSEUS_FRESH_ABOVE_TOKENS", 40000)),
         tools_on_demand=merged.get("ODYSSEUS_TOOLS_ON_DEMAND", "").strip().lower() in ("1", "true", "yes", "on"),
         cache_1h=merged.get("ODYSSEUS_CACHE_1H", "").strip().lower() in ("1", "true", "yes", "on"),
         effort=(lambda e: e if e in ("low", "medium", "high", "") else "")(merged.get("ODYSSEUS_EFFORT", "").strip().lower()),
-        task_usd=float(merged.get("ODYSSEUS_TASK_USD", 0.50)),
+        task_usd=_usd(merged.get("ODYSSEUS_TASK_USD", "")),
         task_stretch=max(1.0, float(merged.get("ODYSSEUS_TASK_STRETCH", 4.0))),
         day_stretch=max(1.0, float(merged.get("ODYSSEUS_DAY_STRETCH", 4.0))),
         reactions=str(merged.get("ODYSSEUS_REACTIONS", "1")).strip().lower() not in ("0", "false", "off", "no"),
-        daily_usd=float(merged.get("ODYSSEUS_DAILY_USD", 3.00)),
+        daily_usd=_usd(merged.get("ODYSSEUS_DAILY_USD", "")),
         data_dir=Path(merged.get("ODYSSEUS_DATA_DIR", "var")),
         reading_repo=merged.get("ODYSSEUS_READING_REPO", "").strip(),
         reading_token=merged.get("ODYSSEUS_READING_TOKEN", "").strip(),

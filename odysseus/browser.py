@@ -3,8 +3,10 @@
 The browsing itself is done by a vendor's agent (Browser Use Cloud): a task in
 plain words goes in, their agent drives a cloud browser with their model, and a
 report comes back. Its anti-bot measures are left at the vendor's defaults.
-This file is the thin layer around that: when a run may start, what it may
-cost, what the model is shown of the result, and how the owner signs in.
+This file is the thin layer around that: when a run may start, what the model
+is shown of the result, and how the owner signs in. A run is given a ceiling in
+dollars only when the owner has set a figure for one task (config.py); every
+run's cost is written in the journal either way.
 
 What this design can and cannot promise:
 
@@ -44,6 +46,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Protocol
 
 from .apps import hide_secrets
+from .config import NO_LIMIT
 from .gate import ALLOW, ASK, Gate
 from .journal import Journal
 
@@ -78,8 +81,11 @@ PROBE = ("Look only at the page that is open now. Do not click, type or go anywh
 KEEP_ALIVE_S = 900           # how long the vendor keeps the browser open after a run has ended, so that the owner can use it
 HANDOVER_WAIT_S = 600.0      # how long the owner is waited for, in all, before the program says it has stopped waiting
 PROBE_EVERY_S = 60.0         # while waiting, a look at the page this often, in case the owner signs in and says nothing
-PROBE_USD = 0.05             # the most one such look may cost
-PROBE_CAP_USD = 0.25         # and the most all the looks in one wait may cost; after that only the owner's word ends the wait
+# The most one such look may cost, and the most all the looks in one wait may cost, after which only the owner's word
+# ends the wait. Neither is set (they were five and twenty-five cents until spending limits went, 4 December 2026): the
+# looks in one wait are few in any case, one every PROBE_EVERY_S for at most HANDOVER_WAIT_S.
+PROBE_USD = NO_LIMIT
+PROBE_CAP_USD = NO_LIMIT
 MAX_HANDOVERS = 3            # sign in, then a number, then a check: more than that in one run is a site that will not let us in
 FEW_WORDS = 4                # a message of at most this many words, sent while the program is waiting, is taken as "I have done it"
 RULES_FILE = Path(__file__).with_name("browser_sites.json")
@@ -141,8 +147,13 @@ class BrowserUseBackend:
         self._state_file.write_text(json.dumps({"profile_id": str(profile.id)}), encoding="utf-8")
         return str(profile.id)
 
+    @staticmethod
+    def _cap(max_cost_usd: float) -> dict[str, Any]:
+        """The vendor is given a ceiling for a run only when there is one. With none, the field is left out."""
+        return {"max_cost_usd": max_cost_usd} if max_cost_usd != NO_LIMIT else {}
+
     def run(self, task: str, signed_in: bool, max_cost_usd: float) -> RunResult:
-        kwargs: dict[str, Any] = {"max_cost_usd": max_cost_usd}
+        kwargs: dict[str, Any] = self._cap(max_cost_usd)
         if signed_in:
             kwargs["browser_settings"] = {"profileId": self._profile()}
         return self._wait(self._c().runs.create(task, **kwargs))
@@ -150,7 +161,7 @@ class BrowserUseBackend:
     def run_in(self, task: str, max_cost_usd: float, session: str | None = None, keep_alive: int | None = None) -> tuple[RunResult, str]:
         """One run in a browser that is kept open afterwards, or a further run in that same browser (deckview.py).
         Signed in to nothing. Returns the result and the session to pass back for the next run."""
-        kwargs: dict[str, Any] = {"max_cost_usd": max_cost_usd}
+        kwargs: dict[str, Any] = self._cap(max_cost_usd)
         if session:
             kwargs["session_id"] = session
         if keep_alive:
@@ -164,7 +175,7 @@ class BrowserUseBackend:
     def run_signed(self, task: str, max_cost_usd: float, session: str | None = None) -> SignedRun:
         """One run in the owner's signed-in browser, answering in the fixed shape, with the browser kept open afterwards
         so that the owner can be handed it. With `session`, a further run in that same browser, on the page it is on."""
-        kwargs: dict[str, Any] = {"max_cost_usd": max_cost_usd, "output_schema": OUTPUT, "keep_alive": KEEP_ALIVE_S}
+        kwargs: dict[str, Any] = {**self._cap(max_cost_usd), "output_schema": OUTPUT, "keep_alive": KEEP_ALIVE_S}
         if session:
             kwargs["session_id"] = session
         else:
@@ -537,7 +548,7 @@ class Browser:
         """Wait until the owner says something, or a look at the page shows it has moved on, or the time is up.
         Returns whether to carry on, and what the looks cost."""
         self._spoke, self.waiting = asyncio.Event(), True
-        until, spent = time.monotonic() + self._wait_s, 0.0
+        until, spent, looking = time.monotonic() + self._wait_s, 0.0, True
         try:
             while True:
                 left = until - time.monotonic()
@@ -548,13 +559,13 @@ class Browser:
                     return not self._stopped, spent
                 except asyncio.TimeoutError:
                     pass
-                if spent + PROBE_USD > PROBE_CAP_USD or until - time.monotonic() <= 0:
+                if not looking or spent + PROBE_USD > PROBE_CAP_USD or until - time.monotonic() <= 0:
                     continue        # no more looks: from here only the owner's word, or the clock, ends the wait
                 try:
                     look = await asyncio.to_thread(self._b.run_signed, PROBE, PROBE_USD, run.session)
                 except Exception as e:
                     self._journal.write("error", where="browser.probe", error=type(e).__name__)
-                    spent = PROBE_CAP_USD       # a look that cannot be made is not tried again
+                    looking = False             # a look that cannot be made is not tried again
                     continue
                 spent += look.result.cost_usd
                 if look.result.status == "done" and read_state(look.result)[0] == DONE:

@@ -11,7 +11,7 @@ before the conversation happens.
                  Code reads the lines. A line that is not in the form, or has no address, is dropped.
   the filter     code removes the contact themselves, anyone suggested for this contact before, and (when a lookup is
                  given) anyone already in the firm's database. The model does not see the database.
-  the limit      three names. The day's budget applies, and one run happens at a time.
+  the limit      three names. A day's limit applies if one is set, and one run happens at a time.
   the reuse      what was found for a contact is kept in a file. Asked again within a set number of days (the brief
                  before a second meeting in the same month), the same names are given back and nothing is paid for.
                  After that, a new search is told the earlier names so that it finds others.

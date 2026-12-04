@@ -14,7 +14,8 @@ What is decided by code, because nobody is watching:
                     So the only thing a search company learns is a name and a company, which is what the owner asked
                     to have looked up; the invitation's text and the firm's notes cannot leave that way.
   how often         once per meeting (its id and start time), kept in a file so a restart does not repeat a brief.
-  the cost          counted in the day's budget like any routine; when the budget is spent, no brief is made.
+  the cost          counted in the day's spending like any routine; with a day's limit set and spent, no brief is
+                    made.
   who to ask about  after a brief is written, up to three people the first named guest has built or invested with
                     (leads.py), from a search given the guest's name and company and nothing else. Found once a
                     month for a guest and reused in between. If it fails or finds nobody, the brief goes without it.

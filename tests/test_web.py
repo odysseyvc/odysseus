@@ -161,11 +161,12 @@ async def test_the_depth_asked_for_in_a_word_is_the_ceiling_in_dollars(tmp_path)
     got = await w.research({"question": LIST, "depth": "bottomless"})
     assert got["is_error"] and "quick, normal, thorough" in text_of(got) and len(exa.asked) == 4
     about, shape = web.SCHEMAS["research"]
-    assert shape["properties"]["depth"]["enum"] == ["quick", "normal", "thorough"] and "complete, ranked or exhaustive" in about and "$3.00" in about
+    assert shape["properties"]["depth"]["enum"] == ["quick", "normal", "thorough"] and "complete, ranked or exhaustive" in about
+    assert "$" not in about and "costs" not in about, "the depth is a choice of effort; the model is not told what a run costs or to spare it"
 
 
-async def test_thorough_is_refused_when_the_day_cannot_cover_it_and_the_refusal_says_so(tmp_path):
-    left = [2.50]
+async def test_with_a_day_limit_set_thorough_is_refused_when_the_day_cannot_cover_it_and_the_refusal_says_so(tmp_path):
+    left = [2.50]           # what is left of a day the owner has set a figure for; with none set, see the next test
     exa = Pages(run=finished())
     journal = Journal(tmp_path / "j.jsonl")
     w = Web(exa, journal, Seen(), room=lambda: left[0])
@@ -181,39 +182,37 @@ async def test_thorough_is_refused_when_the_day_cannot_cover_it_and_the_refusal_
     assert not any(r.get("cost_usd") for r in journal.read() if r.get("error")), "a run that was refused cost nothing and is counted as nothing"
 
 
-async def test_one_task_buys_a_normal_run_and_a_thorough_one_and_the_next_task_starts_again(tmp_path):
-    task = [object()]
-    exa = Pages(run=finished(cost=1.0))
-    w = Web(exa, Journal(tmp_path / "j.jsonl"), Seen(), task=lambda: task[0])
-    assert not (await w.research({"question": LIST})).get("is_error")
-    assert not (await w.research({"question": LIST})).get("is_error")
-    got = await w.research({"question": LIST, "depth": "thorough"})
-    assert got["is_error"] and "this task has $2.00 left for research" in text_of(got) and "raise today's limit" not in text_of(got)
-    task[0] = object()
-    assert not (await w.research({"question": LIST, "depth": "thorough"})).get("is_error"), "a new task has its own allowance"
+async def test_with_no_limit_set_no_research_run_is_refused_however_much_the_task_has_spent_on_it(tmp_path):
+    from odysseus.config import NO_LIMIT
+    exa, journal = Pages(run=finished(cost=3.0)), Journal(tmp_path / "j.jsonl")
+    for w in (Web(exa, journal, Seen()), Web(exa, journal, Seen(), room=lambda: NO_LIMIT - 250.0)):     # as assembled: what is left of a day with no figure
+        for depth in ("normal", "thorough", "thorough", "thorough", "quick"):
+            got = await w.research({"question": f"{LIST} For {depth} depth.", "depth": depth})
+            assert not got.get("is_error") and "Not run" not in text_of(got), "a task once had four dollars for research; thorough is never refused now"
+    assert len(exa.asked) == 10 and exa.asked[1]["budget"] == {"maxCostDollars": 3.0}, "the search company is still given the figure for the depth"
+    recs = [r for r in journal.read() if r.get("name") == "research"]
+    assert all(r["ok"] and r["cost_usd"] == 3.0 for r in recs) and len(recs) == 10, "and every run's cost is still written down"
 
 
-async def test_a_run_that_ends_on_its_budget_says_so_in_fixed_words_and_may_be_run_again_once_and_not_twice(tmp_path):
-    task = [object()]
+async def test_a_run_that_ends_on_its_budget_says_so_in_fixed_words_and_may_be_run_again_deeper(tmp_path):
     exa = Pages(run=[finished(stop="budget_reached", cost=0.68), finished(stop="budget_reached", cost=2.1), finished()])
     journal = Journal(tmp_path / "j.jsonl")
-    w = Web(exa, journal, Seen(), task=lambda: task[0])
+    w = Web(exa, journal, Seen())
     first = text_of(await w.research({"question": LIST}))
-    assert web.BUDGET_STOP + web.STOP_AGAIN.format(deeper="thorough") in first, "the stop and the one thing that may follow, in fixed words"
+    assert web.BUDGET_STOP + web.STOP_AGAIN.format(deeper="thorough") in first, "the stop and what may follow, in fixed words"
+    assert "once" not in web.STOP_AGAIN and "Do not" not in web.STOP_AGAIN + web.STOP_REPORT, "nothing here counts how often it is run again"
     second = await w.research({"question": LIST, "depth": "thorough"})
-    assert not second.get("is_error") and web.BUDGET_STOP + web.STOP_REPORT in text_of(second), "the deepest run ended the same way: report, do not run again"
+    assert not second.get("is_error") and web.BUDGET_STOP + web.STOP_REPORT in text_of(second), "the deepest run ended the same way: report what is missing"
     third = await w.research({"question": LIST, "depth": "thorough"})
-    assert third["is_error"] and text_of(third) == web.NO_THIRD and len(exa.asked) == 2, "never a loop: the third is refused before anything is sent"
+    assert not third.get("is_error") and len(exa.asked) == 3, "a further run is not refused here; the guard on repeated calls is what ends a loop"
     recs = [r for r in journal.read() if r.get("name") == "research"]
-    assert [r.get("stop") for r in recs[:2]] == ["budget_reached"] * 2 and [r.get("cost_usd") for r in recs] == [0.68, 2.1, None]
-    task[0] = object()
-    assert not (await w.research({"question": LIST})).get("is_error"), "the next task is not held to this one's stop"
+    assert [r.get("stop") for r in recs[:2]] == ["budget_reached"] * 2 and [r.get("cost_usd") for r in recs] == [0.68, 2.1, 0.11]
 
 
-async def test_a_budget_stop_offers_no_second_run_that_the_allowance_cannot_cover(tmp_path):
+async def test_with_a_day_limit_set_a_budget_stop_offers_no_deeper_run_that_the_day_cannot_cover(tmp_path):
     w = Web(Pages(run=finished(stop="budget_reached", cost=0.7)), Journal(tmp_path / "j.jsonl"), Seen(), room=lambda: 1.5)
     t = text_of(await w.research({"question": LIST}))
-    assert web.BUDGET_STOP + web.STOP_REPORT in t and "run it again once" not in t
+    assert web.BUDGET_STOP + web.STOP_REPORT in t and "run it again" not in t
 
 
 async def test_a_run_not_waited_out_is_stopped_and_what_it_cost_is_written_down(tmp_path):

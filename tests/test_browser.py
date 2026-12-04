@@ -41,12 +41,14 @@ class FakeBackend:
         self.outcome = outcome or RunResult("done", "The page heading is: Example Domain", 0.03)
         self.open = False
         self.signed, self.probes, self.stopped, self.states, self.probe, self.link = [], 0, [], list(states or []), probe, link
+        self.probe_caps = []
 
     def run_signed(self, task, max_cost_usd, session=None):
         if self.fail:
             raise ConnectionError("vendor unreachable")
         if task == PROBE:
             self.probes += 1
+            self.probe_caps.append(max_cost_usd)
             state = self.probe
         else:
             self.signed.append((task, session, max_cost_usd))
@@ -329,7 +331,16 @@ async def test_the_owner_need_not_say_anything_a_look_at_the_page_finds_them_sig
     assert x.browser.pop_cost() == pytest.approx(0.09), "the look is paid for too"
 
 
-async def test_the_looks_stop_at_their_cost_cap_and_a_long_message_ends_the_wait_but_is_still_a_request(tmp_path):
+async def test_with_no_cap_on_the_looks_they_go_on_at_their_pace_until_the_wait_ends(tmp_path):
+    x = rig(tmp_path, wait_s=0.5, states=["needs_sign_in"], outcome=RunResult("done", "A sign-in page.", 0.21))
+    out = await x.browser.browse(dict(READ))
+    assert out["is_error"] is True and x.backend.probes > 2, "looks that once stopped at 25 cents go on; the clock is what ends them"
+    assert all(cap == browser_mod.NO_LIMIT for cap in x.backend.probe_caps), "and no look is given a ceiling"
+
+
+async def test_the_looks_stop_at_their_cost_cap_and_a_long_message_ends_the_wait_but_is_still_a_request(tmp_path, monkeypatch):
+    monkeypatch.setattr(browser_mod, "PROBE_USD", 0.05)         # a cap on the looks is not set by default; set here, it still holds
+    monkeypatch.setattr(browser_mod, "PROBE_CAP_USD", 0.25)
     x = rig(tmp_path, wait_s=1.0, states=["needs_sign_in"], outcome=RunResult("done", "A sign-in page.", 0.21))
     running = asyncio.create_task(x.browser.browse(dict(READ)))
     await until(lambda: x.backend.probes == 1)
@@ -559,3 +570,20 @@ async def test_nothing_the_program_says_to_the_owner_or_the_model_names_a_comman
     for text in said_to_anyone:
         assert "/browser" not in text, text
         assert "browser use" not in text.lower() and "browser-use" not in text.lower(), "nor the supplier"
+
+
+def test_a_run_is_given_a_ceiling_by_the_vendor_only_when_the_owner_has_set_one(tmp_path):
+    """With no figure for one task (the default), the field is left out of what the vendor is sent; with one, it is the figure."""
+    created = []
+
+    class Runs:
+        def create(self, task, **kwargs):
+            created.append(kwargs)
+            raise RuntimeError("no run is made here")
+    backend = browser_mod.BrowserUseBackend("key", tmp_path / "browser.json")
+    backend._client = SimpleNamespace(runs=Runs())
+    for cap in (Settings(telegram_token="t", owner_id=OWNER, anthropic_api_key="k", exa_api_key="e").task_usd, 0.5):
+        for run in (lambda: backend.run("Read the page.", False, cap), lambda: backend.run_in("Read the page.", cap)):
+            with pytest.raises(RuntimeError):
+                run()
+    assert created == [{}, {}, {"max_cost_usd": 0.5}, {"max_cost_usd": 0.5}]

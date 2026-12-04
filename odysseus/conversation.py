@@ -16,7 +16,7 @@ from typing import Any, Callable, Protocol
 
 from .agent import AgentRunner, Outcome
 from .closing import SUMMARY_NOTE
-from .config import Settings
+from .config import Settings, limited
 from .journal import Journal, Ledger
 from .memory import MEMORY_NOTE, MemoryStore
 from .offers import Offers
@@ -41,7 +41,8 @@ from .gate import Gate
 from .schedule import ScheduleStore
 
 STOP_WORDS = {"stop", "/stop", "cancel", "/cancel"}
-# Said by the owner as a message of its own, these let today's spending go further. Read by code, never by a model.
+# Said by the owner as a message of its own, these let today's spending go further, when the owner has set a figure for
+# a day at all. Read by code, never by a model.
 RAISE_WORDS = {"raise today's limit", "raise todays limit", "raise the limit", "raise today's budget", "keep going today"}
 MAX_WAITING = 5      # messages that can wait behind a running task
 # Pictures the model can look at directly. Anything else that is an image is turned into text first (ocr.py).
@@ -222,7 +223,8 @@ class Conversation:
 
     def day_wall(self) -> float:
         """The most this person's own requests may bring a day to: several times what a day is expected to cost, and more
-        if they have said so today (RAISE_WORDS). Unattended work stops at the expected cost itself."""
+        if they have said so today (RAISE_WORDS). Unattended work stops at the expected cost itself. With no figure set
+        for a day (config.NO_LIMIT) there is no wall, and nothing that compares spending with this is ever met."""
         if self._day_raised[0] != self._now().date():
             self._day_raised = (self._now().date(), 0.0)
         return self._s.daily_usd * max(1.0, getattr(self._s, "day_stretch", 1.0)) + self._day_raised[1]
@@ -569,8 +571,9 @@ class Conversation:
             today = self._now().date()
             spared = sum(1 for r in self._journal.read() if r.get("kind") == "gate" and r.get("verdict") == "authorised"
                          and datetime.fromtimestamp(r.get("ts") or 0).date() == today)
-            await chat.send(f"{state.capitalize()}. Spent today: ${self._ledger.spent_today():.2f}" + (f", and ${long_jobs:.2f} more on long jobs you approved" if long_jobs else "") + f". A day usually comes to ${self._s.daily_usd:.2f} at most; "
-                            f"I stop and check with you at ${self.day_wall():.2f}."
+            # The money stays in view whether or not there is a limit; a limit is spoken of only when the owner has set one.
+            await chat.send(f"{state.capitalize()}. Spent today: ${self._ledger.spent_today():.2f}" + (f", and ${long_jobs:.2f} more on long jobs" if long_jobs else "") + "."
+                            + (f" A day usually comes to ${self._s.daily_usd:.2f} at most; I stop and check with you at ${self.day_wall():.2f}." if limited(self._s.daily_usd) else "")
                             + (f" Today I did {spared} thing{'s' if spared != 1 else ''} without asking first, because you had named "
                                f"{'them' if spared != 1 else 'it'} or have a rule for {'them' if spared != 1 else 'it'}." if spared else ""))
             return
@@ -656,7 +659,12 @@ class Conversation:
 
         # 4. The day's spending is checked before any model call is made. What a day is expected to cost is a mark: the
         # owner's own request still runs past it, and they are told once that the day has gone past it. Several times
-        # the mark is a wall, where nothing more starts until the owner says so in words (RAISE_WORDS).
+        # the mark is a wall, where nothing more starts until the owner says so in words (RAISE_WORDS). All of it is
+        # for an owner who has set a figure for a day. With none set, none of these checks is ever met.
+        if command in RAISE_WORDS and not limited(self._s.daily_usd):
+            self._journal.write("command", name="raise today's limit")
+            await chat.send(f"No limit is set on a day's spending, so there is nothing to raise. Today so far: ${self._ledger.spent_today():.2f}.")
+            return
         if command in RAISE_WORDS:
             self._raise_day()
             self._journal.write("command", name="raise today's limit")

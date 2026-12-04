@@ -26,7 +26,7 @@ What keeps this safe and cheap:
     asked first, as for a routine (tools.py).
   - What arrives in an event was written by other people. The triage agent is told so, and
     whatever it is talked into, the most it can do is send its owner a message.
-  - There is a ceiling on triage runs per hour, and the day's budget applies.
+  - There is a ceiling on triage runs per hour, and a day's limit applies if the owner has set one.
 """
 from __future__ import annotations
 

@@ -542,12 +542,15 @@ class AnyApp:
         return {"app_find": wrap("app_find", app_find), "app_connect": wrap("app_connect", app_connect), "app_run": wrap("app_run", app_run),
                 "app_run_many": wrap("app_run_many", app_run_many)}
 
-    def unattended(self, most: int = 12) -> "Unattended":
+    def unattended(self, most: int | None = None) -> "Unattended":
         """The two tools a routine gets: finding and running reads of the owner's own files, and nothing else."""
-        return Unattended(self, most)
+        return Unattended(self, UNATTENDED_READS if most is None else most)
 
 
-UNATTENDED_READS = 12       # reads of the owner's files in one unattended run; a model that keeps looking would keep spending
+# Reads of the owner's files in one unattended run. A guard against a run that goes round in circles with nobody there
+# to stop it, not a budget: it was 12 while each read was counted as money, and is now more than a run that is getting
+# somewhere makes in the five minutes it has.
+UNATTENDED_READS = 60
 
 
 class Unattended:

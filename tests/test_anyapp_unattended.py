@@ -48,7 +48,7 @@ def rig(tmp_path, **kw):
     backend = FakeConnector(**kw)
     app = AnyApp(backend, journal)
     app.taint = Taint()
-    files = app.unattended()
+    files = app.unattended(most=12)        # the count of reads in one run is a guard against a runaway; set low here to prove it holds
     return backend, app, files, files.handlers(), journal
 
 
@@ -122,7 +122,7 @@ async def test_after_reading_a_sheet_a_search_carrying_its_contents_is_refused(t
 
 async def test_the_thirteenth_read_in_one_run_is_refused_and_the_next_run_starts_fresh(tmp_path):
     backend, app, files, h, _ = rig(tmp_path)
-    other = app.unattended().handlers()
+    other = app.unattended(most=12).handlers()
     for n in range(12):
         assert not (await h["app_run"](call(READ, spreadsheet_id=f"s{n}"))).get("is_error")
     out = await h["app_run"](call(READ, spreadsheet_id="s13"))

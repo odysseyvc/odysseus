@@ -27,7 +27,9 @@ with the reason:
 
   a message, reply, invitation, post, share or publication   it goes to another person or the public; the owner is shown,
                                                              once, the thing that will leave and who gets it
-  paying, buying, or starting a job that spends more          money
+  paying or buying                                            the owner's money goes to someone. What the assistant's own
+                                                             work costs is not asked about (4 December 2026): it is
+                                                             recorded, and shown by /status
   entering or storing a credential, connecting an account    it opens the owner's accounts to something
   a signed-in browser run that may act                        it acts as the owner on other people's sites
   a routine's permission to write                             nobody is there when it runs

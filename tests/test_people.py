@@ -210,13 +210,19 @@ async def test_a_full_house_and_a_failed_setup_are_said_plainly(tmp_path):
 
 def test_an_invited_person_gets_a_folder_a_limit_and_sign_ins_of_their_own(tmp_path):
     host = load({"TELEGRAM_BOT_TOKEN": "t", "OWNER_TELEGRAM_ID": "1", "ANTHROPIC_API_KEY": "k", "EXA_API_KEY": "e", "ODYSSEUS_DATA_DIR": str(tmp_path),
-                 "ODYSSEUS_MEMBER_DAILY_USD": "1.5", "WHATSAPP_TOKEN": "w", "OWNER_WHATSAPP": "+10000000000", "ODYSSEUS_NOTIFY_ON": "whatsapp"},
+                 "ODYSSEUS_DAILY_USD": "3.00", "ODYSSEUS_MEMBER_DAILY_USD": "1.5", "WHATSAPP_TOKEN": "w", "OWNER_WHATSAPP": "+10000000000", "ODYSSEUS_NOTIFY_ON": "whatsapp"},
                 env_file=tmp_path / "none.env")
     m = entry.member_settings(host, 7)
     assert m.owner_id == 7 and m.data_dir == tmp_path / "people" / "7" and m.daily_usd == 1.5 and host.daily_usd == 3.0
     assert (m.whatsapp_token, m.owner_whatsapp, m.notify_on) == ("", "", "telegram"), "one WhatsApp number serves one person"
-    assert entry.member_settings(load({"TELEGRAM_BOT_TOKEN": "t", "OWNER_TELEGRAM_ID": "1", "ANTHROPIC_API_KEY": "k", "EXA_API_KEY": "e"},
+    assert entry.member_settings(load({"TELEGRAM_BOT_TOKEN": "t", "OWNER_TELEGRAM_ID": "1", "ANTHROPIC_API_KEY": "k", "EXA_API_KEY": "e", "ODYSSEUS_DAILY_USD": "3.00"},
                                       env_file=tmp_path / "none.env"), 7).daily_usd == 3.0
+    from odysseus.config import NO_LIMIT
+    unset = load({"TELEGRAM_BOT_TOKEN": "t", "OWNER_TELEGRAM_ID": "1", "ANTHROPIC_API_KEY": "k", "EXA_API_KEY": "e"}, env_file=tmp_path / "none.env")
+    assert unset.daily_usd == unset.task_usd == entry.member_settings(unset, 7).daily_usd == NO_LIMIT, "with nothing set, nobody has a limit"
+    zero = load({"TELEGRAM_BOT_TOKEN": "t", "OWNER_TELEGRAM_ID": "1", "ANTHROPIC_API_KEY": "k", "EXA_API_KEY": "e", "ODYSSEUS_DAILY_USD": "0",
+                 "ODYSSEUS_TASK_USD": ""}, env_file=tmp_path / "none.env")
+    assert zero.daily_usd == zero.task_usd == NO_LIMIT, "0 and empty both mean none"
     assert host.people_max == 10
 
 

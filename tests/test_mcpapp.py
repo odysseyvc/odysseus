@@ -105,7 +105,8 @@ async def test_a_connection_that_cannot_write_runs_every_tool_it_offers_unasked(
     assert gate.decide(app.run_tool, {"tool": "lookup_user"}) == "allow" and gate.decide(app.run_tool, {"tool": "never_listed"}) == "ask"
     spec = APPS["x"]
     assert "read_only=true" in spec["url"] and not any(w in spec["scope"] for w in ("write", "dm.", "media")), "the address and the scopes are the reading ones"
-    assert "costs the owner money" in app.prompt() and "cannot post" in app.schemas()["x_find"][0]
+    assert "pages of twenty to fifty items" in app.prompt() and "cannot post" in app.schemas()["x_find"][0]
+    assert "money" not in app.prompt() and "costs" not in app.prompt(), "the model is not told to economise"
 
 
 # --- Reads that cost money, and reading with nobody watching ---------------------

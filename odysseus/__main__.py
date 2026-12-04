@@ -64,7 +64,7 @@ from .linq import make_fetch
 from dataclasses import replace
 from types import SimpleNamespace
 
-from .config import ConfigError, Settings, imessage_on, load, make_clock, vobiz_on, whatsapp_group_on
+from .config import ConfigError, Settings, imessage_on, limited, load, make_clock, vobiz_on, whatsapp_group_on
 from .conversation import Conversation
 from .history import History
 from .journal import Journal, Ledger
@@ -433,7 +433,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     batches.shelf = shelf
     batches.add_rules(gate)
     me.closers += [r.runner.close for r in item_readers]
-    instructions += "\n\n" + batch_mod.PROMPT
+    instructions += "\n\n" + batch_mod.prompt(limited(settings.task_usd))
 
     # A kept file put into a folder of the owner's Google Drive (drive.py): a receipt beside its row, a deck the owner wants
     # kept. It needs the connector, and it reaches nobody, so under the owner's choice to be asked less it runs and is reported.
@@ -466,10 +466,9 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     instructions += "\n\n" + owed_mod.PROMPT
 
     def research_for(who: dict):
-        # A research run is refused when what is left of the day cannot cover it, and its count of runs starts again
-        # with each task of the agent these tools belong to (web.py). The agent is made after its tools, so it is
-        # looked up when asked for: the record of a task's model calls is a new object for every task.
-        return Web(shared.exa, journal, gate.taint, task=lambda: getattr(who.get("agent"), "_calls", None),
+        # For an owner who has set a figure for a day, a research run is refused when what is left of the day cannot
+        # cover it (web.py). With none set, what is left is without end and no run is refused.
+        return Web(shared.exa, journal, gate.taint,
                    room=lambda: (late["c"].day_wall() if "c" in late else settings.daily_usd) - ledger.spent_today())
 
     def tools_for_a_conversation(who: dict):
@@ -775,6 +774,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     me.closers += [watch_runner.runner.close, runner.close, *(w.close for w in workers), run_routine.runner.close]
     me.gate = gate
     me.agents = [runner, *workers, run_routine.runner, watch_runner.runner, *(r.runner for r in (brief_runner, leads_runner, triage, drafter) if r is not None)]
+    # All of this is for an owner who has set a figure for a day (config.py); with none set, nothing is held to anything.
     # Every agent this person has, attended or not, is held to the day's budget while it works and is counted by the
     # others while it runs: a routine, a brief or a draft for a colleague can no longer take the day past its limit.
     # What a day is expected to cost is a wall for unattended work and a mark for the owner's own requests, which may

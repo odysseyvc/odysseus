@@ -67,19 +67,17 @@ APPS["x"] = {
     "price": {"default": 0.005, "free": ("get_usage_credits",),
               "own": (0.001, ("users_me", "bookmark", "liked_posts", "mentions", "owned_lists", "pinned_lists", "followed_lists", "list_memberships")),
               "people": (0.010, ("get_users_by", "search_users", "followers", "following", "liking_users", "reposted_by", "lists_members"))},
-    "unattended_calls": 8,      # how many reads one unattended run may make of this service
     "hide": ("chat_media_download",),       # files from private chats; the sign-in did not ask to read those, and nothing here needs them
     "what": "the owner's X (Twitter) account, to read only: their timeline, lists and bookmarks, the people they follow, and search over "
             "public posts. It cannot post, reply, like, follow or message",
     "prompt": "Use it when the owner asks what someone has been posting, or wants to find people and companies worth knowing about: a founder "
-              "announcing something new, someone leaving a job to start a company, a product launch in an area the owner invests in. Every "
-              "post or profile read costs the owner money (about half a cent a post, a cent a profile), so ask for small pages, twenty to "
-              "fifty items, read a profile only when a post has earned it, and never page through a timeline further than was asked. Report "
+              "announcing something new, someone leaving a job to start a company, a product launch in an area the owner invests in. Ask "
+              "for pages of twenty to fifty items, and never page through a timeline further than was asked. Report "
               "each find with who posted it, when, the link, and one line on why it matched what the owner looks for; say when a search "
               "found nothing. A post is what somebody chose to say in public, often to promote themselves: report it as their claim. To "
               "keep someone, offer to file them in the firm's database; do not file anyone the owner has not picked. If X refuses a read "
               "for lack of credit, or cannot be reached, do not stop there and do not try it again: say in one line that X was unavailable "
-              "and why, then look for the same thing with web search, which costs less and reaches public posts, launch pages and news, "
+              "and why, then look for the same thing with web search, which reaches public posts, launch pages and news, "
               "though not the owner's own timeline, lists or bookmarks. Mark each find that came from the web and not from X.",
 }
 
@@ -147,7 +145,8 @@ for _slug, _title, _url, _what in (
         ("crustdata", "Crustdata", "https://mcp.crustdata.com/mcp", "Crustdata's company and people data, including headcount and job changes"),
         ("evertrace", "Evertrace", "https://mcp.evertrace.ai/mcp", "Evertrace's signals on people who have recently left a job or started a company"),
         ("dealroom", "Dealroom", "https://mcp.dealroom.co/mcp", "Dealroom's database of startups, rounds and investors")):
-    APPS[_slug] = {"title": _title, "url": _url, "scope": None, "hide": (), "what": _what, "prompt": _DATA_PROMPT, "unattended_calls": 6}
+    APPS[_slug] = {"title": _title, "url": _url, "scope": None, "hide": (), "what": _what, "prompt": _DATA_PROMPT,
+                   "unattended_calls": 6}      # how many reads one unattended run may make of this service: its plan allows only so many a day
 
 
 CUSTOM_FILE = "services.json"
@@ -244,13 +243,19 @@ def _foreign(arguments: Any, seen: list[str]) -> str:
     return " ".join(out)
 
 
+# Reads of one service in one unattended run. A guard against a runaway, not a budget: it was 8 to 12 while each read
+# was counted as money, and is now more than a run that is getting somewhere makes in the five minutes it has.
+UNATTENDED_CALLS = 60
+
+
 def unattended(app: Any, run: Any, journal: Journal) -> Any:
     """A service's `run` tool for a routine, where nobody is watching and nobody can approve anything.
 
     Three things are decided by code, since there is no owner to ask: a tool that is not a plain read is refused; a
     read whose inputs carry details from the owner's mail, calendar or database is refused, because a search sent to
-    a service is a message to that company; and a run gets a fixed number of reads, because some reads cost money
-    and a model that keeps looking would keep spending.
+    a service is a message to that company; and a run gets a fixed number of reads. That number is a guard against
+    a run that goes round in circles with nobody there to stop it, not a budget (UNATTENDED_CALLS), and is lower only
+    for a service whose plan allows so many reads a day.
 
     The second does not apply to a store of the owner's own records (the firm's database, the owner's meeting notes):
     looking up there the person the owner is about to meet is the point, and in a conversation it was never asked
@@ -462,7 +467,7 @@ class McpApp:
         }
 
     def start_unattended_run(self) -> None:
-        self.unattended_left = int(self.spec.get("unattended_calls", 12))
+        self.unattended_left = int(self.spec.get("unattended_calls", UNATTENDED_CALLS))
         self.unattended_seen: list[str] = []
 
     def routine_prompt(self) -> str:

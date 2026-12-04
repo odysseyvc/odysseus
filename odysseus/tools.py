@@ -307,7 +307,7 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
         # asked about once the task had read anything other people wrote, as memory still is. The owner withdrew that:
         # most reminders follow a look at the calendar, and unlike memory a reminder is not shown to the model again.
         # Since 19 November 2026, with auto_small: a routine set up from the owner's own words alone is not asked about
-        # either. It can only read, it is cancelled with one command, the day's budget bounds it, and code reports it in
+        # either. It can only read, it is cancelled with one command, a day's limit bounds it if one is set, and code reports it in
         # the reply. Once the task has read what other people wrote, the instructions may be theirs: the owner is asked.
         # A routine that may add rows to a spreadsheet (schedule.py, a permit) is asked about every time, whatever the
         # setting and whoever's words it came from: that approval is the only thing that will ever stand between an
@@ -390,7 +390,9 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
         return f"{tool} {str(a.get('tool') or '').strip().upper()}".strip()
     gate.set_cover(more_of_the_same)
     if with_watches:
-        # A watch commits the owner to unattended, paid checks of everything that arrives, so the owner is asked once.
+        # A watch commits the owner to unattended checks of everything that arrives, for as long as it stands. Set up from
+        # the owner's own words it is not asked about; once the task has read what other people wrote, the words may be
+        # theirs, and the owner is asked once. That its checks cost money is not a reason to ask.
         gate.rule(WATCH_TOOL, lambda a: ALLOW if auto_small and not _after_reading(taint, str(a.get("text", ""))) else ASK, describe_watch)
         gate.rule(_name("list_watches"), ALLOW)
         gate.rule(_name("cancel_watch"), ALLOW)
@@ -748,7 +750,7 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
             oh = {**oh, "owed_note": gate.guarded(owed_mod.NOTE, oh["owed_note"])}
         tools += [tool(n, owed_mod.SCHEMAS[n][0], owed_mod.SCHEMAS[n][1])(oh[n]) for n in owed_mod.SCHEMAS]
     if batches is not None and not read_only:
-        # Long jobs over a list (batch.py). Starting one, and giving one more money, is the owner's decision each time.
+        # Long jobs over a list (batch.py). Starting one is not asked about: its rule allows it, since money stopped being a reason to ask.
         from . import batch as batch_mod
         bh = batches.handlers()
         if gate is not None:

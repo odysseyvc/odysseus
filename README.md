@@ -61,8 +61,8 @@ python -m odysseus
 Message your bot in Telegram. Only the account in `OWNER_TELEGRAM_ID` gets replies, until you invite someone.
 
 To let a colleague in, send `/invite` to the bot and pass on the link it gives you. They open it, tap Start, and sign in
-to their own mail and calendar from two buttons. Each person gets a folder, memory, sign-ins and daily limit of their
-own; you hold the keys, pay for everyone, and could read what is stored. `/people` lists who is here and `/remove`
+to their own mail and calendar from two buttons. Each person gets a folder, memory and sign-ins of their own, and a daily limit of their
+own if you set one (there are no spending limits unless you do; see `.env.example`); you hold the keys, pay for everyone, and could read what is stored. `/people` lists who is here and `/remove`
 stops someone's assistant. They connect Attio with `/connect attio`. On a server with `ODYSSEUS_PUBLIC_URL` set they
 approve and see a page that says Connected. Without it, their browser shows a page that does not load, and they send
 its address back in the chat. Someone who has been silent for fifteen minutes keeps everything and gives back about

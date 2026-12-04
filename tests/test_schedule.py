@@ -429,7 +429,8 @@ async def test_the_routine_agent_is_told_what_it_sent_before_and_gets_a_fresh_al
     run = make_routine_runner(settings, journal, object(), memory, Clock(), client_factory=factory, services=[app])
     app.unattended_left = 0
     await run("Send the digest.", ("Asha Rao is starting a robotics company.",))
-    assert app.unattended_left == 12 and app.unattended_seen == []
+    from odysseus.mcpapp import UNATTENDED_CALLS
+    assert app.unattended_left == UNATTENDED_CALLS and app.unattended_seen == []
     o, p = clients[0].options, clients[0].prompts[0]
     assert set(o.allowed_tools) == routine_tools(False, [app]) and "granola_find" in o.system_prompt
     assert "WHAT THIS ROUTINE SENT THE LAST TIMES IT RAN" in p and "Asha Rao is starting a robotics company." in p

@@ -1,4 +1,5 @@
-"""A long job over a list: the loop is code, each item is one small run, the money is a ceiling approved once.
+"""A long job over a list: the loop is code, each item is one small run, and nothing is asked about money. A ceiling
+is held to only when the owner named one.
 
 Everything here is made up. No test calls a model or a spreadsheet.
 """
@@ -11,8 +12,8 @@ from datetime import datetime, timedelta
 import pytest
 
 from odysseus import batch
-from odysseus.batch import BatchError, Batches, ceiling_of, describe, parse
-from odysseus.gate import ASK, ALLOW
+from odysseus.batch import BatchError, Batches, ceiling_of, parse
+from odysseus.gate import ALLOW
 from odysseus.journal import Journal
 
 from test_slice import make, say
@@ -65,11 +66,22 @@ def test_an_answer_is_cut_to_the_columns_asked_for_and_anything_else_is_not_a_ro
     assert parse("nothing here", ["A"]) is None and parse("[1, 2]", ["A"]) is None and parse("{broken", ["A"]) is None
 
 
-def test_the_owner_is_shown_the_count_the_work_and_the_most_it_can_cost():
-    a = {"title": "Team page", "items": ["a"] * 200, "instruction": "Find their role.", "columns": ["Role"], "per_day": 20}
-    assert ceiling_of(a, 200) == 8.0 and ceiling_of({"ceiling_usd": 3}, 200) == 3.0 and ceiling_of({"ceiling_usd": 900}, 5) == batch.MOST_USD
-    said = describe(a)
-    assert "Items: 200" in said and "Most it can cost: $8.00" in said and "at most 20 a day" in said and "cannot send or change" in said
+def test_a_job_has_a_ceiling_only_when_one_was_named_and_then_it_is_the_figure_named():
+    assert ceiling_of({"items": ["a"] * 200}) == 0.0, "no figure: no ceiling, however many items"
+    assert ceiling_of({"ceiling_usd": 3}) == 3.0 and ceiling_of({"ceiling_usd": 900}) == 900.0, "nothing caps the figure the owner named"
+    assert ceiling_of({"ceiling_usd": "a lot"}) == 0.0 and ceiling_of({"ceiling_usd": -5}) == 0.0
+
+
+async def test_with_no_ceiling_a_job_runs_to_its_end_past_what_one_job_could_once_be_given(tmp_path):
+    b, sent, files, _, _ = rig(tmp_path, [reader(cost=5.0)])
+    job = b.start("Dear", [f"P{n}" for n in range(10)], "Find it.", ["Role"])
+    await finished(b, job["id"])
+    got = b.get(job["id"])
+    assert got["state"] == "done" and got["spent"] == pytest.approx(50.0), "fifty dollars, where forty was once the most"
+    assert "10 of 10 done. Cost $50.00." in sent[-1] and not any("stopped at" in s or "approved" in s for s in sent), "what it cost is still said"
+    assert "; $50.00 spent" in b.listing()
+    with pytest.raises(BatchError, match="nothing left to do"):
+        b.resume(job["id"], add_usd=1.0)
 
 
 async def test_every_item_is_done_once_and_the_results_come_as_a_file_and_rows_in_the_sheet(tmp_path):
@@ -96,7 +108,7 @@ async def test_it_stops_at_the_ceiling_says_so_and_carries_on_only_with_more_mon
     await finished(b, job["id"])
     got = b.get(job["id"])
     assert got["state"] == "paused" and got["why"] == "ceiling" and sum(i["status"] == "done" for i in got["items"]) == 3
-    assert "stopped at the $0.30 you approved, with 7 still to do" in sent[-1] and len(files) == 1
+    assert "stopped at the $0.30 set for it, with 7 still to do" in sent[-1] and len(files) == 1
     with pytest.raises(BatchError, match="needs more money"):
         b.resume(job["id"])
     b.resume(job["id"], add_usd=1.0)
@@ -155,13 +167,27 @@ def test_what_cannot_be_a_job_is_refused_before_anything_is_spent(tmp_path):
     assert b.jobs() == []
 
 
-async def test_starting_a_job_always_asks_and_more_money_asks_again(tmp_path):
+async def test_a_long_job_starts_with_no_question_about_cost_and_more_money_is_not_asked_about_either(tmp_path):
+    from claude_agent_sdk import PermissionResultAllow
     from odysseus.gate import Gate
-    b, *_ = rig(tmp_path)
-    gate = Gate(Journal(tmp_path / "g.jsonl"))
+    b, *_ = rig(tmp_path, [reader()])
+    gate, asked = Gate(Journal(tmp_path / "g.jsonl")), []
+
+    async def asker(approval):
+        asked.append(approval.text)
+    gate.set_asker(asker)
     b.add_rules(gate)
-    assert gate.decide(batch.START, {"items": ["a"]}) == ASK and gate.decide(batch.LIST, {}) == ALLOW and gate.decide(batch.STOP, {"id": "x"}) == ALLOW
-    assert gate.decide(batch.RESUME, {"id": "x"}) == ALLOW and gate.decide(batch.RESUME, {"id": "x", "add_usd": 2}) == ASK
+    start = {"title": "Big", "items": [f"P{n}" for n in range(500)], "instruction": "Find it.", "columns": ["Role"]}
+    # More money, listing and stopping are never asked about. Starting a job goes the gate's usual road, for a reason
+    # that is not money: a line planted in a page could ask for two thousand runs. The question says nothing of cost,
+    # and the second model that judges whether a step is part of the owner's task spares it for a job they asked for.
+    for tool, args in ((batch.LIST, {}), (batch.STOP, {"id": "x"}), (batch.RESUME, {"id": "x"}), (batch.RESUME, {"id": "x", "add_usd": 200})):
+        assert gate.decide(tool, args) == ALLOW and isinstance(await gate.permission(tool, args), PermissionResultAllow)
+    assert gate.decide(batch.START, start) == "ask" and gate.decide(batch.START, {**start, "ceiling_usd": 900}) == "ask"
+    question = gate._rules[batch.START].describe(start)
+    assert "500 items" in question and "Find it." in question and "$" not in question
+    assert not gate.on_floor(batch.START, start), "a job the owner asked for can be let through without a question"
+    b.stop_all()
 
 
 async def test_items_can_come_from_a_kept_file_and_the_tools_say_what_happened(tmp_path):
@@ -175,10 +201,14 @@ async def test_items_can_come_from_a_kept_file_and_the_tools_say_what_happened(t
     b.shelf = Shelf()
     h = b.handlers()
     out = await h["batch_start"]({"title": "From a file", "items_file": "f1", "instruction": "Find it.", "columns": ["Role"]})
-    assert "3 items, up to $0.50" in out["content"][0]["text"] and "do not do the items yourself" in out["content"][0]["text"]
+    assert "3 items. It runs" in out["content"][0]["text"] and "do not do the items yourself" in out["content"][0]["text"]
     job = b.jobs()[0]
     await finished(b, job["id"])
-    assert "From a file: done; 3 of 3 done; $0.03 of $0.50" in (await h["batch_list"]({}))["content"][0]["text"]
+    assert "From a file: done; 3 of 3 done; $0.03 spent" in (await h["batch_list"]({}))["content"][0]["text"]
+    capped = await h["batch_start"]({"title": "Capped", "items": ["A"], "instruction": "Find it.", "columns": ["Role"], "ceiling_usd": 2})
+    assert "1 items, up to $2.00" in capped["content"][0]["text"], "a figure the owner named is held to and said"
+    await finished(b, b.jobs()[-1]["id"])
+    assert "Capped: done; 1 of 1 done; $0.01 of $2.00" in (await h["batch_list"]({}))["content"][0]["text"]
     assert (await h["batch_start"]({"title": "x", "items_file": "nope", "instruction": "y", "columns": ["A"]})).get("is_error")
     assert (await h["batch_stop"]({"id": job["id"]})).get("is_error"), "a finished job is not running"
 
