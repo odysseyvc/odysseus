@@ -726,3 +726,71 @@ class Gate:
                 result = {**result, "content": [*result["content"], {"type": "text", "text": APPROVED_NOTE}]}
             return result
         return wrapped
+
+
+# How many lookups one unattended run may put to the judge. A guard against a run that goes round in circles with nobody
+# there to stop it: each question is a call to a model, and a run that is getting somewhere asks far fewer.
+ROUTINE_JUDGED = 20
+ROUTINE_WAIT_S = 30.0       # the judge has its own limit (review.py); this is for one that does not keep to it
+
+
+class RoutineAuthority:
+    """The same judge, for a lookup in a run nobody is watching.
+
+    A routine has no gate: nobody can be asked, so code refuses whatever would have needed a question. Found in use
+    (5 December 2026): the owner's morning routine reads the firm's database and then searches for the names it found
+    there, and for two mornings every such search was refused, because the names were recognised as details from the
+    owner's accounts. But a routine is a task the owner asked for. Its instructions were put to the owner when it was
+    set up, or ran unasked only because the task that set it up had read nothing other people wrote.
+
+    So where code would refuse a lookup for carrying details from the accounts, it asks here first. The judge is
+    given the routine's instructions exactly as they are stored with the job, as the owner's words, and the lookup as
+    code describes it. It is given nothing the run read, no standing rule and no earlier message. The lookup goes only
+    on two yeses: it is part of the task those instructions set, and everything in it is something they asked to have
+    looked up. Every other answer, no answer, a slow or failed judge, no judge and no instructions all refuse, in the
+    words used before. No rule of the owner's and no "it can be put back" counts here.
+
+    Only lookups ever come here: the callers are the search an unattended run has and the read of another company's
+    service (tools.py, mcpapp.py). Nothing that sends to a person or changes anything is offered to such a run at all,
+    and a tool that is not a plain read is refused by code before this is reached.
+
+    `words` is set by the scheduler's runner for the length of one run of one routine (routines.py). A run that is not
+    a routine of the owner's (the brief before a meeting, a task the program writes) never sets it, so for those
+    nothing changes."""
+
+    def __init__(self, journal: Journal, judge: Callable[..., Awaitable[Any]] | None = None):
+        self._journal, self._judge = journal, judge
+        self._words = ""
+        self._asked: dict[str, bool] = {}       # what was decided in this run, so that the same lookup is not judged twice
+        self.allowed = 0                        # lookups let through since the program started
+
+    def begin(self, words: str) -> None:
+        """One run of a routine is starting. `words`: its instructions as stored with the job, and nothing else."""
+        self._words, self._asked = " ".join(str(words or "").split())[:SAID_NOW], {}
+
+    def end(self) -> None:
+        self._words, self._asked = "", {}
+
+    async def lookup(self, tool: str, action: str) -> bool:
+        """Whether this lookup may go though it carries details from the owner's accounts. Any doubt is False."""
+        if action in self._asked:
+            return self._asked[action]
+        why = ("no judge" if self._judge is None else "no instructions" if not self._words else
+               "too long" if not action or len(action) > MAX_QUESTION else "too many" if len(self._asked) >= ROUTINE_JUDGED else "")
+        if why:
+            self._journal.write("gate", tool=tool, verdict="not authorised", unattended=True, query=True, reason=why)
+            return False
+        began, verdict = time.monotonic(), None
+        try:
+            # rules: none. read: yes, always, since the run has read the accounts the details came from.
+            verdict = await asyncio.wait_for(self._judge([self._words], [], action, True, query=True, routine=True), ROUTINE_WAIT_S)
+        except Exception as e:      # a judge that fails, is slow, or does not know of routines: refused, as before there was one
+            self._journal.write("error", where="gate.routine", error=type(e).__name__)
+        ok = authorised(verdict, 0, True, query=True) == WHY_LOOKUP
+        self._asked[action] = ok
+        self.allowed += int(ok)
+        fields = {k: verdict.get(k) for k in ("part", "only")} if isinstance(verdict, dict) else {}
+        cost = {"cost_usd": verdict["cost_usd"]} if isinstance(verdict, dict) and verdict.get("cost_usd") is not None else {}
+        self._journal.write("gate", tool=tool, verdict="authorised" if ok else "not authorised", unattended=True, query=True, **fields, **cost,
+                            ms=int((time.monotonic() - began) * 1000), **({"why": WHY_LOOKUP} if ok else {}))
+        return ok

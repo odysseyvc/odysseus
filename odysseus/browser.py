@@ -79,7 +79,10 @@ CONTINUE = "The owner has just acted in this browser themselves. Carry on from t
 PROBE = ("Look only at the page that is open now. Do not click, type or go anywhere. Report in `state` whether it still asks for a sign-in, "
          "shows a number to approve, or asks to prove a person is there. Report done only if the page is plainly past that.")
 KEEP_ALIVE_S = 900           # how long the vendor keeps the browser open after a run has ended, so that the owner can use it
-HANDOVER_WAIT_S = 600.0      # how long the owner is waited for, in all, before the program says it has stopped waiting
+# How long the owner is waited for, in all, before the program says it has stopped waiting. Ten minutes at first; the first
+# real sign-in ran out of it with the page untouched, and a look costs a small fraction of a cent, so the wait is the
+# length of time a person might take to notice a message and find their phone.
+HANDOVER_WAIT_S = 1800.0
 PROBE_EVERY_S = 60.0         # while waiting, a look at the page this often, in case the owner signs in and says nothing
 # The most one such look may cost, and the most all the looks in one wait may cost, after which only the owner's word
 # ends the wait. Neither is set (they were five and twenty-five cents until spending limits went, 4 December 2026): the
@@ -411,7 +414,7 @@ def read_state(result: RunResult) -> tuple[str, str, str]:
     return out["state"], number if re.fullmatch(r"\d{1,3}", number) else "", str(out.get("report") or "")
 
 
-def handover_text(state: str, name: str, number: str, link: str, lapsed: bool) -> str:
+def handover_text(state: str, name: str, number: str, link: str, lapsed: bool, minutes: int = 0) -> str:
     """The one message that hands the browser to the owner. Fixed words: only the site's name, the number and the link vary."""
     if state == NEEDS_NUMBER and number:
         # The number reaches the owner only after the run that saw it has ended and been fetched, ten or twenty seconds
@@ -422,7 +425,10 @@ def handover_text(state: str, name: str, number: str, link: str, lapsed: bool) -
         return (f"{name} is showing a check that only a person can pass, and I never attempt those. Open this, solve it yourself, "
                 f"and I will carry on by myself.\n\n{link}\n\n{CARE}")
     first = f"Your sign-in to {name} has lapsed." if lapsed else f"{name} needs you to sign in."
-    return f"{first} Open this, sign in, and I will carry on by myself.\n\n{link}\n\n{CARE}"
+    # The sign-in counts only if it is made in the browser behind this link, and only while that browser is open: both are
+    # said, because the first owner to be sent one signed in somewhere else and was waited for in vain.
+    held = f" It has to be in this browser, not your own, and I keep it open for {minutes} minutes." if minutes else ""
+    return f"{first} Open this, sign in, and I will carry on by myself.{held}\n\n{link}\n\n{CARE}"
 
 
 def _day(ts: Any) -> str:
@@ -548,7 +554,7 @@ class Browser:
         """Wait until the owner says something, or a look at the page shows it has moved on, or the time is up.
         Returns whether to carry on, and what the looks cost."""
         self._spoke, self.waiting = asyncio.Event(), True
-        until, spent, looking = time.monotonic() + self._wait_s, 0.0, True
+        until, spent, looking, looks = time.monotonic() + self._wait_s, 0.0, True, 0
         try:
             while True:
                 left = until - time.monotonic()
@@ -568,6 +574,10 @@ class Browser:
                     looking = False             # a look that cannot be made is not tried again
                     continue
                 spent += look.result.cost_usd
+                looks += 1
+                # One line a look, so that a wait that ran out can be told apart from one that never looked. The state and
+                # nothing the page said.
+                self._journal.write("browser_look", n=looks, status=look.result.status, state=read_state(look.result)[0])
                 if look.result.status == "done" and read_state(look.result)[0] == DONE:
                     return not self._stopped, spent
         finally:
@@ -599,7 +609,7 @@ class Browser:
                     lapsed = state == NEEDS_SIGN_IN and bool(self._sites.get(host, {}).get("signed_in"))
                     if lapsed:
                         self._mark(host, signed_in="", last_lapsed=self._clock())
-                    await tell(handover_text(state, name, number, run.link, lapsed))
+                    await tell(handover_text(state, name, number, run.link, lapsed, max(1, round(self._wait_s / 60))))
                     self._told[host] = state
                     self._journal.write("browser_handover", host=host, state=state, lapsed=lapsed)     # never the link
                     came, spent = await self._wait_for_owner(run)

@@ -275,7 +275,7 @@ async def session(tokens: FileTokens, show_link: Callable[[str], Awaitable[None]
 # carrying details from the owner's mail: looking a correspondent up in the firm's own database is the point of it,
 # and Attio labels every tool as staying inside the workspace.
 
-from .apps import CALL_TIMEOUT_S, AppError, compact_inputs, hide_secrets, near_tools, same_tool, within_bounds  # noqa: E402
+from .apps import CALL_TIMEOUT_S, AppError, compact_inputs, hide_secrets, near_tools, safe_error, same_tool, within_bounds  # noqa: E402
 from .gate import ALLOW, ASK, Gate  # noqa: E402
 from .journal import Journal  # noqa: E402
 
@@ -330,6 +330,49 @@ def _leaves(e: BaseException) -> list[BaseException]:
     return [x for sub in inner for x in _leaves(sub)] if inner else [e]
 
 
+def _status(x: BaseException) -> int | None:
+    """The HTTP status an error carries, if it carries one: its own, or that of the response it came with."""
+    for holder in (getattr(x, "response", None), x):
+        code = getattr(holder, "status_code", None)
+        if isinstance(code, int) and not isinstance(code, bool) and 100 <= code <= 599:
+            return code
+    return None
+
+
+def cause(e: BaseException) -> dict[str, Any]:
+    """What may be written down about why a service could not be reached. For three mornings the journal held "Attio
+    could not be reached: MCPError" and "ExceptionGroup" and nothing else, so nobody could tell a sign-in that had
+    lapsed from a network fault. This keeps the class of the first error inside, the HTTP status if there is one, the
+    opening of its message with anything that could be a secret taken out (apps.safe_error), and for a group of errors
+    the class and message of each member."""
+    leaves = _leaves(e)
+    out: dict[str, Any] = {"error": type(leaves[0]).__name__}
+    status = next((s for s in map(_status, leaves) if s is not None), None)
+    if status is not None:
+        out["status"] = status
+    code = getattr(leaves[0], "code", None)         # the protocol's own number for the failure, where the library gives one
+    if isinstance(code, int) and not isinstance(code, bool):
+        out["code"] = code
+    message = safe_error(leaves[0])
+    if message:
+        out["message"] = message
+    if getattr(e, "exceptions", None):
+        out["group"] = type(e).__name__
+        out["members"] = [f"{type(x).__name__}: {safe_error(x, 120)}".rstrip(": ") for x in leaves[:6]]
+    return out
+
+
+_REFUSED = re.compile(r"(?i)\b(40[13]\b|unauthori[sz]ed|forbidden|invalid[_ ]token|invalid[_ ]grant|expired[_ ]token|"
+                      r"(access |refresh )?token (has |is |was )?(expired|invalid|revoked|not valid|no longer valid))")
+
+
+def sign_in_refused(e: BaseException) -> bool:
+    """Whether a failure is the sign-in and not the network: the library's own sign-in errors, a status of 401 or 403,
+    or words that say the token is invalid, expired or revoked."""
+    return any(isinstance(x, NotSignedIn) or "OAuth" in type(x).__name__ or _status(x) in (401, 403) or bool(_REFUSED.search(str(x)))
+               for x in _leaves(e))
+
+
 class _Closed(Exception):
     """The open session ended before this request reached it. The request was not sent; it is safe to send again."""
 
@@ -366,7 +409,7 @@ class McpBackend:
                     except Exception as e:
                         if not fut.done():
                             fut.set_exception(e)
-                        if type(e).__name__ != "McpError":      # the server refusing one request leaves the session usable
+                        if type(e).__name__.lower() != "mcperror":      # the server refusing one request leaves the session usable (the library has spelt the name both ways)
                             return                              # anything else may have broken it: the next call opens a new one
                         continue
                     if not fut.done():
@@ -434,6 +477,19 @@ class Attio:
         self.intake = Intake(self, journal)                 # filing a whole source with one approval: attio_intake.py
         self._reading: asyncio.Task | None = None
         self.clock = time.monotonic
+        self.sign_ins: Any = None       # set by the program: tells the owner once when the sign-in has lapsed (lapsed.Direct)
+
+    def _unreached(self, e: BaseException, where: str) -> bool:
+        """Attio could not be reached: write down why, as far as is safe to keep (cause), and if the reason is the
+        sign-in, have the owner told once that it has to be made again. Returns whether it was the sign-in."""
+        gone = sign_in_refused(e)
+        try:
+            self._journal.write("unreached", service="attio", where=where, **cause(e), **({"sign_in": True} if gone else {}))
+            if gone and self.sign_ins is not None:
+                self.sign_ins.lapsed("attio", "Attio")
+        except Exception:
+            pass        # keeping the reason must never be what fails
+        return gone
 
     # --- the workspace's layout ---------------------------------------------------------
 
@@ -452,7 +508,14 @@ class Attio:
         """Start reading the layout now, in the background, so the first question does not wait for it."""
         if self._reading is None or self._reading.done():
             self._reading = asyncio.create_task(self._read_layout())
-            self._reading.add_done_callback(lambda t: t.cancelled() or t.exception())      # a failure is met where it is awaited
+            had = self._layout is not None
+
+            def done(t: asyncio.Task) -> None:
+                # A failure is met where it is awaited (layout, below). A refresh of a layout already held is awaited by
+                # nobody, so its failure is written down here, or it would be written nowhere.
+                if not t.cancelled() and t.exception() is not None and had:
+                    self._unreached(t.exception(), "attio.layout.refresh")
+            self._reading.add_done_callback(done)
 
     async def layout(self, wait_s: float = 45.0) -> str:
         """The layout as last read. Read again in the background once it is old; waited for only when there is none."""
@@ -465,6 +528,7 @@ class Attio:
             return await asyncio.wait_for(asyncio.shield(self._reading), wait_s)
         except Exception as e:      # the tools still work without it; the model looks things up itself, as before
             self._journal.write("tool", name="attio_layout", ok=False, error=type(e).__name__)
+            self._unreached(e, "attio.layout")      # the line above says only "ExceptionGroup": this one says what was inside
             return ""
 
     def pop_changes(self) -> list[str]:
@@ -487,7 +551,7 @@ class Attio:
 
     async def _call(self, what: Awaitable[Any]) -> Any:
         try:
-            return await asyncio.wait_for(what, CALL_TIMEOUT_S)
+            got = await asyncio.wait_for(what, CALL_TIMEOUT_S)
         except AppError:
             raise
         except asyncio.TimeoutError:
@@ -496,9 +560,14 @@ class Attio:
             raise
         except BaseException as e:      # the library reports a failed sign-in inside a group of errors
             leaves = _leaves(e)
-            if any(isinstance(x, NotSignedIn) or "OAuth" in type(x).__name__ for x in leaves):
+            # A sign-in the server refused (401, 403, a token it calls invalid or expired) is said as what it is, not as
+            # "could not be reached": the owner can mend the one and not the other.
+            if self._unreached(e, "attio.call"):
                 raise AppError(LAPSED) from None
             raise AppError(f"Attio could not be reached: {type(leaves[0]).__name__}") from None
+        if self.sign_ins is not None:
+            self.sign_ins.works("attio")        # it answered: a sign-in that lapses after this is news again
+        return got
 
     async def _catalogue(self) -> dict[str, dict[str, Any]]:
         if not self._tools:

@@ -193,7 +193,7 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
     if browser is not None:
         browser.taint = taint
     if with_browser or browser is not None:
-        browser_mod.add_rules(gate, browser_ask_signed_in, taint, acts=getattr(browser, "site_acts", ()))
+        browser_mod.add_rules(gate, browser_ask_signed_in, taint, rules=getattr(browser, "_rules", None), acts=getattr(browser, "site_acts", ()))
     if anyapp is not None:
         anyapp.taint = taint
         anyapp.own_apps = anyapp_mod.OWN_APPS if auto_small else frozenset()
@@ -482,8 +482,11 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
                      checkins: Any = None, leads: Any = None, files: Any = None, send_file: Any = None, inbox: Any = None, code: Any = None, peers: Any = None,
                      skills: Any = None, portfolio: Any = None, reviewer: Any = None, manage: Any = None, web: Any = None,
                      batches: Any = None, owed: Any = None, own_files: Any = None, drive: Any = None, pages_out: Any = None,
-                     rules: Any = None):
-    """The full server for conversations, or (read_only) the small one for unattended routines."""
+                     rules: Any = None, vouch: Any = None):
+    """The full server for conversations, or (read_only) the small one for unattended routines.
+
+    `vouch` (read_only only): for the agent that runs the owner's routines, what may let a lookup that carries details
+    from the accounts go when the routine's own instructions asked for it (gate.RoutineAuthority). None: refused, as ever."""
     # Earlier conversations are searched only in a conversation: an unattended run's recall reads the saved notes alone.
     m = make_memory_handlers(memory, journal, None if read_only else history, getattr(gate, "taint", None))
     search_handler = make_search_handler(spec, journal)
@@ -516,7 +519,11 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
 
         async def search_handler(args: dict[str, Any]) -> dict[str, Any]:
             taint = next((r.taint for r in readers if getattr(r, "taint", None) is not None), None)
-            if taint is not None and taint.leaked(_sent(args)):
+            # One exception (5 December 2026): a routine the owner set up, whose own instructions asked for this very
+            # lookup. That is put to the authority judge with those instructions and the search as code describes it,
+            # and nothing the run read (gate.RoutineAuthority). Anything but its two yeses refuses, as before. The
+            # allowance below still holds for a search that is let through, and it is counted against the hour.
+            if taint is not None and taint.leaked(_sent(args)) and not (vouch is not None and await vouch.lookup(SEARCH_TOOL, describe_search(args, taint))):
                 journal.write("tool", name="web_search", ok=False, error="carries details from the accounts")
                 return _err("Not searched: the query contains details from the owner's mail, calendar or other accounts, and nobody is here "
                             "to approve sending them.")
@@ -544,11 +551,11 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
         reading = []
         for service in services:            # another connected service: its reads only, checked by code (mcpapp.unattended)
             h, schemas = service.handlers(), service.schemas()
-            h[f"{service.slug}_run"] = unattended(service, h[f"{service.slug}_run"], journal)
+            h[f"{service.slug}_run"] = unattended(service, h[f"{service.slug}_run"], journal, vouch)
             reading += [tool(n, schemas[n][0], schemas[n][1], services)(h[n]) for n in schemas]
         if attio is not None:               # the firm's database, to read; filing is never offered to a routine
             h = attio.handlers()
-            h["attio_run"] = unattended(attio, h["attio_run"], journal)
+            h["attio_run"] = unattended(attio, h["attio_run"], journal, vouch)
             reading += [tool(n, attio_mod.SCHEMAS[n][0], attio_mod.SCHEMAS[n][1])(h[n]) for n in ("attio_find", "attio_run")]
         if reviewer is not None:            # the pipeline review, which only reads, and the companies' recorded figures, to read
             from . import pipeline as pipeline_mod

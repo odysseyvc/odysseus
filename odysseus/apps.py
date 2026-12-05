@@ -252,6 +252,28 @@ def hide_secrets(text: str) -> str:
     return "\n".join(out)
 
 
+# What an error's own words may carry that must not be written down: a token after "Bearer", the query of an address
+# (where a service puts a sign-in code or a key), a value given to a name such as token, key, secret or code, and any
+# long unbroken run that mixes letters and digits, which is what a token or a key looks like.
+_ERROR_HIDES = (
+    (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}"), r"\1 [hidden]"),
+    (re.compile(r"(https?://[^\s?#'\"<>]+)[?#][^\s'\"<>]*"), r"\1?[hidden]"),
+    (re.compile(r"(?i)\b((?:[a-z]+[_-])?(?:token|key|secret|password|passcode|code|authorization|cookie|session|state|verifier|challenge)s?)"
+                r"(\"?'?\s*[:=]\s*\"?'?)[^\s\"',;&)}\]]+"), r"\1\2[hidden]"),
+    (re.compile(r"(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])"), "[hidden]"),
+)
+
+
+def safe_error(text: Any, most: int = 200) -> str:
+    """The opening of an error's own words, made safe to keep in the journal: one line, with anything that looks like a
+    token, a key, the query of an address or a sign-in code taken out, and cut to `most` characters. The journal is
+    read by the owner's operator, so a failure must say what failed without carrying what would let anyone sign in."""
+    line = " ".join(str(text or "").split())
+    for pattern, put in _ERROR_HIDES:
+        line = pattern.sub(put, line)
+    return hide_secrets(line)[:most]
+
+
 def _unwrap(data: Any) -> Any:
     if isinstance(data, str):
         try:

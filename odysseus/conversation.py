@@ -59,6 +59,14 @@ CACHE_COLD_S = 600       # after this long idle, the whole conversation is charg
 CACHE_COLD_1H_S = 3600   # ...and the same when the cache is kept for an hour (Settings.cache_1h)
 FILE_TIMEOUT_S = 180     # how long the text-recognition or speech service gets before the owner is told it failed
 DRAFT_INTERVAL_S = 0.8   # Telegram asks for about one message a second per chat
+# A tool call that takes long (a research run, a browser run, a step of a long job). Found on 5 December 2026: the owner
+# was shown a line only as a call began, and only if the reply had no words yet; on a chat that cannot show a reply being
+# written, only for the first step of a task. A research run of two minutes that was not the first step showed nothing.
+# So once a call has run this long the owner is told what is being done, and after that once a minute that it is still
+# going. The count is for one task: a job of twenty minutes must not fill the chat.
+LONG_CALL_S = 20.0
+STILL_EVERY_S = 60.0
+LONG_LINES_MOST = 6
 
 
 class Chat(Protocol):
@@ -84,6 +92,11 @@ def progress_line(tool: str, inputs: dict | None = None) -> str:
     if short.endswith(("_find", "_run")):
         return f"Looking in {short.rsplit('_', 1)[0].replace('_', ' ').title()}..."
     return "Working on it..."
+
+
+def still_line(line: str) -> str:
+    """The same fixed words, for a call that is still going a minute later."""
+    return "Still " + line[:1].lower() + line[1:] if line else "Still working on it..."
 
 
 def via_of(chat: Any) -> str:
@@ -1372,14 +1385,66 @@ class Conversation:
         # The first words are kept so that, after a restart, the owner can be told what was interrupted.
         self._journal.write("task_start", chars=len(prompt), preview=" ".join(prompt.split())[:80], via=via_of(chat), **({"background": True} if bg else {}))
 
-        shown = {"words": False, "step": ""}
+        shown = {"words": False, "step": "", "text": ""}
+        # The tool calls that are out now: how many, the line for the newest, whether the owner has been shown that line,
+        # how many lines a long call has sent in this task, and the timer that sends them.
+        waiting: dict[str, Any] = {"n": 0, "line": "", "tool": "", "seen": False, "sent": 0, "timer": None}
+        # A chat that cannot show a reply being written has `status`, a message of its own, and its `draft` shows nothing.
+        by_message = hasattr(chat, "status")
+
+        def record(kind: str) -> None:
+            # Each line the owner was really shown, with when and never what: so that the journal can say whether they saw
+            # anything during a long call.
+            self._journal.write("progress", line_kind=kind, tool=waiting["tool"], seconds=round(time.monotonic() - started, 1),
+                                sent="message" if by_message else "draft")
+
+        async def say_long(line: str, kind: str) -> None:
+            if waiting["sent"] >= LONG_LINES_MOST or (hasattr(self._gate, "pending") and self._gate.pending()):
+                return          # the cap; and while a question is waiting for the owner, the question is what they see
+            try:
+                if by_message:
+                    await chat.status(line)
+                else:
+                    # Under the words already written, if any: the draft is all the owner sees of a reply in the making.
+                    before = shown["text"].strip()
+                    await chat.draft(draft_id, (before[:TELEGRAM_LIMIT - len(line) - 2] + "\n\n" + line) if before else line)
+            except Exception:
+                return          # a line that did not arrive is not counted and not recorded
+            waiting["sent"] += 1
+            record(kind)
+
+        async def long_call() -> None:
+            await asyncio.sleep(LONG_CALL_S)
+            if not waiting["seen"]:
+                await say_long(waiting["line"], "long")
+                waiting["seen"] = True
+            while waiting["sent"] < LONG_LINES_MOST:
+                await asyncio.sleep(STILL_EVERY_S)
+                await say_long(still_line(waiting["line"]), "still")
+
+        def stop_timer() -> None:
+            if waiting["timer"] is not None:
+                waiting["timer"].cancel()
+                waiting["timer"] = None
+
+        async def on_back() -> None:
+            waiting["n"] = max(0, waiting["n"] - 1)
+            if not waiting["n"]:
+                stop_timer()
 
         async def on_step(name: str, inputs: dict) -> None:
             # Until the reply's own words begin, say in a few fixed words what is being done. Written by code from the name
             # of the tool, so it costs nothing and shows nothing of what was read. Before this, a task that looked something
             # up first showed nothing at all for most of its length.
             line = progress_line(name, inputs)
-            if shown["words"] or bg or line == shown["step"]:
+            if bg:
+                return
+            waiting["n"] += 1
+            waiting.update(line=line, tool=str(name).rsplit("__", 1)[-1][:40], seen=False)
+            if waiting["n"] == 1 and timed:
+                stop_timer()
+                waiting["timer"] = asyncio.create_task(long_call())      # for a call that turns out to be long (LONG_CALL_S)
+            if shown["words"] or line == shown["step"]:
                 return
             first, shown["step"] = not shown["step"], line
             try:
@@ -1387,14 +1452,18 @@ class Conversation:
                 # A chat that cannot show a reply being written (WhatsApp) showed nothing at all until the task ended,
                 # which for a task of several steps is most of a minute. It is sent the first step's line, once, as a
                 # message of its own. A reply that needs no step never gets one.
-                if first and hasattr(chat, "status"):
+                if first and by_message:
                     await chat.status(line)
+                if first or not by_message:
+                    waiting["seen"] = True
+                    record("step")
             except Exception:
                 pass
 
         async def on_text(text_so_far: str) -> None:
             nonlocal last_draft
             shown["words"] = shown["words"] or bool(text_so_far.strip())
+            shown["text"] = text_so_far
             now = time.monotonic()
             if now - last_draft < DRAFT_INTERVAL_S:
                 return
@@ -1445,6 +1514,8 @@ class Conversation:
             if self._anyapp is not None:
                 self._anyapp.pop_changes()
                 self._anyapp.pop_links()
+                if hasattr(self._anyapp, "pop_ran"):
+                    self._anyapp.pop_ran()
             if self._attio is not None:
                 self._attio.pop_changes()
             for service in self._services:
@@ -1473,7 +1544,13 @@ class Conversation:
         if getattr(runner, "day_room", None) is None and hasattr(runner, "within"):         # set where the agents are assembled; this is for a runner made elsewhere
             runner.within(self._ledger, self.day_wall)
         # Only the real agent takes a report of its steps; a stand-in for it in a test need not.
-        steps = {"on_step": on_step} if "on_step" in getattr(getattr(runner.run, "__code__", None), "co_varnames", ()) else {}
+        takes = getattr(getattr(runner.run, "__code__", None), "co_varnames", ())
+        steps = {"on_step": on_step} if "on_step" in takes else {}
+        # The lines for a long call need to know when a call has come back. An agent that does not say gets none: a line
+        # that said "still going" after the call had ended would be worse than silence.
+        timed = "on_back" in takes
+        if timed:
+            steps["on_back"] = on_back
         if not bg and hasattr(chat, "typing"):
             try:
                 await chat.typing()                 # "typing..." at once, before the first call to the model has come back
@@ -1492,6 +1569,7 @@ class Conversation:
                 trace.__exit__(None, None, None)
             raise
         finally:
+            stop_timer()                         # no line about a call may arrive after the task has ended
             if self._gate is not None:
                 if hasattr(self._gate, "end_task"):
                     self._gate.end_task(key)     # nobody stops being asked until the last task running has ended
@@ -1501,8 +1579,11 @@ class Conversation:
             if self._anyapp is not None:
                 self._anyapp.end_task()      # an approval to change an app lasts for one task only
         browser_cost = self._browser.pop_cost() if self._browser is not None else 0.0
+        # How many app actions ran from the remembered list and how many after a fresh look-up (used.py, anyapp.py).
+        ran = self._anyapp.pop_ran() if hasattr(self._anyapp, "pop_ran") else {}
         # The ledger counts this from the line below: it is derived from the journal, and from nothing else.
         self._journal.write("task_end", status=outcome.status, cost_usd=outcome.cost_usd + browser_cost, browser_usd=browser_cost, turns=outcome.turns,
+                            **({"app_remembered": ran["remembered"], "app_fresh": ran["fresh"]} if ran else {}),
                             **({"first_word_s": outcome.first_word_s} if getattr(outcome, "first_word_s", None) is not None else {}), **(getattr(outcome, "tokens", None) or {}),
                             detail=outcome.detail, seconds=round(time.monotonic() - started, 1), **({"background": True} if bg else {}))
         if trace is not None:

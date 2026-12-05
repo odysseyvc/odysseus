@@ -240,8 +240,9 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     # The judge spares the owner a question, so a wrong "yes" from it costs more than a second of waiting does. It gets
     # the main model unless the owner names another.
     judge_model = settings.judge_model or settings.model
+    judge = make_judge(journal, second_call, judge_model) if settings.authority else None
     gate = make_gate(journal, now, with_apps=apps is not None, browser=browser, rules=rules,
-                     authority=make_judge(journal, second_call, judge_model) if settings.authority else None,
+                     authority=judge,
                      browser_ask_signed_in=settings.browser_ask_signed_in, anyapp=anyapp, apps=apps, with_watches=watches is not None,
                      taint_file=settings.data_dir / "taint.bin", attio=attio, services=services,
                      auto_small=not settings.ask_every_change,
@@ -261,6 +262,13 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     from .people import wa_number
     on_wa = wa_number(settings.owner_id) if getattr(shared, "wa", None) is not None else ""
     own_chat = shared.wa.chat(on_wa) if on_wa else TelegramChat(bot, settings.owner_id)
+    # A sign-in to the firm's database or to another service with a server of its own that has lapsed or been refused is
+    # told of once, by code, where a call fails on it (lapsed.Direct): not each morning by whatever a routine makes of it.
+    from .lapsed import Direct
+    sign_ins = Direct(settings.data_dir / "lapsed_direct.json", journal, own_chat.send)
+    for reached in (attio, *services):
+        if reached is not None:
+            reached.sign_ins = sign_ins
     # An email address of the assistant's own (mailbox.py), if there is a key. It is made when the person sends /address.
     late: dict = {}          # the conversation, once it exists: the mailbox and its tools are made before it
 
@@ -600,11 +608,16 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     # The owner's own sheets, documents and files, to read and never to change (anyapp.Unattended). Each agent has its own
     # count of reads.
     routine_files = anyapp.unattended() if anyapp is not None else None
+    # A routine's lookup that carries details from the accounts is refused, unless the same judge says the routine's own
+    # instructions asked for it (gate.RoutineAuthority). Only this agent has it: the brief before a meeting and every
+    # other unattended run carry no instructions of the owner's, and are refused as before. With the judge off, so is this.
+    from .gate import RoutineAuthority
+    vouch = RoutineAuthority(journal, judge)
     run_routine = make_routine_runner(settings, journal, make_tool_server(search, journal, memory, read_only=True, apps=apps, attio=attio,
                                                                            services=services, portfolio=portfolio, reviewer=reviewer,
-                                                                           own_files=routine_files),
+                                                                           own_files=routine_files, vouch=vouch),
                                       memory, now, with_apps=apps is not None, services=services, attio=attio, extra_tools=reads_too,
-                                      own_files=routine_files)
+                                      own_files=routine_files, vouch=vouch)
     scheduler = Scheduler(schedule, notify, journal, ledger, settings.daily_usd,
                           run_routine, now=now, on_delivered=conversation.record_delivery,
                           fallback=telegram if on_whatsapp else None, history_file=settings.data_dir / "routine_history.json",     # WhatsApp refuses messages outside its 24-hour window

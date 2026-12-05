@@ -571,7 +571,9 @@ class AgentRunner:
         yield {"type": "user", "message": {"role": "user", "content": content}, "parent_tool_use_id": None, "session_id": "default"}
 
     async def run(self, prompt: str, on_text: OnText, preamble: Preamble | None = None,
-                  images: list[tuple[str, bytes]] | None = None, on_step: Any = None) -> Outcome:
+                  images: list[tuple[str, bytes]] | None = None, on_step: Any = None, on_back: Any = None) -> Outcome:
+        # `on_step(name, inputs)`: a tool has been asked for. `on_back()`: a tool call has come back. Between the two the
+        # conversation can tell the owner that a long call is still going (conversation.py).
         self._stopped = False
         self._limit = None
         self.stuck_why = ""
@@ -691,6 +693,11 @@ class AgentRunner:
                     for b in msg.content:           # what each tool call came back with: an error, or not
                         if isinstance(b, ToolResultBlock):
                             progress.came_back(bool(b.is_error))
+                            if on_back is not None:
+                                try:
+                                    await on_back()
+                                except Exception:
+                                    pass            # showing progress must never break the work
                 elif isinstance(msg, ResultMessage):
                     result = msg
                 if getattr(msg, "stop_reason", None) == "refusal":

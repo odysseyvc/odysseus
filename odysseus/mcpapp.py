@@ -25,7 +25,7 @@ from typing import Any, Awaitable
 
 from .apps import CALL_TIMEOUT_S, AppError, hide_secrets
 from .apps import near_tools, same_tool  # noqa: E402
-from .attio import FileTokens, McpBackend, NotSignedIn, _leaves
+from .attio import FileTokens, McpBackend, NotSignedIn, _leaves, cause, sign_in_refused
 from .gate import ALLOW, ASK, Gate
 from .journal import Journal
 
@@ -248,8 +248,11 @@ def _foreign(arguments: Any, seen: list[str]) -> str:
 UNATTENDED_CALLS = 60
 
 
-def unattended(app: Any, run: Any, journal: Journal) -> Any:
+def unattended(app: Any, run: Any, journal: Journal, vouch: Any = None) -> Any:
     """A service's `run` tool for a routine, where nobody is watching and nobody can approve anything.
+
+    `vouch`: for the owner's own routines, the one thing that can let the second refusal below pass
+    (gate.RoutineAuthority). It is asked only about a tool already known to be a plain read, never about a change.
 
     Three things are decided by code, since there is no owner to ask: a tool that is not a plain read is refused; a
     read whose inputs carry details from the owner's mail, calendar or database is refused, because a search sent to
@@ -264,6 +267,23 @@ def unattended(app: Any, run: Any, journal: Journal) -> Any:
     title = getattr(app, "title", "Attio")
     own_store = not hasattr(app, "spec") or bool(app.spec.get("own_store"))      # Attio has no spec; it is the firm's own
 
+    async def vouched(args: dict[str, Any], found: list[str]) -> bool:
+        """Whether a read that carries details from the accounts may go all the same: only in a routine of the owner's
+        whose own instructions asked for this lookup, as the authority judge reads them. The action is put into words
+        here, by code, from the tool's real inputs. A read that cannot be put into words is refused."""
+        if vouch is None:
+            return False
+        try:
+            from . import plain
+            name = str(args.get("tool", "")).strip()
+            what = (getattr(app, "_tools", {}).get(name) or {}).get("title") or name
+            action = (f"Send these details to {title}? They came from your mail, calendar or apps.\n\nDetails recognised: "
+                      f"{', '.join(found)}\n\n{what}\n{plain.inputs(args.get('arguments') or {})}")
+            return bool(await vouch.lookup(getattr(app, "run_tool", f"mcp__odysseus__{getattr(app, 'slug', 'attio')}_run"), action))
+        except Exception as e:
+            journal.write("error", where="mcpapp.vouched", error=type(e).__name__)
+            return False
+
     async def handler(args: dict[str, Any]) -> dict[str, Any]:
         def no(why: str) -> dict[str, Any]:
             journal.write("tool", name=f"{getattr(app, 'slug', 'attio')}_run", ok=False, tool=str(args.get("tool", ""))[:60], error=why[:120])
@@ -276,7 +296,8 @@ def unattended(app: Any, run: Any, journal: Journal) -> Any:
         seen = getattr(app, "unattended_seen", None)
         if seen is None:
             seen = app.unattended_seen = []
-        if not own_store and taint is not None and taint.leaked(_foreign(args.get("arguments") or {}, seen)):
+        found = taint.leaked(_foreign(args.get("arguments") or {}, seen)) if not own_store and taint is not None else []
+        if found and not await vouched(args, found):
             return no(f"Not sent to {title}: the request contains details from the owner's mail, calendar or database, and nobody is here to "
                       "approve sending them. Do not send it again in this run: say in your result that this could not be looked up.")
         left = getattr(app, "unattended_left", None)
@@ -310,6 +331,7 @@ class McpApp:
         self.taint = None       # set by make_gate
         self.pins: Path | None = None       # set by connected(): where the fingerprint of each service's listing is kept
         self.listing_changed: list[str] = []    # tools whose name, description or inputs differ from the last listing seen
+        self.sign_ins: Any = None       # set by the program: tells the owner once when this sign-in has lapsed (lapsed.Direct)
 
     def _kind(self, row: dict[str, Any]) -> str:
         # A connection that cannot write (the server offers only reading tools and the sign-in asked only for reading) needs no
@@ -322,7 +344,7 @@ class McpApp:
 
     async def _call(self, what: Awaitable[Any]) -> Any:
         try:
-            return await asyncio.wait_for(what, CALL_TIMEOUT_S)
+            got = await asyncio.wait_for(what, CALL_TIMEOUT_S)
         except AppError:
             raise
         except asyncio.TimeoutError:
@@ -331,10 +353,21 @@ class McpApp:
             raise
         except BaseException as e:
             leaves = _leaves(e)
-            if any(isinstance(x, NotSignedIn) or "OAuth" in type(x).__name__ for x in leaves):
+            # Why, as far as is safe to keep (attio.cause): the class alone could not tell a lapsed sign-in from a network fault.
+            gone = sign_in_refused(e)
+            try:
+                self._journal.write("unreached", service=self.slug, where="mcpapp.call", **cause(e), **({"sign_in": True} if gone else {}))
+                if gone and self.sign_ins is not None:
+                    self.sign_ins.lapsed(self.slug, self.title)      # the owner is told once, by code (lapsed.Direct)
+            except Exception:
+                pass
+            if gone:
                 raise AppError(f"{self.title}'s sign-in has lapsed or was withdrawn. Tell the owner that {self.title} has to be "
                                "connected again; do not retry.") from None
             raise AppError(f"{self.title} could not be reached: {type(leaves[0]).__name__}") from None
+        if self.sign_ins is not None:
+            self.sign_ins.works(self.slug)
+        return got
 
     async def _catalogue(self) -> dict[str, dict[str, Any]]:
         if not self._tools:

@@ -3,7 +3,7 @@
     "name": "LinkedIn",
     "reads": "the owner's own pages and the profiles the owner names",
     "acts": "sending invitations, messages, follows and reactions",
-    "act": false,
+    "act": true,
     "runs_per_day": 10,
     "gap_seconds": 180
   }

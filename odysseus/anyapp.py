@@ -171,6 +171,25 @@ class AnyApp:
         # trusted for that, so the name is taken from the app's answers: wherever one object carried both an
         # identifier and a name. Found in use: a tab the owner had named was asked about, shown as two numbers.
         self._seen_names: dict[str, str] = {}
+        # For the journal: whether each action that ran was taken from the remembered list (used.py) or looked up in this
+        # task. Nothing could say whether the list was saving the look-ups it was built to save. `_looked_up` is what
+        # app_find described in this task; `_ran` counts this task's runs of each sort, for the line that ends the task.
+        self._looked_up: set[str] = set()
+        self._ran = {"remembered": 0, "fresh": 0}
+
+    def remembered(self, slug: str, count: bool = True) -> bool:
+        """Whether an action about to run comes from the remembered list: it is kept there from an earlier task, and
+        app_find has not described it in this one. Anything else counts as a fresh look-up."""
+        from_list = self.used is not None and slug.upper() not in self._looked_up and self.used.knows(slug)
+        if count:
+            self._ran["remembered" if from_list else "fresh"] += 1
+        return from_list
+
+    def pop_ran(self) -> dict[str, int]:
+        """How many app actions this task ran from the remembered list and how many after a fresh look-up. When two tasks
+        run at once they share one count, and each line that ends a task carries what was counted since the last."""
+        out, self._ran = self._ran, {"remembered": 0, "fresh": 0}
+        return out
 
     def small(self, slug: str) -> bool:
         """An addition or edit in one of the owner's own files: positively recognised, not merely unrecognised."""
@@ -223,6 +242,7 @@ class AnyApp:
 
     def end_task(self) -> None:
         self._seen_names.clear()        # names learned from an app serve the task that learned them, and no other
+        self._looked_up.clear()         # and what was looked up in one task is, for the next, on the list or nowhere
 
     # --- the gate --------------------------------------------------------------------
 
@@ -491,6 +511,7 @@ class AnyApp:
                              f"  inputs: {json.dumps(info.get('input_schema') or {}, ensure_ascii=False)[:1600]}")
                 # Kept for the moment the action runs: only one that has run successfully is remembered between conversations.
                 self._found[slug.upper()] = (str(info.get("description", "")), info.get("input_schema") or {})
+                self._looked_up.add(slug.upper())
                 if self.used is not None:
                     self.used.seen(slug, *self._found[slug.upper()], self._labels.get(slug.upper()))
             self._journal.write("tool", name="app_find", ok=True, tools=len(wanted))
@@ -558,6 +579,7 @@ class AnyApp:
             # A person may have more than one account in an app. A read with none named goes where the connector sends
             # it; a change is never made in an account nobody named.
             which = await self._which_account(slug, str(a.get("account") or ""), kind)
+            known = self.remembered(slug)       # before it runs: a run that succeeds puts the action on the list
             try:
                 data = await asyncio.wait_for(asyncio.to_thread(self._b.execute, slug, inputs, *which), CALL_TIMEOUT_S)
             except (AppError, asyncio.TimeoutError, OSError) as e:
@@ -566,7 +588,7 @@ class AnyApp:
                     # Refused for too many requests in this minute. Asking again at once is refused again, so wait first.
                     data = None
                     for n, wait in enumerate(RATE_WAITS_S):
-                        self._journal.write("tool", name="app_run", ok=False, tool=slug, action=kind, limited=True, waiting_s=wait)
+                        self._journal.write("tool", name="app_run", ok=False, tool=slug, action=kind, limited=True, waiting_s=wait, remembered=known)
                         await self.sleep(wait)
                         try:
                             data = await asyncio.wait_for(asyncio.to_thread(self._b.execute, slug, inputs, *which), CALL_TIMEOUT_S)
@@ -595,7 +617,7 @@ class AnyApp:
             # where the rest can be looked up.
             self._learn_names(data)
             self._remember(slug, [inputs], data)
-            self._journal.write("tool", name="app_run", ok=True, tool=slug, action=kind, **({"inputs": inputs} if kind != "read" else {}))
+            self._journal.write("tool", name="app_run", ok=True, tool=slug, action=kind, remembered=known, **({"inputs": inputs} if kind != "read" else {}))
             if kind != "read":
                 # The record under the reply: the act and the thing's own name, in words. The inputs themselves are in the
                 # journal and in what the model was given; a line of cells and ids under every reply told the owner nothing.
@@ -620,6 +642,7 @@ class AnyApp:
             each = self._each(a)
             kind = self.kind(slug)
             which = await self._which_account(slug, str(a.get("account") or ""), kind)
+            known = self.remembered(slug)
             done, out = 0, []
             for e in each:
                 try:
@@ -628,7 +651,7 @@ class AnyApp:
                     # Nothing is repeated by code, and nothing after a failure is attempted: the owner approved a list, and a
                     # list half done in an unknown state is for a person to look at.
                     why = "did not answer in time" if isinstance(err, asyncio.TimeoutError) else str(err)[:200]
-                    self._journal.write("tool", name="app_run_many", ok=False, tool=slug, action=kind, done=done, of=len(each))
+                    self._journal.write("tool", name="app_run_many", ok=False, tool=slug, action=kind, done=done, of=len(each), remembered=known)
                     if kind != "read" and done:
                         self._changes.append(plain.did(slug, self.name(toolkit_of(slug))) + f", {done} of {len(each)} times, then it failed")
                     called = " ".join(str(e.get("name") or "").split())[:80] or f"number {done + 1}"
@@ -640,7 +663,7 @@ class AnyApp:
                     # One field per line, as in app_run, so that hiding a line that looks like a sign-in code hides that field only.
                     text = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False, default=str, indent=1)
                     out.append(f"[{done}]\n{text[:max(200, 8000 // len(each))]}")
-            self._journal.write("tool", name="app_run_many", ok=True, tool=slug, action=kind, done=done, of=len(each))
+            self._journal.write("tool", name="app_run_many", ok=True, tool=slug, action=kind, done=done, of=len(each), remembered=known)
             self._remember(slug, [e["arguments"] for e in each])
             if kind != "read":
                 self._changes.append(plain.did(slug, self.name(toolkit_of(slug)), names=[e.get("name") or "" for e in each], times=done)

@@ -107,3 +107,74 @@ class Lapsed:
         while True:
             await self.check()
             await asyncio.sleep(every_s)
+
+
+def said_direct(slug: str, title: str) -> str:
+    """The notice for a service the program signs in to by itself, written by code. The firm's database is named as what
+    it is to the owner. It is connected again in two steps, because a sign-in that the service has ended is still on
+    file here, and /connect would answer that it is already connected."""
+    if slug == "attio":
+        return ("My sign-in to Attio, the firm's database, has lapsed or been refused, so I can't read or file anything there until you "
+                "sign in again. Send /disconnect attio, then /connect attio, and I'll send the link. I won't say this again until it has "
+                "worked once more.")
+    return (f"My sign-in to {title} has lapsed or been refused, so I can't use it until you sign in again. "
+            f"Send /connect {slug} and I'll send the link. I won't say this again until it has worked once more.")
+
+
+class Direct:
+    """The same notice, for a service the program reaches through the service's own server and not through the
+    connector (the firm's database, and any other service connected by name: attio.py, mcpapp.py).
+
+    The round above cannot see these: the connector does not hold their sign-ins. Their lapse is learned where a call
+    fails (a 401, a 403, a token the service calls invalid or expired), which for a routine is every morning. Until
+    5 December 2026 the owner was then told by whatever the routine's model made of the failure, each morning, or not
+    at all. So the place that catches the failure calls `lapsed`, and the owner is told once, by code, what to send to
+    sign in again. What has been told is kept in a file, so a restart does not repeat it. When a call to the service
+    next succeeds, `works` forgets it, so a sign-in that lapses again later is told of again."""
+
+    def __init__(self, file: Path, journal: Any, send: Callable[[str], Awaitable[None]]):
+        self._file, self._journal, self._send = file, journal, send
+        self._telling: dict[str, asyncio.Task] = {}
+        try:
+            got = json.loads(file.read_text(encoding="utf-8"))
+            self._told: dict[str, str] = {str(k): str(v) for k, v in got.items()} if isinstance(got, dict) else {}
+        except (OSError, ValueError):
+            self._told = {}
+
+    def _save(self) -> None:
+        try:
+            self._file.parent.mkdir(parents=True, exist_ok=True)
+            self._file.write_text(json.dumps(self._told), encoding="utf-8")
+        except OSError as e:
+            self._journal.write("error", where="lapsed.save", error=type(e).__name__)
+
+    def lapsed(self, slug: str, title: str) -> None:
+        """A call has just failed on this service's sign-in. Tell the owner, unless they have been told already."""
+        if slug in self._told or slug in self._telling:
+            return
+        try:
+            self._telling[slug] = asyncio.get_running_loop().create_task(self._tell(slug, title))
+        except RuntimeError:        # no loop running: nothing can be sent from here, and the next failure will try again
+            pass
+
+    async def _tell(self, slug: str, title: str) -> None:
+        try:
+            await self._send(said_direct(slug, title))
+        except Exception as e:
+            # Not delivered: nothing is recorded as told, so the next failure says it.
+            self._journal.write("error", where="lapsed.send", error=type(e).__name__)
+            return
+        finally:
+            self._telling.pop(slug, None)
+        self._told[slug] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self._save()
+        self._journal.write("lapsed", service=slug, told=1, direct=True)
+
+    def works(self, slug: str) -> None:
+        if slug in self._told:
+            del self._told[slug]
+            self._save()
+
+    async def wait(self) -> None:
+        """Until whatever is being said has been said. For tests and for shutdown."""
+        await asyncio.gather(*list(self._telling.values()), return_exceptions=True)

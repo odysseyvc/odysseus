@@ -457,8 +457,17 @@ async def test_a_read_only_run_the_owner_asked_for_starts_without_a_second_quest
 
 # --- What a site allows: data, not code ---------------------------------------------------------------------------------------
 
-async def test_on_the_site_that_flagged_the_owner_reading_is_on_and_everything_else_is_refused_in_a_sentence(tmp_path):
+OFF = {"linkedin.com": {**browser_mod.load_rules()["linkedin.com"], "act": False}}     # a site where the owner has not switched acting on
+
+
+async def test_as_shipped_the_owner_has_switched_acting_on_and_such_a_run_is_still_asked_about_every_time(tmp_path):
     x = rig(tmp_path)
+    connect = {"task": "On LinkedIn, send a connection invitation to Priya Rao.", "signed_in": True, "site": "linkedin.com", "mode": "act"}
+    assert x.gate.decide(BROWSE_TOOL, connect) == "ask" and x.gate.on_floor(BROWSE_TOOL, connect)
+
+
+async def test_on_the_site_that_flagged_the_owner_reading_is_on_and_everything_else_is_refused_in_a_sentence(tmp_path):
+    x = rig(tmp_path, site={"rules": OFF})
     connect = {"task": "On LinkedIn, send a connection invitation to Priya Rao.", "signed_in": True, "site": "linkedin.com"}
     assert x.gate.decide(BROWSE_TOOL, connect) == "allow", "nothing to ask the owner: the tool refuses it"
     out = await x.browse(dict(connect))
@@ -471,7 +480,7 @@ async def test_on_the_site_that_flagged_the_owner_reading_is_on_and_everything_e
     await x.gate.permission(BROWSE_TOOL, dict(read))
     assert "is_error" not in await x.browse(dict(read))
     assert "On LinkedIn, never do any of this: sending invitations, messages, follows and reactions." in x.backend.signed[0][0]
-    on = rig(tmp_path / "on", site={"site_acts": ["linkedin.com"]})
+    on = rig(tmp_path / "on", site={"rules": OFF, "site_acts": ["linkedin.com"]})
     assert on.gate.decide(BROWSE_TOOL, connect) == "ask" and on.gate.on_floor(BROWSE_TOOL, connect), "switched on by the owner: asked every time"
 
 
@@ -491,7 +500,7 @@ async def test_a_limited_site_has_a_daily_number_of_runs_and_a_gap_between_them(
     assert out["is_error"] is True and "has had its 3 browser runs for today" in out["content"][0]["text"] and len(x.backend.signed) == 3
     now[0] += 86400
     assert "is_error" not in await x.browser.browse(dict(read)), "and again tomorrow"
-    assert browser_mod.load_rules()["linkedin.com"]["runs_per_day"] == 10 and browser_mod.load_rules()["linkedin.com"]["act"] is False
+    assert browser_mod.load_rules()["linkedin.com"]["runs_per_day"] == 10 and browser_mod.load_rules()["linkedin.com"]["act"] is True
 
 
 def test_a_site_is_one_plain_host_or_nothing():
@@ -587,3 +596,11 @@ def test_a_run_is_given_a_ceiling_by_the_vendor_only_when_the_owner_has_set_one(
             with pytest.raises(RuntimeError):
                 run()
     assert created == [{}, {}, {"max_cost_usd": 0.5}, {"max_cost_usd": 0.5}]
+
+
+async def test_each_look_while_waiting_is_written_down_and_the_owner_is_told_where_and_for_how_long(tmp_path):
+    x = rig(tmp_path, wait_s=0.4, states=["needs_sign_in"], probe="needs_sign_in")
+    await x.browser.sign_in("shop.example", x.tell)
+    looks = [r for r in x.journal.read() if r.get("kind") == "browser_look"]
+    assert "It has to be in this browser, not your own" in x.told[0] and "minutes" in x.told[0]
+    assert looks and [r["n"] for r in looks] == list(range(1, len(looks) + 1)) and all(r["state"] == "needs_sign_in" for r in looks)

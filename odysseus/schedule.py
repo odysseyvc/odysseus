@@ -405,8 +405,11 @@ class Scheduler:
         try:
             import inspect
             self._takes_previous = len(inspect.signature(run_routine).parameters) >= 2
+            # A runner that takes `asked` is told the routine's instructions as they are stored, apart from anything
+            # code adds to them for the run, so that a lookup can be judged against the owner's words alone (gate.py).
+            self._takes_asked = "asked" in inspect.signature(run_routine).parameters
         except (TypeError, ValueError):
-            self._takes_previous = False
+            self._takes_previous = self._takes_asked = False
 
     def _restore(self) -> None:
         if self._state_file is None:
@@ -557,7 +560,10 @@ class Scheduler:
             # The routine is told the shape of a row by code, at each run, from the permit: never by its own instructions.
             left = max(0, permit["per_day"] - self._store.permit_rows_today(job.id))
             instructions += ROWS_PROMPT.format(keys=", ".join(f'"{c}"' for c in permit["columns"]), left=left)
-        status, text, cost = await (self._run_routine(instructions, self._sent_before(job.id)) if self._takes_previous else self._run_routine(instructions))
+        if self._takes_asked:
+            status, text, cost = await self._run_routine(instructions, self._sent_before(job.id), asked=job.text)
+        else:
+            status, text, cost = await (self._run_routine(instructions, self._sent_before(job.id)) if self._takes_previous else self._run_routine(instructions))
         self._journal.write("task_end", status=status, cost_usd=cost, routine=job.id)      # the ledger counts this line
         text = (text or "").strip()
         if status != "done":
