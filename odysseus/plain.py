@@ -207,7 +207,7 @@ def record(lines: list[str], spared: Any = (), most: int = RECORD_MOST) -> str:
         if hows:
             out.append("To undo: " + "; ".join(h[:1].lower() + h[1:] for h in hows) + " (the assistant's own suggestion).")
         if any(s.get("failed") for s in spared):
-            out.append("One of these reported a failure.")
+            out.append("It reported a failure." if total == 1 else "One of these reported a failure.")
     return " ".join(out)
 
 

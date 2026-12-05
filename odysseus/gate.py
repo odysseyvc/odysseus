@@ -155,6 +155,8 @@ class Rule:
     # itself established them ({"people": [...], "subject": "..."}), or None when any of them could not be established
     # or something is attached. Only with this, and only when it does not return None, may a dictated message be judged.
     message: Callable[[dict[str, Any], list[str]], Awaitable[dict[str, Any] | None]] | None = None
+    # The act in a few words for the record under the reply, when the question's own second line would not say it.
+    brief: Callable[[dict[str, Any]], str] | None = None
 
 
 @dataclass
@@ -237,15 +239,16 @@ class Gate:
              describe: Callable[[dict[str, Any]], str] | None = None,
              after: Callable[[dict[str, Any]], None] | None = None,
              floor: Callable[[dict[str, Any]], bool] | bool = False, query: Callable[[dict[str, Any]], bool] | bool = False,
-             message: Callable[[dict[str, Any], list[str]], Awaitable[dict[str, Any] | None]] | None = None) -> None:
+             message: Callable[[dict[str, Any], list[str]], Awaitable[dict[str, Any] | None]] | None = None,
+             brief: Callable[[dict[str, Any]], str] | None = None) -> None:
         """`floor`: this tool (or, given a function, this call of it) reaches another person, spends money or signs in.
         It is then asked about every time, whatever the owner said or ruled, and the authority judge never sees it.
         `query`: this tool (or this call of it) only looks something up (see Rule).
         `message`: this tool sends a message, and this establishes who to (see Rule)."""
         if callable(decide):
-            self._rules[tool] = Rule(decide, describe, after=after, floor=floor, query=query, message=message)
+            self._rules[tool] = Rule(decide, describe, after=after, floor=floor, query=query, message=message, brief=brief)
         else:
-            self._rules[tool] = Rule(lambda args, d=decide: d, describe, constant=decide, floor=floor, query=query, message=message)
+            self._rules[tool] = Rule(lambda args, d=decide: d, describe, constant=decide, floor=floor, query=query, message=message, brief=brief)
 
     def set_authority(self, judge: Callable[..., Awaitable[Any]] | None, rules: Callable[[], list[str]] | None = None) -> None:
         """Have `judge(said, rules, action, read)` answer its questions for a call that would otherwise be asked about
@@ -313,6 +316,8 @@ class Gate:
         self._grants.append(key)
         first, _, rest = text.partition("\n")
         what = " ".join((rest if first.rstrip().endswith("?") and rest.strip() else text).split())
+        if rule.brief is not None:
+            what = " ".join(rule.brief(copy.deepcopy(args)).split()) or what
         self._authority_keys[key] = {"why": WHY_COVERED, "how": "", "what": what[:120] + ("…" if len(what) > 120 else "")}
         self._journal.write("gate", tool=tool, verdict="covered", by="an approval earlier in this task")
         return True
@@ -389,6 +394,8 @@ class Gate:
         # The act in a few words, for the record under the reply: the question without its opening line, which only asks.
         first, _, rest = text.partition("\n")
         what = " ".join((rest if first.rstrip().endswith("?") and rest.strip() else text).split())
+        if rule.brief is not None:
+            what = " ".join(rule.brief(copy.deepcopy(args)).split()) or what
         self._authority_keys[key] = {"why": why, "how": tidy_how(verdict.get("how")), "what": what[:120] + ("…" if len(what) > 120 else "")}
         if query:
             # The record for the owner is fixed words and nothing of the query or of the judge's: no way to undo is offered.

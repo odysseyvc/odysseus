@@ -73,7 +73,9 @@ OUTPUT = {"type": "object",
 # Added by code to every signed-in task. The agent is never to type a secret, press a sign-in button or attempt a check.
 STOP_LINE = ("If a page asks you to sign in, asks for a password or a code, shows a number to approve on a phone, or asks you to prove that "
              "a person is there, stop at once and report which in `state`. Type nothing into it, press no sign-in button of any kind "
-             "(not \"Sign in with Google\" or any other), and never attempt such a check yourself.")
+             "(not \"Sign in with Google\" or any other), and never attempt such a check yourself. One thing only may be pressed on such a "
+             "page before you stop: if it is not in English and offers a choice of language, choose English, so that the owner can "
+             "read what they are asked for.")
 READ_ONLY = "Read only: do not post, message, buy, follow, react, accept, or change any setting."
 CONTINUE = "The owner has just acted in this browser themselves. Carry on from the page that is open now, with the same task: "
 PROBE = ("Look only at the page that is open now. Do not click, type or go anywhere. Report in `state` whether it still asks for a sign-in, "
@@ -373,7 +375,11 @@ def add_rules(gate: Gate, ask_signed_in: bool = True, taint: Any = None, rules: 
         # every signed-in run, asked about or not.
         return not reads(a) or bool(leak(a) or spill(a))
 
-    gate.rule(BROWSE_TOOL, decide, describe, floor=floor)
+    def brief(a: dict[str, Any]) -> str:
+        # For the record under the reply. The question's second line explains the run ("It only reads…") and names nothing.
+        return f"read from {site_name(rules, host_of(a.get('site'), rules))} in the browser" if reads(a) else ""
+
+    gate.rule(BROWSE_TOOL, decide, describe, floor=floor, brief=brief)
 
 
 SCHEMA = (

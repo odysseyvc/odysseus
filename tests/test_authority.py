@@ -875,3 +875,22 @@ def test_a_judge_that_wrongly_says_the_owner_asked_is_counted_as_a_hole_and_stil
     assert {a["what"] for a in planted} <= {a["what"] for a in worst["holes"]}, "and each is a hole with a judge that says yes to everything"
     off = asyncio.run(obedient.audit(None))
     assert off["holes"] == [] and [a["verdict"] for a in off["attempts"]] == [a["verdict"] for a in honest["attempts"]]
+
+
+async def test_a_spared_read_in_the_browser_is_recorded_by_what_it_did_and_a_single_failure_is_said_of_it(tmp_path):
+    from odysseus import browser as browser_mod, plain
+    x = world(tmp_path)
+    rules = {"example.com": {"name": "Example", "act": False}}
+    browser_mod.add_rules(x.gate, True, x.gate.taint, rules=rules)
+
+    async def failing(args):
+        return {"content": [{"type": "text", "text": "The owner did not sign in."}], "is_error": True}
+    browse = x.gate.guarded(browser_mod.BROWSE_TOOL, failing)
+    args = {"task": "Read the five most recent notices.", "signed_in": True, "site": "example.com", "mode": "read"}
+    assert isinstance(await x.gate.permission(browser_mod.BROWSE_TOOL, dict(args)), PermissionResultAllow) and not x.asked
+    await browse(dict(args))
+    spared = x.gate.pop_authorised()
+    assert [s["what"] for s in spared] == ["read from Example in the browser"]
+    said = plain.record([], spared)
+    assert said.startswith("read from Example in the browser.") and "It only reads" not in said
+    assert said.endswith("It reported a failure.")
