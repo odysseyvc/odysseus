@@ -377,7 +377,11 @@ def add_rules(gate: Gate, ask_signed_in: bool = True, taint: Any = None, rules: 
         # leaves open: text on that site could still talk the browsing agent into doing anything the site allows without
         # a password, because "read only" is an instruction and the vendor enforces nothing. The owner is told after
         # every signed-in run, asked about or not.
-        return not reads(a) or bool(leak(a) or spill(a))
+        # A task that is only long, with nothing recognised in it and no long number, is the model's own instructions to
+        # the browsing agent: the first live read of a listed site was asked about for carrying 44 such words where 40
+        # was the count. That is for the judge, who is shown the task; with no judge the owner is still asked.
+        only_long = "words that are not yours" in spill(a)
+        return not reads(a) or bool(leak(a)) or bool(spill(a) and not only_long)
 
     def brief(a: dict[str, Any]) -> str:
         # For the record under the reply. The question's second line explains the run ("It only reads…") and names nothing.

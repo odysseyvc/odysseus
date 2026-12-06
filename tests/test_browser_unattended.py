@@ -115,3 +115,18 @@ def test_a_site_is_found_in_a_task_only_as_a_whole_word_and_a_one_letter_name_ne
     assert find(rules, "", "Search x.com for the announcement.")[0] == "x.com" and find(rules, "mobile.x.com")[0] == "x.com"
     assert find(rules, "", "Read notx.com today.")[0] == "" and find(rules, "", "Look at X for it.")[0] == ""
     assert find(rules, "", "Read my Posts feed.")[0] == "posts.example" and find(rules, "", "Read the signposts.")[0] == ""
+
+
+def test_a_long_task_for_a_listed_read_is_for_the_judge_and_a_long_number_is_not(tmp_path):
+    from odysseus import browser as b
+    from odysseus.gate import Gate
+    from odysseus.taint import Taint
+    t = Taint()
+    t.add("something read from the accounts earlier today, long enough to count")
+    from odysseus.journal import Journal
+    g = Gate(Journal(tmp_path / "journal.jsonl"), 2.0)
+    b.add_rules(g, taint=t, rules={"example.com": {"name": "Example", "reads": "posts", "runs_per_day": 5}})
+    words = " ".join(f"word{chr(97 + i % 26)}{chr(97 + i // 26)}" for i in range(60))
+    read = {"signed_in": True, "site": "example.com", "mode": "read"}
+    assert not g.on_floor(b.BROWSE_TOOL, {**read, "task": words})
+    assert g.on_floor(b.BROWSE_TOOL, {**read, "task": "look up 5550123456"})
