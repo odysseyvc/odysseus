@@ -59,6 +59,14 @@ def test_something_sent_to_the_owner_in_the_chat_is_not_a_claim_about_an_account
     assert claims.says("sent", "I've sent the note to the founder.")
 
 
+def test_a_file_handed_over_in_the_chat_in_this_task_is_a_thing_sent():
+    made = tool("run_code", files_out=1)
+    assert claims.unbacked("I've sent the updated deck with the change on slide 4 only.", [{"kind": "task_start", "ts": NOW - 60}, made], NOW) == []
+    assert claims.unbacked("I've sent the updated deck.", [made, {"kind": "task_start", "ts": NOW - 5}], NOW) == ["sent"], "a file from an earlier task does not vouch for this one"
+    assert claims.unbacked("I've sent the updated deck.", [{"kind": "task_start", "ts": NOW - 60}, tool("run_code", files_out=0)], NOW) == ["sent"]
+    assert claims.unbacked("I've sent the updated deck.", [{"kind": "task_start", "ts": NOW - 60}, tool("run_code", ok=False, files_out=1)], NOW) == ["sent"]
+
+
 def test_only_a_sentence_in_the_first_person_is_a_claim_and_reporting_what_a_record_says_is_not():
     from odysseus import claims
     for ordinary in ("We haven't got back to him: the 22 Nov note says no reply has been sent.", "The note says no reply was sent.",
