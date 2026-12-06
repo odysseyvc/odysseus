@@ -54,8 +54,11 @@ APPS: dict[str, dict[str, Any]] = {
 }
 
 
+OUT_OF_CREDIT = re.compile(r"(?i)402|payment required|credits? (are |is |was |were )?(depleted|exhausted)|out of credits?|insufficient (credits?|balance|funds)")
+
 APPS["x"] = {
     "title": "X",
+    "site": "x.com",        # where the same things can be read in the browser when this service will not answer
     # ?read_only=true makes X's server offer only tools that read. The scopes asked for below are the reading ones too, so the
     # token itself cannot post, follow, like or message. Two locks, both X's: that is why every tool offered here runs unasked.
     "url": "https://api.x.com/mcp?read_only=true",
@@ -342,6 +345,16 @@ class McpApp:
         out, self._changes = self._changes, []
         return out
 
+    def _elsewhere(self, error: str) -> str:
+        """When the service refuses for want of credit and the same things can be read on its website, say so to the model,
+        once in the error itself. The first such morning the routine reported the failure and went without."""
+        site = str(self.spec.get("site") or "")
+        if not site or not OUT_OF_CREDIT.search(error):
+            return ""
+        return (f" {self.title}'s own service has no credit left; that is the owner's to add, so say so. Meanwhile the same can be read "
+                f"on {site} in the browser: if you have browse, use it with signed_in=true, site {site} and mode \"read\", once, asking "
+                "for everything you need in one task.")
+
     async def _call(self, what: Awaitable[Any]) -> Any:
         try:
             got = await asyncio.wait_for(what, CALL_TIMEOUT_S)
@@ -445,7 +458,7 @@ class McpApp:
                     return {"content": [{"type": "text", "text": await fn(args)}]}
                 except AppError as e:
                     self._journal.write("tool", name=short, ok=False, error=str(e)[:200])
-                    return {"content": [{"type": "text", "text": str(e)}], "is_error": True}
+                    return {"content": [{"type": "text", "text": str(e) + self._elsewhere(str(e))}], "is_error": True}
             return handler
 
         async def find(a):

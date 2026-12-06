@@ -6,5 +6,13 @@
     "act": true,
     "runs_per_day": 10,
     "gap_seconds": 180
+  },
+  "x.com": {
+    "name": "X",
+    "reads": "public posts, profiles and search, and the owner's own timeline, lists and bookmarks",
+    "acts": "posting, replying, liking, reposting, following and messaging",
+    "act": true,
+    "runs_per_day": 20,
+    "gap_seconds": 60
   }
 }

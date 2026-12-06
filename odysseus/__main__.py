@@ -615,9 +615,9 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     vouch = RoutineAuthority(journal, judge)
     run_routine = make_routine_runner(settings, journal, make_tool_server(search, journal, memory, read_only=True, apps=apps, attio=attio,
                                                                            services=services, portfolio=portfolio, reviewer=reviewer,
-                                                                           own_files=routine_files, vouch=vouch),
+                                                                           own_files=routine_files, vouch=vouch, browser=browser),
                                       memory, now, with_apps=apps is not None, services=services, attio=attio, extra_tools=reads_too,
-                                      own_files=routine_files, vouch=vouch)
+                                      own_files=routine_files, vouch=vouch, browser=browser)
     scheduler = Scheduler(schedule, notify, journal, ledger, settings.daily_usd,
                           run_routine, now=now, on_delivered=conversation.record_delivery,
                           fallback=telegram if on_whatsapp else None, history_file=settings.data_dir / "routine_history.json",     # WhatsApp refuses messages outside its 24-hour window

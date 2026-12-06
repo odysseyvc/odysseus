@@ -112,7 +112,8 @@ def describe_routine(args: dict[str, Any], now=None, with_apps: bool = False, re
             f"Instructions it will follow:\n{text}{writes}")
 
 
-def routine_tools(with_apps: bool, services: Any = (), attio: Any = None, extra: Any = (), own_files: bool = False) -> frozenset[str]:
+def routine_tools(with_apps: bool, services: Any = (), attio: Any = None, extra: Any = (), own_files: bool = False,
+                  browser: bool = False) -> frozenset[str]:
     """What an unattended routine may use: reading only, including the owner's mail and calendar once connected, and the
     reading tools of any other connected service."""
     extra = {f"mcp__odysseus__{s.slug}_{t}" for s in services for t in ("find", "run")} | {_name(n) for n in extra}
@@ -120,6 +121,8 @@ def routine_tools(with_apps: bool, services: Any = (), attio: Any = None, extra:
         extra |= {attio_mod.ATTIO_FIND, attio_mod.ATTIO_RUN}
     if own_files:       # the owner's own sheets, documents and files, to read (anyapp.Unattended)
         extra |= {anyapp_mod.APP_FIND, anyapp_mod.APP_RUN}
+    if browser:         # a signed-in read on a listed site, judged against the routine's instructions (browser.unattended)
+        extra |= {browser_mod.BROWSE_TOOL}
     return ROUTINE_TOOLS | (frozenset(apps_mod.READ_TOOLS) if with_apps else frozenset()) | frozenset(extra)
 
 
@@ -567,6 +570,8 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
             from . import portfolio as portfolio_mod
             reading.append(tool("portfolio_show", portfolio_mod.SCHEMAS["portfolio_show"][0], portfolio_mod.SCHEMAS["portfolio_show"][1])(
                 portfolio.handlers(journal)["portfolio_show"]))
+        if browser is not None and vouch is not None:      # the owner's routines only: nothing else has instructions to be judged by
+            reading.append(tool("browse", browser_mod.SCHEMA[0], browser_mod.SCHEMA[1])(browser_mod.unattended(browser, journal, vouch)))
         mail = [app_tools[n] for n in ("mail_search", "mail_read", "calendar_list") if n in app_tools]
         if mail_only:       # the agent that judges incoming mail: no search to carry anything out, no memory to write to
             return create_sdk_mcp_server(name=SERVER, tools=mail)
