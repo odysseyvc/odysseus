@@ -324,8 +324,11 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
     def schedule_question(a: dict[str, Any]) -> str:
         return describe_routine(a, now, with_apps, (["your sheets, documents and files"] if anyapp is not None else [])
                                 + [s.title for s in services] + (["Attio"] if attio is not None else []))
-    # Floor when it carries the standing permission to write: that approval is the owner's alone. Never judged.
-    gate.rule(SCHEDULE_TOOL, schedule_decision, schedule_question, floor=lambda a: bool(a.get("writes")))
+    # A routine that may add rows was on the floor at first: asked about every time and never judged. In use the owner
+    # named the sheet, the row and the hour in their own words and was asked all the same. The rule still says ask, so
+    # with no judge the owner is asked; with one, two yeses that the owner's words asked for this routine and this
+    # write spare the question, as they do for a write made in the conversation itself.
+    gate.rule(SCHEDULE_TOOL, schedule_decision, schedule_question)
     # People to keep in touch with (checkins.py). An entry that is the owner's own job only ever sends the owner a
     # message, as a reminder does: allowed. One that is a colleague's job sends that colleague email from the owner's
     # mailbox for as long as it stays on the list: asked once, with the email itself in the question.
