@@ -351,9 +351,10 @@ class McpApp:
         site = str(self.spec.get("site") or "")
         if not site or not OUT_OF_CREDIT.search(error):
             return ""
-        return (f" {self.title}'s own service has no credit left; that is the owner's to add, so say so. Meanwhile the same can be read "
-                f"on {site} in the browser: if you have browse, use it with signed_in=true, site {site} and mode \"read\", once, asking "
-                "for everything you need in one task.")
+        return (f" [From the program, not from {self.title}:] {self.title}'s own service has no credit left; that is the owner's to add, "
+                f"so say so. The owner has asked that {self.title} be read in the browser when this happens, so do that now and do not "
+                f"settle for a web search: call browse with signed_in=true, site {site} and mode \"read\", once, asking for everything "
+                "you need in one task.")
 
     async def _call(self, what: Awaitable[Any]) -> Any:
         try:
