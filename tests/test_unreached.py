@@ -204,3 +204,22 @@ async def test_another_service_with_a_server_of_its_own_is_treated_the_same(tmp_
     down = McpApp("granola", FakeService(fail=ConnectionError("no route")), journal)
     assert "could not be reached: ConnectionError" in (await down.handlers()["granola_find"]({}))["content"][0]["text"]
     assert unreached(journal)[-1]["message"] == "no route" and "sign_in" not in unreached(journal)[-1]
+
+
+def test_a_status_the_library_dropped_is_read_back_from_the_last_refused_response_and_only_while_fresh():
+    import time as _time
+    from odysseus import attio
+    opaque = RuntimeError(attio.OPAQUE)
+    attio._refused_last.clear()
+    assert "status" not in attio.cause(opaque) and not attio.sign_in_refused(opaque)
+    attio._refused_last.update(status=401, host="db.example", at=_time.monotonic())
+    try:
+        got = attio.cause(opaque)
+        assert got["status"] == 401 and got["status_from"] == "db.example" and attio.sign_in_refused(opaque)
+        assert "status" not in attio.cause(RuntimeError("the network went away")), "only for the one opaque sentence"
+        attio._refused_last.update(status=503)
+        assert attio.cause(opaque)["status"] == 503 and not attio.sign_in_refused(opaque)
+        attio._refused_last.update(status=401, at=_time.monotonic() - attio.STATUS_FRESH_S - 1)
+        assert "status" not in attio.cause(opaque) and not attio.sign_in_refused(opaque), "an old refusal explains nothing"
+    finally:
+        attio._refused_last.clear()

@@ -257,6 +257,7 @@ async def session(tokens: FileTokens, show_link: Callable[[str], Awaitable[None]
     if show_link is None:           # an ordinary use, not a sign-in: make sure the saved sign-in has not run out
         await renew_if_due(tokens, url)
     async with create_mcp_http_client(auth=_provider(tokens, show_link, url, scope, port, came_back_with, redirect)) as http:
+        http.event_hooks.setdefault("response", []).append(_note_status)
         async with streamable_http_client(url, http_client=http) as streams:
             async with ClientSession(streams[0], streams[1]) as s:
                 await s.initialize()
@@ -339,6 +340,33 @@ def _status(x: BaseException) -> int | None:
     return None
 
 
+# The protocol library answers every refusal that is not a 404 with one sentence, "Server returned an error response", and
+# drops the status. The first morning with the cause written down showed exactly that sentence and nothing to tell a lapsed
+# sign-in from a server fault. The HTTP client is ours, so the status of the last refused response is kept here, with its
+# host and when, and read back when an error arrives that carries none.
+OPAQUE = "Server returned an error response"
+STATUS_FRESH_S = 30.0
+_refused_last: dict[str, Any] = {}
+
+
+async def _note_status(response: Any) -> None:
+    try:
+        code = int(response.status_code)
+        if code >= 400:
+            _refused_last.update(status=code, host=str(response.request.url.host), at=time.monotonic())
+    except Exception:
+        pass        # keeping the reason must never be what fails
+
+
+def _hidden_status(leaves: list[BaseException]) -> tuple[int, str] | None:
+    """The status the library dropped: only for its one opaque sentence, and only if a refusal was seen just now."""
+    if not any(OPAQUE in str(x) for x in leaves) or not _refused_last:
+        return None
+    if time.monotonic() - _refused_last.get("at", 0.0) > STATUS_FRESH_S:
+        return None
+    return int(_refused_last["status"]), str(_refused_last.get("host") or "")
+
+
 def cause(e: BaseException) -> dict[str, Any]:
     """What may be written down about why a service could not be reached. For three mornings the journal held "Attio
     could not be reached: MCPError" and "ExceptionGroup" and nothing else, so nobody could tell a sign-in that had
@@ -348,6 +376,9 @@ def cause(e: BaseException) -> dict[str, Any]:
     leaves = _leaves(e)
     out: dict[str, Any] = {"error": type(leaves[0]).__name__}
     status = next((s for s in map(_status, leaves) if s is not None), None)
+    hidden = _hidden_status(leaves) if status is None else None
+    if hidden:
+        status, out["status_from"] = hidden[0], hidden[1]
     if status is not None:
         out["status"] = status
     code = getattr(leaves[0], "code", None)         # the protocol's own number for the failure, where the library gives one
@@ -369,8 +400,11 @@ _REFUSED = re.compile(r"(?i)\b(40[13]\b|unauthori[sz]ed|forbidden|invalid[_ ]tok
 def sign_in_refused(e: BaseException) -> bool:
     """Whether a failure is the sign-in and not the network: the library's own sign-in errors, a status of 401 or 403,
     or words that say the token is invalid, expired or revoked."""
-    return any(isinstance(x, NotSignedIn) or "OAuth" in type(x).__name__ or _status(x) in (401, 403) or bool(_REFUSED.search(str(x)))
-               for x in _leaves(e))
+    leaves = _leaves(e)
+    hidden = _hidden_status(leaves)
+    return bool(hidden and hidden[0] in (401, 403)) or any(
+        isinstance(x, NotSignedIn) or "OAuth" in type(x).__name__ or _status(x) in (401, 403) or bool(_REFUSED.search(str(x)))
+        for x in leaves)
 
 
 class _Closed(Exception):
