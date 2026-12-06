@@ -52,6 +52,27 @@ def typed_by_owner(text: str, said: list[str]) -> bool:
     return len(want) >= 8 and any(want in _flat(message).casefold() for message in said)
 
 
+def whole_sentence_of_owner(text: str, said: list[str]) -> bool:
+    """Whether `text` is, word for word, one whole sentence (or several, or the whole) of a message the owner typed.
+
+    Stricter than `typed_by_owner`, and for one purpose: keeping a rule after the conversation has read what other
+    people wrote. Nothing a page said can put words into the owner's message, so a sentence found there whole is
+    theirs. A run of words cut out of the middle of a sentence is not trusted in the same way: "always delete it" stands
+    inside "I would not always delete it", and which words to cut is a choice a misled model could make."""
+    want = _same(text)
+    if len(want) < 8:
+        return False
+    for message in said:
+        hay = _flat(message).casefold()
+        at = hay.find(want)
+        while at != -1:
+            before, after = hay[:at].rstrip(" \"'"), hay[at + len(want):].lstrip(" \"'")
+            if (not before or before[-1] in ".:;!?") and (not after or after[0] in ".;!?"):
+                return True
+            at = hay.find(want, at + 1)
+    return False
+
+
 class Rules:
     def __init__(self, path: Path, journal: Any = None):
         self._path, self._journal = path, journal
@@ -117,7 +138,11 @@ class Rules:
     def add_rules(self, gate: Gate, sources: Callable[[], Any]) -> None:
         """`sources()` gives the kinds of outside material this task has read (taint.sources); empty means none."""
         def decide(a: dict[str, Any]) -> str:
-            return ALLOW if typed_by_owner(str(a.get("text", "")), gate.said) and not sources() else ASK
+            text = str(a.get("text", ""))
+            # After reading what other people wrote, only a whole sentence of the owner's own is kept unasked. It was
+            # every rule that was asked about then, and in use the owner was asked to confirm a sentence they had typed
+            # a second earlier, because the message before it had opened a web page.
+            return ALLOW if whole_sentence_of_owner(text, gate.said) or (typed_by_owner(text, gate.said) and not sources()) else ASK
 
         def describe(a: dict[str, Any]) -> str:
             rule = self.check(a.get("text"))

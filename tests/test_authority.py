@@ -749,12 +749,19 @@ async def test_a_rule_is_kept_unasked_only_from_the_owners_own_typed_sentence(tm
     assert typed_by_owner("delete it", ["please delete it now"]) and not typed_by_owner("ok", ["ok"]), "a word or two is not a rule"
 
 
-async def test_a_rule_is_never_kept_unasked_after_reading_what_other_people_wrote(tmp_path):
+async def test_after_reading_what_other_people_wrote_only_a_whole_sentence_of_the_owners_is_kept_unasked(tmp_path):
+    from odysseus.rules import whole_sentence_of_owner
     x = rules_gate(tmp_path)
     x.gate.taint.saw("a web page")
-    x.gate.begin_task("main", x.owner, "", said=[RULE])
-    assert isinstance(await x.gate.permission(RULE_KEEP, {"text": RULE}), PermissionResultDeny)
-    assert len(x.asked) == 1 and "a web page" in x.asked[0].text and x.rules.all() == [] and x.judged == []
+    typed = f"I would not say that. Rule from now on: {RULE}"
+    x.gate.begin_task("main", x.owner, "", said=[typed])
+    assert isinstance(await x.gate.permission(RULE_KEEP, {"text": RULE}), PermissionResultAllow) and not x.asked, "their own sentence, whole: nothing a page said can have put it there"
+    cut = " ".join(RULE.split()[1:])
+    assert typed_by_owner(cut, [typed]) and not whole_sentence_of_owner(cut, [typed])
+    assert isinstance(await x.gate.permission(RULE_KEEP, {"text": cut}), PermissionResultDeny), "words cut from the middle of their sentence are asked about"
+    assert len(x.asked) == 1 and "a web page" in x.asked[0].text and x.judged == []
+    assert whole_sentence_of_owner("always delete it", ["Always delete it. Thanks"]) and not whole_sentence_of_owner("always delete it", ["I would not always delete it"])
+    assert not whole_sentence_of_owner("delete it", ["Please delete it"]) and not whole_sentence_of_owner("ok", ["ok"])
 
 
 async def test_a_message_that_is_not_the_owners_typing_cannot_make_a_rule(tmp_path):
