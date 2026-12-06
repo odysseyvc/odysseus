@@ -293,13 +293,18 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
     # both are held to the rule a search is. An address the owner gave, or a question in their words, leaves unasked.
     from . import web as web_mod
 
+    def left(a: dict[str, Any]) -> str:
+        """What of a call the model wrote itself: an address the public web handed back in a search, a page or a piece
+        of research is opened as it stands, and carries nothing out (taint.found)."""
+        return taint.beyond_found(web_mod.sent(a))
+
     def describe_web(a: dict[str, Any], what: str) -> str:
-        found = taint.leaked(web_mod.sent(a))
+        found = taint.leaked(left(a))
         shown = "\n".join(web_mod.addresses(a)) or str(a.get("question", "")).strip()
         why = (f"It contains details that came from your mail, calendar or apps.\n\nDetails recognised: {', '.join(found)}" if found
                else "I have read your mail, calendar or apps, and this is more than I send out unasked.")
         return f"{what} This goes to a search company. {why}\n\n{shown}"
-    gate.rule(web_mod.READ_TOOL, lambda a: ASK if taint.leaked(web_mod.sent(a)) or taint.spill(web_mod.sent(a)) else ALLOW,
+    gate.rule(web_mod.READ_TOOL, lambda a: ASK if taint.leaked(left(a)) or taint.spill(left(a)) else ALLOW,
               lambda a: describe_web(a, "Fetch these pages?"), query=True)
     gate.rule(web_mod.RESEARCH_TOOL, lambda a: ASK if taint.leaked(web_mod.sent(a)) or taint.spill(web_mod.sent(a)) else ALLOW,
               lambda a: describe_web(a, "Send this research task out?"), query=True)
@@ -505,7 +510,10 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
                 if not taint.leaked(_sent(args)) and not taint.spill(_sent(args)):
                     taint.spent(_sent(args))          # it is leaving unasked: counted against the hour's allowance
                 taint.saw("web search results")       # from here on in this task, the model has read what strangers wrote
-                return await found(args)
+                out = await found(args)
+                if not out.get("is_error"):               # the addresses it returned may be opened without a question
+                    taint.found(" ".join(str(c.get("text", "")) for c in out.get("content", []) if isinstance(c, dict)))
+                return out
 
             def with_source(name: str, handler):
                 async def wrapped(args: dict[str, Any]) -> dict[str, Any]:

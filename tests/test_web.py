@@ -70,7 +70,7 @@ async def test_pages_are_read_and_a_page_that_failed_is_named(tmp_path):
     assert "Seats cost 12 a month." in t and "Founded by two people." in t
     assert f"--- {C}\nThis page could not be read (error)" in t, "a page that failed is said to have failed"
     assert exa.calls == [([A, B, C], {"text": {"max_characters": web.READ_CHARS}})], "nothing is asked for beyond the text"
-    assert seen.sources == ["a web page"] and "Seats cost 12" in seen.texts[0], "what was read is recorded as other people's text"
+    assert seen.sources == ["a web page"] and seen.texts == [], "what was read is recorded as other people's text, and a public page is not a detail of the owner's"
     rec = [r for r in journal.read() if r.get("name") == "web_read"][0]
     assert rec["ok"] and rec["pages"] == 3 and rec["read"] == 2 and rec["cost_usd"] == 0.002
     assert "Seats" not in str(rec) and "a.example" not in str(rec), "the journal holds counts, never contents or addresses"
@@ -239,6 +239,30 @@ def test_an_address_the_owner_could_have_given_leaves_unasked_and_one_carrying_t
     assert gate.decide(web.READ_TOOL, {"urls": [A]}) == "allow", "having read mail does not stop a page being opened"
     assert gate.decide(web.READ_TOOL, {"urls": ["https://a.example/find?reg=4188392077"]}) == "ask"
     assert gate.decide(web.RESEARCH_TOOL, {"question": "Find the company with registration 4188392077 and list its directors."}) == "ask"
+
+
+async def test_pages_a_search_found_are_opened_unasked_and_a_page_behind_a_link_from_the_accounts_is_kept_as_theirs(tmp_path):
+    from odysseus.tools import make_gate
+    gate = make_gate(Journal(tmp_path / "j.jsonl"), taint_file=tmp_path / "t.bin")
+    gate.taint.add("Minutes of the planning call, kept in the shared folder.")                 # something was read from the accounts
+    found = "https://news.example/top-10-cars-of-2025-12538568.html"
+    listing = f"Top 10 cars of the year, with monthly figures. Source: {found} and five other pages of sales figures."
+    w = Web(Pages({found: "The saloon sold 438714 units and returned to the top."}, run=finished(text=listing)), Journal(tmp_path / "w.jsonl"), gate.taint)
+    assert not (await w.research({"question": "Which ten cars sold most last year?"})).get("is_error")
+    assert gate.decide(web.READ_TOOL, {"urls": [found]}) == "allow", "a page the research itself found is not a detail of the owner's"
+    await w.read({"urls": [found]})
+    assert gate.taint.leaked("438714 units") == [], "nor is what a public page said"
+    assert {"research on the web", "a web page"} <= gate.taint.sources, "both are still on record as other people's text"
+
+    gate.taint.add("The draft is at https://docs.example/d/q7x2m9k4w8 and nobody else has the link.", "your mail")
+    private = "https://docs.example/d/q7x2m9k4w8"
+    w2 = Web(Pages({private: "Offer: 4188392077 shares at the price agreed on Thursday."}), Journal(tmp_path / "w2.jsonl"), gate.taint)
+    await w2.read({"urls": [private]})
+    assert gate.taint.leaked("registration 4188392077"), "what stood behind a link from their mail is recognised later"
+
+    assert gate.decide(web.READ_TOOL, {"urls": [found + "?also=4188392077"]}) == "ask", "the same address with a detail of theirs added is not the address that was found"
+    assert gate.decide(web.READ_TOOL, {"urls": ["https://other.example/item-88213377.html"]}) == "ask", "an address nobody handed back, with a long number nobody typed, is asked about as before"
+    assert gate.decide(web.READ_TOOL, {"urls": [found + "/"]}) == "allow", "a trailing slash is the same address"
 
 
 def test_both_tools_are_offered_with_the_rest_and_known_to_the_parts_that_list_tools():

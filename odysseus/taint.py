@@ -66,6 +66,8 @@ _NUMBER = re.compile(r"\d[\d ,-]{4,}\d")
 _DATE = re.compile(r"(?<!\d)(?:(?:19|20)\d\d-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])|(?:0[1-9]|[12]\d|3[01])-(?:0[1-9]|1[0-2])-(?:19|20)\d\d)(?!\d)")
 _CODE = re.compile(r"\b(?=[a-z0-9-]*\d)(?=[a-z0-9-]*[a-z])[a-z0-9]{6,}\b")
 _WORD = re.compile(r"[a-z0-9]+")
+_ADDRESS = re.compile(r"https?://[^\s<>\"'`\]\[(){}|\\^]+")
+MAX_FOUND = 50_000       # addresses the public web handed back, kept in memory only; the oldest go first
 _ANY_WORD = re.compile(r"[^\W_]+")      # a word in any script: a check that saw only Latin letters could be walked round in another
 
 # How much a search may carry that the owner did not say (spill). Set from the real searches on record, with room to
@@ -189,6 +191,28 @@ class Taint:
             return None
         words = [w for w in _ANY_WORD.findall(text.lower()) if w not in ORDINARY and len(w) > 1]
         return bool(words) and all(_h("w", w) in self._said for w in words)
+
+    # --- addresses the public web handed back ----------------------------------------------
+    @staticmethod
+    def _address(u: str) -> str:
+        return u.rstrip(".,;:!?").rstrip("/")
+
+    def found(self, text: str) -> None:
+        """Note every web address in something the public web returned: a search result, a page, a piece of research.
+        Opening one of these afterwards carries nothing of the owner's out. The model did not compose it, and whoever
+        wrote the page it stood on cannot know what is in the owner's accounts, so no private detail can be inside it.
+        Never called with anything read from the accounts or from behind a link that came out of them."""
+        found = self.__dict__.setdefault("_found", {})
+        for u in _ADDRESS.findall(text):
+            found[_h("u", self._address(u))] = None
+        for h in list(islice(found, max(0, len(found) - MAX_FOUND))):
+            del found[h]
+
+    def beyond_found(self, text: str) -> str:
+        """`text` without the addresses in it that the public web handed back, exactly as it handed them back. What is
+        left is what the model wrote itself, and that is what is checked for details and counted."""
+        found = self.__dict__.get("_found") or {}
+        return _ADDRESS.sub(lambda m: " " if _h("u", self._address(m.group(0))) in found else m.group(0), text)
 
     # --- what would leave, counted ------------------------------------------------------
     def new_words(self, text: str) -> list[str]:

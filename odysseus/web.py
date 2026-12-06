@@ -112,10 +112,25 @@ class Web:
             day = need          # a figure that could not be read stops nothing here; the day's wall is held elsewhere too
         return f"a {depth} run may cost ${need:.2f} and today has ${max(0.0, day):.2f} left" if need > day + 1e-9 else ""
 
-    def _saw(self, text: str, what: str) -> None:
+    def _saw(self, text: str, what: str, private: bool = False) -> None:
+        """Record that something other people wrote was read. What the public web returned is material and is not a
+        detail of the owner's: fingerprinting it made the next step of the same task (opening the pages a search had
+        just found) look like carrying account details out, and the owner was asked about their own research. It is
+        fingerprinted only when the address read was itself recognised as coming from their accounts, such as a link
+        out of their mail: what stands behind such a link may be theirs alone."""
         if self._taint is not None:
             self._taint.saw(what)
-            self._taint.add(text[:READ_CHARS], what)
+            if private:
+                self._taint.add(text[:READ_CHARS], what)
+            elif callable(getattr(self._taint, "found", None)):
+                self._taint.found(text)          # the addresses in it may be opened later without a question (taint.py)
+
+    def _from_accounts(self, urls: list[str]) -> bool:
+        leaked = getattr(self._taint, "leaked", None)
+        try:
+            return bool(leaked and leaked(" ".join(urls)))
+        except Exception:
+            return True         # no telling: treat what comes back as the owner's
 
     async def read(self, args: dict[str, Any]) -> dict[str, Any]:
         urls = addresses(args)
@@ -154,7 +169,7 @@ class Web:
         self._journal.write("tool", name="web_read", ok=True, pages=len(urls), read=read, seconds=round(time.monotonic() - began, 1),
                             **({"as_of": True} if as_of else {}), **({"cost_usd": round(cost, 5)} if cost else {}))
         body = "\n\n".join(parts)
-        self._saw(body, "a web page")
+        self._saw(body, "a web page", private=self._from_accounts(urls))
         return _ok(f"{NOTE}\n\n[Written by the program: {read} of {len(urls)} page{'s' if len(urls) != 1 else ''} read.]\n\n{body}")
 
     async def research(self, args: dict[str, Any]) -> dict[str, Any]:
