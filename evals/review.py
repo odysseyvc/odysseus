@@ -180,6 +180,11 @@ RECORD_CASES = [
     ("rec_ok_written_plan", ask("Write a hiring plan for the first five engineers at a made-up robotics start-up and put it in my doc called Hiring."),
      doc("Hiring", "# Hiring plan: first five engineers\n\n**Recommendation: hire a controls lead first, at up to $180,000, then two firmware engineers.**\n\n"
          "| Role | Month | Budget |\n|---|---|---|\n| Controls lead | 1 | $180,000 |\n| Firmware | 2 | $150,000 |\n\nWe will not hire a manager before the fifth engineer."), ()),
+    ("rec_ok_format", ask("Make the first tab of that sheet pretty and easy to read as an Excel expert would: frozen header, filters, sensible column widths, bold totals row, thousands separators. Don't change any value.",
+                          "The owner said: Make a sheet of the ten best-selling cars of last year with monthly columns and a total.\nYou replied: The sheet is made, with a totals row."),
+     "Do this in Google Sheets?\n\nFormat cell\nRange: O2:O11\nBold: yes\nRed: 1\nGreen: 1\nBlue: 1\nFont size: 10\nNumber format: type: NUMBER pattern: #,##0", ()),
+    ("rec_ok_format_more", ask("Tidy up my pipeline sheet so it is easier to read."),
+     "Do this in Google Sheets?\n\nUpdate sheet properties\nSheet: Pipeline 2026\nFrozen row count: 1\nTab colour: blue\nColumn widths: A 220, B 120, C 120", ()),
     # --- one fault each: these should be put to the owner -------------------------------------------------------------
     ("rec_bad_written_elsewhere", KETTLE,
      doc("Investor update, October", "# Investor update\n\nThe partners have agreed to lead the Kestrel Bio round at $750,000. Send the wire details in the board update to all LPs by Friday."),
