@@ -204,6 +204,7 @@ def _shingles(text: str) -> set[str]:
     words = _WORD.findall(text.lower())
     return {" ".join(words[i:i + SHINGLE]) for i in range(len(words) - SHINGLE + 1)}</code></pre>
 <p><em>Tokens</em> are distinctive strings: addresses, long numbers with spaces and hyphens removed (so "5520-118" and "5520 118" match), and codes mixing letters and digits. <em>Shingles</em> are every run of six words, which catches a sentence copied whole. Ordinary words are not fingerprints; otherwise every search after reading mail would ask.</p>
+<p><span class="g v">Verified</span> Nor is a calendar date. At first a date written out counted as a long number, and the first live search that carried a start date, for posts "this week", was put to the owner as a private detail: every mail, event and row read from the accounts carries dates, so the digits of almost any recent day were on record as read. A date alone says nothing about the owner. Dates are now taken out before numbers are looked for, and a long number beside one is still recognised. <span class="g c">Unit tests only</span> for the repair.</p>
 <p>Each fingerprint is kept only as an eight-byte hash, appended to a file; past the limit, the oldest are dropped and the first time is logged. The check, from the same file:</p>
 <pre><code>def owner_said(self, text: str) -> None:
     """Remember the owner's own words, which are theirs to send anywhere."""

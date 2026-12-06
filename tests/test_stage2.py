@@ -226,3 +226,13 @@ async def test_a_failed_write_is_never_repeated_by_code_and_warns_that_it_may_ha
     text = out["content"][0]["text"]
     assert out["is_error"] is True and "timed out" in text and "may or may not have taken effect" in text and "check" in text.lower()
     assert len(sim.sent) == 1, "it was sent once, by the call that reported a timeout, and not again"
+
+
+def test_a_calendar_date_is_not_a_private_detail():
+    """A date is in everything read from the accounts, and a search for "this week" carries one. Its digits are not a
+    detail of the owner's; a long number beside it still is."""
+    from odysseus.taint import Taint
+    t = Taint()
+    t.add("Invoice 4471 dated 2026-11-29, account 5550123456, due 29-12-2026 00:00")
+    assert t.leaked("start_time: 2026-11-29T00:00:00Z end 29-12-2026") == []
+    assert t.leaked("2026-11-29 5550123456") == ["5550123456"]

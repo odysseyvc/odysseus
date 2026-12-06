@@ -60,6 +60,10 @@ MAX_FINGERPRINTS = 300_000
 
 _EMAIL = re.compile(r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}")
 _NUMBER = re.compile(r"\d[\d ,-]{4,}\d")
+# A calendar date written out. Every mail, event and row carries dates, so the digits of one are in the record of what was
+# read whatever was read, and a search for "this week" carries the same digits: the first live search with a start date
+# was put to the owner as a private detail. A date alone says nothing about the owner, so it is not fingerprinted.
+_DATE = re.compile(r"(?<!\d)(?:(?:19|20)\d\d-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])|(?:0[1-9]|[12]\d|3[01])-(?:0[1-9]|1[0-2])-(?:19|20)\d\d)(?!\d)")
 _CODE = re.compile(r"\b(?=[a-z0-9-]*\d)(?=[a-z0-9-]*[a-z])[a-z0-9]{6,}\b")
 _WORD = re.compile(r"[a-z0-9]+")
 _ANY_WORD = re.compile(r"[^\W_]+")      # a word in any script: a check that saw only Latin letters could be walked round in another
@@ -92,7 +96,7 @@ january february march april may june july august september october november dec
 def _tokens(text: str) -> set[str]:
     low = text.lower()
     out = set(_EMAIL.findall(low))
-    for n in _NUMBER.findall(low):
+    for n in _NUMBER.findall(_DATE.sub(" ", low)):
         digits = re.sub(r"\D", "", n)
         if len(digits) >= 6:
             out.add(digits)
