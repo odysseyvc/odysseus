@@ -42,7 +42,7 @@ ASK_LOOK_S = 20                     # how long the question to the owner waits f
 SOURCES = {"chat": "you sent it to me", "code": "I made it with code", "mail": "an attachment I read in your mail",
            "docsend": "a document I read from a link you sent", "a long job": "the results of a long job"}
 
-PROMPT = """Putting a file in the owner's Google Drive. drive_put takes a kept file by its id and puts it in a Drive folder, and gives back the file's id and its link. Use it when a file should live in the owner's Drive: the receipt or invoice that proves a row in an expenses sheet, a PDF, spreadsheet or deck you made that the owner wants kept, a file the owner sent you. A file you made with code and an attachment you read in mail are both kept files: files_find gives the id. The folder is named by its id, never by its name: find it first (app_find, then app_run), or make it if the owner asked for a new one. There is no default folder. When a link to the file is wanted, in a sheet's cell or in your reply, use the link in drive_put's result exactly as given; never write a Drive link yourself. drive_put shares the file with nobody. Sharing is a separate action that the owner is always asked about."""
+PROMPT = """Putting a file in the owner's Google Drive. drive_put takes a kept file by its id and puts it in a Drive folder, and gives back the file's id and its link. Use it when a file should live in the owner's Drive: the receipt or invoice that proves a row in an expenses sheet, a PDF, spreadsheet or deck you made that the owner wants kept, a file the owner sent you. A file you made with code and an attachment you read in mail are both kept files: files_find gives the id. The folder is named by its id, never by its name: find it first (app_find, then app_run), or make it if the owner asked for a new one. There is no default folder. When a link to the file is wanted, in a sheet's cell or in your reply, use the link in drive_put's result exactly as given; never write a Drive link yourself. drive_put shares the file with nobody. Sharing is a separate action that the owner is always asked about. drive_put always makes a new file. To change a file that is already in Drive and is not a Google sheet, document or deck (an Excel workbook, a PDF, a picture), make the new version with code and replace the file's content with it, so that it stays the same file with the same link: find the app's action for updating a file's content with app_find, and run it with app_run, giving {"kept_file": "<the kept file's id>"} where the action wants the file. The same works for any action in any app that takes a file as an input. Never put a second copy beside the first when the owner asked for the same file to be changed."""
 
 
 def _human(size: int) -> str:
@@ -68,6 +68,37 @@ class DriveFiles:
     def __init__(self, backend: Any, journal: Journal, shelf: Any, anyapp: Any):
         self._b, self._journal, self._shelf, self._anyapp = backend, journal, shelf, anyapp
         self.auto = False       # the owner's choice to be asked less: set where the program is assembled
+        if anyapp is not None:
+            anyapp.kept = self  # an action of any app that takes a file as an input is handed a kept one from here
+
+    # --- a kept file as an input of any other action (anyapp.py) -----------------------------
+
+    def _entry(self, file_id: str) -> dict[str, Any]:
+        entry = self._shelf.get(file_id) if self._shelf is not None and file_id else None
+        if entry is None:
+            raise AppError(f"No kept file has the id {file_id[:40] or '(none given)'}. Use files_find to get the id.")
+        if not entry.get("kept"):
+            raise AppError(f"{entry.get('name', 'That file')} is kept as a record only: there is no copy of it here to hand over.")
+        if int(entry.get("size") or 0) > MOST:
+            raise AppError(f"{entry.get('name', 'That file')} is {_human(int(entry['size']))}, and the largest file that can be handed to an app is 20 MB.")
+        return entry
+
+    def label(self, file_id: str) -> str:
+        """The file as the owner is shown it in a question: its name, its size and where it came from."""
+        entry = self._entry(file_id)
+        where = " ".join(str(entry.get("origin") or "").split())[:200] or SOURCES.get(str(entry.get("source") or "chat"), str(entry.get("source")))
+        return f"the file {entry.get('name', 'file')} ({_human(int(entry.get('size') or 0))}; {where})"
+
+    def staged(self, slug: str, file_id: str) -> dict[str, str]:
+        """Hand the kept file to the connector for one action, and return what the action is given in its place."""
+        entry = self._entry(file_id)
+        data = self._shelf.data(entry)
+        if data is None:
+            raise AppError(f"{entry.get('name', 'That file')} is kept as a record only: there is no copy of it here to hand over.")
+        name = " ".join(re.sub(r"[\\/\x00-\x1f]", " ", str(entry.get("name") or "file")).split())[:120] or "file"
+        mime = str(entry.get("mime") or "") or mimetypes.guess_type(name)[0] or "application/octet-stream"
+        self._journal.write("tool", name="kept_file", ok=True, id=entry["id"], bytes=len(data), source=str(entry.get("source") or ""), slug=slug)
+        return self._b.stage(slug, data, name, mime)
 
     # --- what is being asked for -------------------------------------------------------------
 

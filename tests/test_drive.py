@@ -260,3 +260,53 @@ def test_an_answer_that_does_not_say_where_the_file_went_is_checked_by_reading_t
     assert d._inside("folder12345", "new1", ()) is None
     d._b = Backend(RuntimeError("down"))
     assert d._inside("folder12345", "new1", ()) is None
+
+
+# --- a kept file as an input of any other action -------------------------------------------------------------------
+
+UPDATE = "GOOGLEDRIVE_UPLOAD_UPDATE_FILE"
+APP_RUN, APP_MANY = "mcp__odysseus__app_run", "mcp__odysseus__app_run_many"
+
+
+async def test_a_kept_file_named_in_any_actions_inputs_is_handed_over_after_the_gate_and_the_file_in_drive_is_replaced(tmp_path):
+    x = rig(tmp_path)
+    asked = []
+    x.gate.set_asker(lambda approval: asked.append(approval.text))
+    args = {"tool": UPDATE, "arguments": {"file_id": DOC, "file_to_upload": {"kept_file": x.entry["id"]}}}
+    assert isinstance(await x.gate.permission(APP_RUN, args), PermissionResultAllow) and not asked
+    assert "stage" not in x.backend.calls, "nothing leaves before the action is run"
+    out = await x.anyapp.handlers()["app_run"](args)
+    assert not out.get("is_error"), text(out)
+    assert x.backend.staged == [(UPDATE, RECEIPT, "receipt.pdf", "application/pdf")]
+    assert x.backend.sent == {"file_id": DOC, "file_to_upload": {"name": "receipt.pdf", "mimetype": "application/pdf", "s3key": "projects/p/requests/key-1"}}
+    row = [r for r in x.journal.read() if r["kind"] == "tool" and r.get("name") == "app_run"][-1]
+    assert row["ok"] and row["kept_files"] == 1 and row["inputs"]["file_to_upload"] == {"kept_file": x.entry["id"]}, "the record names the file, not the connector's key"
+
+
+async def test_the_owner_is_shown_the_file_by_name_and_origin_and_an_id_that_names_no_file_reaches_nobody(tmp_path):
+    x = rig(tmp_path, auto=False)
+    asked = []
+    x.gate.set_asker(lambda approval: asked.append(approval.text))
+    await x.gate.permission(APP_RUN, {"tool": UPDATE, "arguments": {"file_id": DOC, "file_to_upload": {"kept_file": x.entry["id"]}}})
+    assert len(asked) == 1 and "receipt.pdf (1 KB; an email, from cabs@example.com, subject Your ride)" in asked[0] and x.entry["id"] not in asked[0]
+    assert not isinstance(await x.gate.permission(APP_RUN, {"tool": UPDATE, "arguments": {"file_to_upload": {"kept_file": "nope00"}}}), PermissionResultAllow)
+    assert len(asked) == 1 and "stage" not in x.backend.calls
+
+
+async def test_a_file_given_to_an_app_that_is_not_the_owners_own_is_asked_about_even_when_the_action_only_reads(tmp_path):
+    x = rig(tmp_path)
+    asked = []
+    x.gate.set_asker(lambda approval: asked.append(approval.text))
+    plain_read = {"tool": "ACMEOCR_GET_TEXT", "arguments": {"language": "en"}}
+    assert isinstance(await x.gate.permission(APP_RUN, plain_read), PermissionResultAllow) and not asked
+    await x.gate.permission(APP_RUN, {"tool": "ACMEOCR_GET_TEXT", "arguments": {"document": {"kept_file": x.entry["id"]}}})
+    assert len(asked) == 1 and asked[0].startswith("Send this file to") and "receipt.pdf" in asked[0]
+
+
+async def test_many_at_once_never_carries_a_kept_file(tmp_path):
+    x = rig(tmp_path)
+    x.gate.set_asker(lambda approval: None)
+    many = {"tool": UPDATE, "each": [{"name": "one", "arguments": {"file_id": DOC, "file_to_upload": {"kept_file": x.entry["id"]}}}]}
+    out = await x.anyapp.handlers()["app_run_many"](many)
+    assert out.get("is_error") and "one action at a time" in text(out)
+    assert "stage" not in x.backend.calls and UPDATE not in x.backend.calls
