@@ -280,7 +280,7 @@ async def test_the_routine_agent_is_read_only_cheap_and_starts_fresh_each_time(t
     assert await run("Suggest a lunch.") == ("done", "Lentil soup.", pytest.approx(0.003))
     assert await run("Suggest a lunch.") == ("done", "Lentil soup.", pytest.approx(0.003)), "cost is not carried between runs"
     o = clients[0].options
-    assert o.model == "claude-haiku-5-5" and o.system_prompt == ROUTINE_PROMPT and o.tools == []
+    assert o.model == "claude-opus-5-5" and o.system_prompt == ROUTINE_PROMPT and o.tools == []
     assert set(o.allowed_tools) == ROUTINE_TOOLS == {SEARCH_TOOL, "mcp__odysseus__recall"}
     assert len(clients) == 2 and all(c.options.resume is None for c in clients) and not any(c.connected for c in clients)
     p = clients[0].prompts[0]

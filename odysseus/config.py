@@ -106,9 +106,9 @@ class Settings:
     langfuse_secret_key: str = ""
     langfuse_base_url: str = ""     # the Langfuse region or your own server; empty means Langfuse's default
     langfuse_full_content: bool = False   # also record what mail, calendar and app tools returned (off: only its length)
-    model: str = "claude-sonnet-5-5"
-    background_model: str = "claude-haiku-5-5"   # runs scheduled routines
-    fallback_model: str = "claude-sonnet-5"      # answers when the main model is overloaded or fails on its maker's side; "" for none (agent.py)
+    model: str = "claude-opus-5-5"
+    background_model: str = "claude-opus-5-5"    # runs scheduled routines and the small readings. The same model as conversations since the owner asked for it on every task (7 December 2026); a smaller one here is the cheaper setting
+    fallback_model: str = "claude-sonnet-5-5"      # answers when the main model is overloaded or fails on its maker's side; "" for none (agent.py)
     helper: bool = False         # the conversation may hand reading to a helper on the small model, in a conversation of its own (agent.py)
     voice_model: str = "voxtral-small-transcribe-3"   # turns voice notes into text; uses the Mistral key
     speak: str = "voice"         # voice: a reply to a voice note is also spoken. off: never
@@ -288,9 +288,9 @@ def load(env: Mapping[str, str] | None = None, env_file: Path = Path(".env")) ->
         ask_every_change=merged.get("ODYSSEUS_ASK_EVERY_CHANGE", "").strip().lower() in ("1", "true", "yes", "on"),
         authority=merged.get("ODYSSEUS_AUTHORITY", "").strip().lower() not in ("0", "false", "no", "off"),
         judge_model=merged.get("ODYSSEUS_JUDGE_MODEL", "").strip(),
-        model=merged.get("ODYSSEUS_MODEL", "claude-sonnet-5-5"),
-        background_model=merged.get("ODYSSEUS_BACKGROUND_MODEL", "claude-haiku-5-5"),
-        fallback_model=merged.get("ODYSSEUS_FALLBACK_MODEL", "claude-sonnet-5").strip(),
+        model=merged.get("ODYSSEUS_MODEL", "claude-opus-5-5"),
+        background_model=merged.get("ODYSSEUS_BACKGROUND_MODEL", "claude-opus-5-5"),
+        fallback_model=merged.get("ODYSSEUS_FALLBACK_MODEL", "claude-sonnet-5-5").strip(),
         helper=merged.get("ODYSSEUS_HELPER", "").strip().lower() in ("on", "1", "yes", "true"),
         voice_model=merged.get("ODYSSEUS_VOICE_MODEL", "voxtral-small-transcribe-3"),
         speak="off" if merged.get("ODYSSEUS_SPEAK", "voice").strip().lower() in ("off", "0", "no", "false") else "voice",

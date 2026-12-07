@@ -174,8 +174,8 @@ fly deploy --ha=false --image registry.fly.io/your-app-name:deployment-XXXX</cod
 <tr><th><code>ODYSSEUS_TASK_USD</code></th><td>0.50</td><td>The most one task may spend before it is ended</td></tr>
 <tr><th><code>ODYSSEUS_DAILY_USD</code></th><td>3.00</td><td>The most one day may spend. After that, new tasks are refused until tomorrow.</td></tr>
 <tr><th><code>ODYSSEUS_MAX_TURNS</code></th><td>25</td><td>The most steps one task may take</td></tr>
-<tr><th><code>ODYSSEUS_MODEL</code></th><td>claude-sonnet-5-5</td><td>The model for conversations</td></tr>
-<tr><th><code>ODYSSEUS_BACKGROUND_MODEL</code></th><td>claude-haiku-5-5</td><td>The model for unattended routines</td></tr>
+<tr><th><code>ODYSSEUS_MODEL</code></th><td>claude-opus-5-5</td><td>The model for conversations</td></tr>
+<tr><th><code>ODYSSEUS_BACKGROUND_MODEL</code></th><td>claude-opus-5-5</td><td>The model for unattended routines and the small readings. A smaller model here is the cheaper setting</td></tr>
 <tr><th><code>ODYSSEUS_TZ</code></th><td>the machine's clock</td><td>Your time zone, for reminders and message times. Set it on any server.</td></tr>
 <tr><th><code>ODYSSEUS_BROWSER_ASK_SIGNED_IN</code></th><td>on</td><td>You are asked before every browser run that is signed in as you. Set to <code>0</code> to let such runs start without asking</td></tr>
 </tbody>

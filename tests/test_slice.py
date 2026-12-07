@@ -283,7 +283,7 @@ def test_cost_estimate_from_token_counts():
 
 
 async def test_task_over_budget_is_ended_by_our_own_count(tmp_path):
-    big = {"input_tokens": 100_000, "output_tokens": 10_000}        # about $0.30 a call on this model
+    big = {"input_tokens": 50_000, "output_tokens": 5_000}          # about $0.30 a call on this model
     script = [call(1, "Partial answer", big), call(2, "More", big), call(3, "Never reached", big), result(cost=0.9)]
     x = make(tmp_path, [script])
     await say(x, "expensive")
@@ -350,7 +350,7 @@ def test_options_expose_no_builtin_tools_and_ignore_machine_settings(tmp_path):
     assert o.allowed_tools == sorted(ALLOWED_TOOLS) == sorted([SEARCH_TOOL, *MEMORY_TOOLS, *SCHEDULE_TOOLS])
     assert o.setting_sources == [] and o.strict_mcp_config is True
     assert o.can_use_tool is tool_policy
-    assert o.model == "claude-sonnet-5-5"
+    assert o.model == "claude-opus-5-5"
     # The SDK's own limits count the whole session on a long-lived client, so they are not used.
     assert o.max_turns is None and o.max_budget_usd is None
 
@@ -421,7 +421,7 @@ def test_settings_load_from_env_file(tmp_path):
     f = tmp_path / ".env"
     f.write_text("TELEGRAM_BOT_TOKEN=t\nOWNER_TELEGRAM_ID=42\nANTHROPIC_API_KEY=k\n# note\nEXA_API_KEY='e'\n", encoding="utf-8")
     s = load(env={}, env_file=f)
-    assert s.owner_id == 42 and s.exa_api_key == "e" and s.model == "claude-sonnet-5-5"
+    assert s.owner_id == 42 and s.exa_api_key == "e" and s.model == "claude-opus-5-5"
 
 
 def test_long_replies_are_split_under_the_telegram_limit():

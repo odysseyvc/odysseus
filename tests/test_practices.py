@@ -68,7 +68,7 @@ async def test_a_file_is_counted_first_and_not_looked_at_when_it_would_cost_more
     read = make_page_reader(settings(tmp_path), journal, object(), client_factory=factory, count=count, room=lambda: room[0])
     notes, cost = await read(b"%PDF-", "[page 2]\nwords")
     est = [r for r in journal.read() if r["kind"] == "estimate"][-1]
-    assert notes == "[page 2] A chart." and est["tokens"] == 60_000 and est["usd"] == pytest.approx(0.135) and "skipped" not in est
+    assert notes == "[page 2] A chart." and est["tokens"] == 60_000 and est["usd"] == pytest.approx(0.27) and "skipped" not in est
     room[0] = 0.05
     notes, cost = await read(b"%PDF-", "[page 2]\nwords")
     rows = journal.read()
