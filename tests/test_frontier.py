@@ -312,3 +312,24 @@ def test_a_thinking_block_is_replayed_with_its_text_and_signature_on_the_next_me
     assert earlier[0] == {"type": "thinking", "thinking": "Let me see.", "signature": "sig-abc"}, "replayed whole, or the API refuses the next request"
     assert earlier[1] == {"type": "text", "text": "Hi."}
     db.close()
+
+
+def test_the_runtime_finds_the_tools_of_the_real_tool_server_and_can_call_one(tmp_path: Path):
+    from claude_agent_sdk import create_sdk_mcp_server, tool
+
+    @tool("ping", "Says pong.", {"type": "object", "properties": {"x": {"type": "string"}}})
+    async def ping(a):
+        return {"content": [{"type": "text", "text": "pong " + str(a.get("x"))}]}
+
+    s = load(env={"TELEGRAM_BOT_TOKEN": "t", "OWNER_TELEGRAM_ID": "1", "ANTHROPIC_API_KEY": "k", "EXA_API_KEY": "e", "ODYSSEUS_DATA_DIR": str(tmp_path)})
+    db = UnifiedDB(tmp_path / "db.sqlite")
+    runner = StatelessAgentRunner(s, Journal(tmp_path / "j.jsonl"), create_sdk_mcp_server("odysseus", tools=[ping]), db=db,
+                                  provider=AnthropicProvider("sk-test", http_client=object()))
+
+    async def go():
+        await runner._resolve_sdk_tools()
+        return await runner._tool_handlers["ping"]({"x": "1"})
+    out = asyncio.run(go())
+    assert [t["name"] for t in runner._tool_schemas] == ["ping"] and runner._tool_schemas[0]["schema"]["properties"] == {"x": {"type": "string"}}
+    assert out == {"content": [{"type": "text", "text": "pong 1"}]}, "with no tools found, the first live run could do nothing"
+    db.close()

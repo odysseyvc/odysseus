@@ -461,6 +461,14 @@ def extract_tool_map(tool_source: Any) -> tuple[list[dict[str, Any]], dict[str, 
                 call_fn = fn
         if list_fn is not None and call_fn is not None:
             schemas.append({"__sdk_list__": list_fn, "__sdk_call__": call_fn})  # lazy async resolution in runner
+            return schemas, handlers
+        # The tool server of the library version in use keeps its handlers elsewhere, by method name, each as an entry
+        # with the handler and the type of its parameters. The lookup above found nothing there, and the first live run
+        # of this runtime had no tools at all: it answered every request with "I couldn't look that up just now".
+        entries = getattr(server, "_request_handlers", {}) or {}
+        lister, caller = entries.get("tools/list"), entries.get("tools/call")
+        if lister is not None and caller is not None and hasattr(lister, "handler") and hasattr(caller, "handler"):
+            schemas.append({"__sdk_list__": None, "__sdk_call__": None, "__sdk_entries__": (lister, caller)})
     return schemas, handlers
 
 
@@ -516,6 +524,7 @@ class StatelessAgentRunner:
         self._calls: dict[str, float] = {}
         self._sdk_list_fn: Any = None
         self._sdk_call_fn: Any = None
+        self._sdk_entries: Any = None
         self._tool_schemas: list[dict[str, Any]] = []
         self._tool_handlers: dict[str, Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]] = {}
         self._init_tools()
@@ -527,6 +536,7 @@ class StatelessAgentRunner:
         if schemas and "__sdk_list__" in schemas[0]:
             self._sdk_list_fn = schemas[0]["__sdk_list__"]
             self._sdk_call_fn = schemas[0]["__sdk_call__"]
+            self._sdk_entries = schemas[0].get("__sdk_entries__")
             self._tool_schemas = []
             self._tool_handlers = {}
         else:
@@ -534,6 +544,26 @@ class StatelessAgentRunner:
             self._tool_handlers = handlers
 
     async def _resolve_sdk_tools(self) -> None:
+        if not self._tool_schemas and self._sdk_entries is not None:
+            lister, caller = self._sdk_entries
+            listed = await lister.handler(None, lister.params_type())
+            for t in getattr(listed, "tools", []) or []:
+                tname = str(getattr(t, "name", ""))
+                if not tname:
+                    continue
+                self._tool_schemas.append({
+                    "name": tname,
+                    "description": str(getattr(t, "description", "") or ""),
+                    "schema": getattr(t, "inputSchema", None) or getattr(t, "input_schema", None) or {"type": "object"},
+                })
+
+                async def _call(args: dict[str, Any], _n: str = tname) -> dict[str, Any]:
+                    res = await caller.handler(None, caller.params_type(name=_n, arguments=args))
+                    blocks = [{"type": "text", "text": str(getattr(c, "text", ""))} for c in (getattr(res, "content", None) or [])]
+                    failed = bool(getattr(res, "isError", False) or getattr(res, "is_error", False))
+                    return {"content": blocks, **({"is_error": True} if failed else {})}
+                self._tool_handlers[tname] = _call
+            return
         if self._tool_schemas or self._sdk_list_fn is None:
             return
         from mcp.types import CallToolRequest, CallToolRequestParams, ListToolsRequest
