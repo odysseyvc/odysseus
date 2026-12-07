@@ -1,8 +1,11 @@
 name: Tests
 
+permissions:
+  contents: read
+
 on:
   push:
-    paths: ["odysseus/**", "evals/**", "tests/**", "requirements*.txt", ".github/workflows/tests.yml"]
+    paths: ["odysseus/**", "deploy/**", "evals/**", "tests/**", "Dockerfile", "fly.toml", "requirements*.txt", ".github/workflows/tests.yml"]
   pull_request:
 
 jobs:
@@ -19,4 +22,6 @@ jobs:
           grep -v playwright requirements-dev.txt > ci-requirements.txt
           pip install -r ci-requirements.txt
       - name: Run the tests (no keys, no network to any service)
-        run: python -W ignore -m pytest -q
+        run: python -m pytest -q
+      - name: Run SOTA red-team and capability eval suite
+        run: python -m evals.sota

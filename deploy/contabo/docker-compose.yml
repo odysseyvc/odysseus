@@ -1,0 +1,55 @@
+services:
+  odysseus:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    container_name: odysseus
+    restart: unless-stopped
+    env_file:
+      - ../../.env
+    environment:
+      ODYSSEUS_DATA_DIR: /data
+      ODYSSEUS_PORT: "8080"
+    volumes:
+      - odysseus_data:/data
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; assert urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=5).read().strip() == b'ok'"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: odysseus-caddy
+    restart: unless-stopped
+    depends_on:
+      odysseus:
+        condition: service_healthy
+    environment:
+      ODYSSEUS_DOMAIN: ${ODYSSEUS_DOMAIN:?Set ODYSSEUS_DOMAIN in .env (e.g. bot.yourdomain.com)}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  odysseus_data:
+  caddy_data:
+  caddy_config:

@@ -12,6 +12,7 @@ COPY requirements.txt .
 RUN pip install -r requirements.txt
 
 COPY odysseus ./odysseus
+COPY scripts/doctor.py ./scripts/doctor.py
 
 # The backup tool the guard uses (see deploy/guard.py): one file, fetched from its makers and checked against the
 # checksum they publish before it is kept.
