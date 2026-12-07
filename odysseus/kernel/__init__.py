@@ -12,6 +12,7 @@ from .packs import Pack, PackBundle, PackContext, PackManager
 from .registry import CHANGE, REACH, READ, CapabilityRegistry, CapabilitySpec, KernelSecurityError
 from .router import FIND_CAPABILITY_NAME, IntentToolRouter, RouteDecision
 from .runtime import AnthropicProvider, LLMProvider, LLMResponse, OpenAICompatProvider, StatelessAgentRunner, ToolCall, select_provider
+from .saas import PLANS, QuotaExceededError, SaaSControlPlane, verify_stripe_signature
 from .swarm import SubagentSwarm, SwarmTask
 from .workflows import WorkflowEngine
 
@@ -64,4 +65,8 @@ __all__ = [
     "TRUST_TIERS",
     "LifeSweepReport",
     "OnboardingConcierge",
+    "PLANS",
+    "QuotaExceededError",
+    "SaaSControlPlane",
+    "verify_stripe_signature",
 ]

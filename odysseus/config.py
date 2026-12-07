@@ -169,6 +169,10 @@ class Settings:
     web_token: str = ""
     # Intent-scoped dynamic tool routing for StatelessAgentRunner (reduces prompt bloat & improves tool accuracy).
     tool_routing: bool = True
+    # Deployment mode: "selfhost" (sovereign BYOK, default) or "managed" (multi-tenant cloud with credit metering & Stripe).
+    mode: str = "selfhost"
+    stripe_secret_key: str = ""
+    stripe_webhook_secret: str = ""
 
 
 def imessage_on(s: Settings) -> bool:
@@ -353,4 +357,7 @@ def load(env: Mapping[str, str] | None = None, env_file: Path = Path(".env")) ->
         runtime=(lambda r: r if r in ("sdk", "stateless") else "sdk")(merged.get("ODYSSEUS_RUNTIME", "sdk").strip().lower()),
         web_token=merged.get("ODYSSEUS_WEB_TOKEN", "").strip(),
         tool_routing=merged.get("ODYSSEUS_TOOL_ROUTING", "on").strip().lower() not in ("0", "false", "no", "off"),
+        mode=(lambda m: m if m in ("selfhost", "managed") else "selfhost")(merged.get("ODYSSEUS_MODE", "selfhost").strip().lower()),
+        stripe_secret_key=merged.get("STRIPE_SECRET_KEY", "").strip(),
+        stripe_webhook_secret=merged.get("STRIPE_WEBHOOK_SECRET", "").strip(),
     )

@@ -373,6 +373,7 @@ class WebAppChannel:
         xai_api_key: str = "",
         voice_token_minter: Callable[[str], Any] | None = None,
         onboarding: Any = None,
+        saas: Any = None,
         clock: Callable[[], float] = time.time,
     ):
         self._token = str(token or "").strip()
@@ -384,6 +385,7 @@ class WebAppChannel:
         self._xai_key = xai_api_key.strip()
         self._voice_minter = voice_token_minter
         self._onboarding = onboarding
+        self._saas = saas
         self._clock = clock
         self._sessions: dict[str, float] = {}     # sha256(session_cookie) -> expires_at
         self._sockets: set[Any] = set()
@@ -442,6 +444,12 @@ class WebAppChannel:
                 door.route("POST", "/app/api/trust", self._handle_trust_update),
                 door.route("GET", "/meet/{handle}", self._handle_meet_page),
                 door.route("POST", "/meet/{handle}/request", self._handle_meet_request),
+            ])
+        if self._saas is not None:
+            unsub.extend([
+                door.route("POST", "/saas/signup", self._handle_saas_signup),
+                door.route("GET", "/app/api/billing", self._handle_billing),
+                door.route("POST", "/webhooks/stripe", self._handle_stripe_webhook),
             ])
         return lambda: [u() for u in unsub]
 
@@ -593,6 +601,56 @@ class WebAppChannel:
         except ValueError as e:
             return web.json_response({"error": str(e)}, status=400)
         return web.json_response(res, status=201, headers={"Cache-Control": "no-store"})
+
+    def _resolve_tenant_for_request(self, request: Any) -> str | None:
+        if self.is_authenticated(request):
+            return str(self._owner_id)
+        if self._saas is not None:
+            auth = str(request.headers.get("Authorization") or "")
+            if auth.startswith("Bearer "):
+                t = self._saas.authenticate_token(auth[7:].strip())
+                if t is not None:
+                    return str(t["tenant_id"])
+        return None
+
+    async def _handle_saas_signup(self, request: Any) -> Any:
+        from aiohttp import web
+        if self._saas is None or self._saas.mode != "managed":
+            return web.json_response({"error": "managed signup is disabled on this self-hosted instance"}, status=403)
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"error": "invalid json"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"error": "invalid payload"}, status=400)
+        try:
+            created = self._saas.signup(
+                str(body.get("email") or ""),
+                display_name=str(body.get("display_name") or ""),
+                plan="free",   # self-service signup always starts on Starter; paid upgrades go via verified Stripe webhook
+            )
+        except ValueError as e:
+            return web.json_response({"error": str(e)}, status=400)
+        return web.json_response(created, status=201, headers={"Cache-Control": "no-store"})
+
+    async def _handle_billing(self, request: Any) -> Any:
+        from aiohttp import web
+        tid = self._resolve_tenant_for_request(request)
+        if tid is None:
+            return web.Response(status=401, text="unauthorized")
+        return web.json_response(self._saas.billing_summary(tid), headers={"Cache-Control": "no-store"})
+
+    async def _handle_stripe_webhook(self, request: Any) -> Any:
+        from aiohttp import web
+        raw = await request.read()
+        sig = str(request.headers.get("Stripe-Signature") or "")
+        try:
+            res = self._saas.handle_stripe_webhook(raw, sig)
+        except PermissionError as e:
+            return web.json_response({"error": str(e)}, status=401)
+        except (ValueError, KeyError) as e:
+            return web.json_response({"error": str(e)}, status=400)
+        return web.json_response(res, headers={"Cache-Control": "no-store"})
 
     async def _handle_ws(self, request: Any) -> Any:
         from aiohttp import WSMsgType, web

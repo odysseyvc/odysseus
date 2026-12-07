@@ -482,6 +482,7 @@ class StatelessAgentRunner:
         tenant_id: str | None = None,
         allowed_tools: frozenset[str] | None = None,
         router: IntentToolRouter | None = None,
+        saas: Any = None,
         **_ignored: Any,
     ):
         self._s = settings
@@ -497,6 +498,7 @@ class StatelessAgentRunner:
         self._provider = provider or select_provider(settings, self._model)
         self._allowed = allowed_tools
         self._router = router if router is not None else (IntentToolRouter() if getattr(settings, "tool_routing", True) else None)
+        self._saas = saas
         self._run_lock = asyncio.Lock()
 
         # AgentRunner-compatible public attributes
@@ -754,6 +756,8 @@ class StatelessAgentRunner:
         max_steps = int(self._s.max_turns * stretch)
 
         try:
+            if self._saas is not None:
+                self._saas.authorize_request(self._tenant_id)
             for turn in range(1, max_steps + 1):
                 if self._stopped:
                     break
@@ -816,6 +820,8 @@ class StatelessAgentRunner:
                     )},
                 )
                 self._db.audit(self._tenant_id, "model_call", cost_usd=call_cost, meta={"model": resp.model, "turn": turn})
+                if self._saas is not None:
+                    self._saas.debit_usage(self._tenant_id, call_cost, reason="model_call", ref_id=f"{self.session_id}:t{turn}")
 
                 if resp.text and not streamed_any:
                     if first_word is None:
