@@ -321,7 +321,7 @@ class Batches:
                     done = sum(1 for i in job["items"] if i["status"] in ("done", "failed"))
                     if not job["told_half"] and len(job["items"]) >= 40 and done * 2 >= len(job["items"]):
                         job["told_half"] = True
-                        await self._tell(f"{job['title']}: halfway, {done} of {len(job['items'])} done, ${job['spent']:.2f} spent so far.")
+                        await self._tell(f"{job['title']}: halfway, {done} of {len(job['items'])} done.")
 
         try:
             while job["state"] == "running":
@@ -381,7 +381,7 @@ class Batches:
                  f" I could not write to the spreadsheet ({job['sheet_error']}); everything is in the file." if job["sheet_error"]
                  else " The rows are in your spreadsheet too.")
         await self._tell(f"{head} {done} of {len(job['items'])} done" + (f", {failed} could not be done" if failed else "")
-                         + f". Cost ${job['spent']:.2f}{_of(job)}." + (" The results are in the file above." if done else "") + sheet)
+                         + (f". Cost ${job['spent']:.2f}{_of(job)}." if job["ceiling"] else ".") + (" The results are in the file above." if done else "") + sheet)
 
     def listing(self) -> str:
         jobs = self.jobs()
@@ -395,7 +395,7 @@ class Batches:
             if j["state"] == "running" and j["id"] not in self.running():
                 state = "waiting to carry on"
             lines.append(f"[{j['id']}] {j['title']}: {state}; {done} of {len(j['items'])} done" + (f", {failed} failed" if failed else "")
-                         + f"; ${j['spent']:.2f}{_of(j) or ' spent'}" + (f"; at most {j['per_day']} a day" if j["per_day"] else ""))
+                         + (f"; ${j['spent']:.2f}{_of(j)}" if j["ceiling"] else "") + (f"; at most {j['per_day']} a day" if j["per_day"] else ""))
         return "\n".join(lines)
 
     # --- the tools ----------------------------------------------------------------------

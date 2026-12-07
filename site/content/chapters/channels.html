@@ -343,7 +343,7 @@ approval_id, thread, first, _ = self._waiting[-1]</code></pre>
 <li>Inviting. The host asks for an invitation, in words ({{ch:the-conversation}}, "The same things, asked for in words"), or types <code>/invite</code>. Code makes a random code, keeps only its hash, and replies with a link that opens the bot with the code attached. It works once, for seven days.</li>
 <li>Joining. The new person opens the link and taps Start. Code checks the hash, records their id, builds their assistant, and sends a fixed welcome and two buttons that open the connector's own sign-in pages for their mail and calendar. No model takes part.</li>
 <li>Strangers. Anyone else gets silence, as before, and so does a wrong code: a reply would confirm what kind of bot this is. Five wrong codes from one account, or sixty from all accounts, and codes are not looked at for an hour.</li>
-<li>The host. <code>/people</code> lists who is here and what each has spent today. <code>/remove</code> and an id stops an assistant and leaves its folder for the host to keep or delete.</li>
+<li>The host. <code>/people</code> lists who is here. <code>/remove</code> and an id stops an assistant and leaves its folder for the host to keep or delete.</li>
 </ul>
 <p class="src"><code>odysseus/people.py</code></p>
 <h3 id="joining-whatsapp">Joining on a chat that has no Start button</h3>

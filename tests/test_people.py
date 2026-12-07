@@ -169,7 +169,7 @@ async def test_only_the_host_invites_lists_and_removes(tmp_path):
     assert [h[2] for h in x.built[7].conversation.heard] == ["/invite", "/people", f"/remove {HOST}", "/remove 7"] and x.people.has(7)
     chat = Chat()
     await x.house.handle(HOST, "/people", chat)
-    assert "- you, id 1: $0.42 today" in chat.sent[0] and "- Tara Menon (Tara), id 7: $0.00 today" in chat.sent[0]
+    assert "- you, id 1\n" in chat.sent[0] and "- Tara Menon (Tara), id 7\n" in chat.sent[0] and "$" not in chat.sent[0]
     await x.house.handle(HOST, f"/remove {HOST}", chat)
     await x.house.handle(HOST, "/remove 999", chat)
     assert all("cannot remove yourself" in t for t in chat.sent[1:3]) and x.house.is_owner(HOST)
@@ -213,10 +213,10 @@ def test_an_invited_person_gets_a_folder_a_limit_and_sign_ins_of_their_own(tmp_p
                  "ODYSSEUS_DAILY_USD": "3.00", "ODYSSEUS_MEMBER_DAILY_USD": "1.5", "WHATSAPP_TOKEN": "w", "OWNER_WHATSAPP": "+10000000000", "ODYSSEUS_NOTIFY_ON": "whatsapp"},
                 env_file=tmp_path / "none.env")
     m = entry.member_settings(host, 7)
-    assert m.owner_id == 7 and m.data_dir == tmp_path / "people" / "7" and m.daily_usd == 1.5 and host.daily_usd == 3.0
+    assert m.owner_id == 7 and m.data_dir == tmp_path / "people" / "7" and m.daily_usd == host.daily_usd == float("inf"), "a figure in the settings is no longer a limit, for the host or a guest"
     assert (m.whatsapp_token, m.owner_whatsapp, m.notify_on) == ("", "", "telegram"), "one WhatsApp number serves one person"
     assert entry.member_settings(load({"TELEGRAM_BOT_TOKEN": "t", "OWNER_TELEGRAM_ID": "1", "ANTHROPIC_API_KEY": "k", "EXA_API_KEY": "e", "ODYSSEUS_DAILY_USD": "3.00"},
-                                      env_file=tmp_path / "none.env"), 7).daily_usd == 3.0
+                                      env_file=tmp_path / "none.env"), 7).daily_usd == float("inf")
     from odysseus.config import NO_LIMIT
     unset = load({"TELEGRAM_BOT_TOKEN": "t", "OWNER_TELEGRAM_ID": "1", "ANTHROPIC_API_KEY": "k", "EXA_API_KEY": "e"}, env_file=tmp_path / "none.env")
     assert unset.daily_usd == unset.task_usd == entry.member_settings(unset, 7).daily_usd == NO_LIMIT, "with nothing set, nobody has a limit"

@@ -252,7 +252,7 @@
 <p>Three decisions sit in these lines. The file is opened in append mode, so nothing written is changed later; it is closed after each line but not forced to the disk, so a line survives a crash of the program and not necessarily a loss of power. Listeners hear of each record as it is written; the spending ledger is one, which is how spending stays current without a second file. And on a hosting service whose log shows in a dashboard, only <code>ECHO_FIELDS</code> (statuses and numbers) are copied there, never queries or message contents. <code>Journal.read</code> skips a line that does not parse, which is what a crash in the middle of a write leaves.</p>
 <p>From this one file the program derives several things it would otherwise have to store separately:</p>
 <ul>
-<li>Spending. The <code>Ledger</code> sums a cost per day from every line, and <code>/status</code> answers from it: <code>"Idle. Spent today: $0.42. A day usually comes to $3.00 at most; I stop and check with you at $12.00."</code></li>
+<li>Spending. The <code>Ledger</code> sums a cost per day from every line, and it is kept for the evaluations. It was shown by <code>/status</code>, and a day had a figure it stopped at, until the owner decided that cost is to be measured and not shown or limited ({{ch:cost}}); <code>/status</code> now answers <code>"Idle."</code></li>
 <li>What was interrupted. At start-up, <code>unfinished</code> in <code>odysseus/__main__.py</code> looks for a <code>task_start</code> with no <code>task_end</code> and <code>queued</code> lines with no <code>dequeued</code>, so the owner can be told what was cut off and lost ({{ch:staying-up}}). The 80-character <code>preview</code> in <code>task_start</code> is what makes the notice readable.</li>
 <li>Whether a reply left. A <code>reply</code> line, or an <code>error</code> line saying how many parts went first.</li>
 </ul>
@@ -262,10 +262,8 @@
 <pre><code>        if command == "/status":
             state = "working on a task" if self.busy else "idle"
             ...    # (lines omitted here: any jobs in the background, and how many wait behind them, are added to the state)
-            await chat.send(f"{state.capitalize()}. Spent today: ${self._ledger.spent_today():.2f}"
-                            ...    # (omitted here: what long jobs the owner approved have cost today, if anything)
-                            f". A day usually comes to ${self._s.daily_usd:.2f} at most; "
-                            f"I stop and check with you at ${self.day_wall():.2f}.")
+            await chat.send(f"{state.capitalize()}."
+                            ...)   # (omitted here: how many things were done today without asking first)
             return</code></pre>
 <p>The same pattern serves <code>/memory</code> and <code>/forget</code>, <code>/schedule</code> and <code>/cancel</code> with an id, <code>/watches</code> and <code>/unwatch</code>, <code>/apps</code>, <code>/browser</code>, <code>/new</code> (a fresh conversation, refused while a task runs) and <code>/help</code>. Matched before the busy check, they are answered at once even during a long task. They also let the owner inspect and correct the assistant's state without its cooperation: <code>/memory</code> shows the stored entries, not the model's account of them.</p>
 
@@ -325,7 +323,7 @@ The owner's phone shows a draft that grows every 0.8 seconds or so.</li>
 <pre><code>{"ts": 1795000004.5, "kind": "dropped", "user_id": 555000111}</code></pre></li>
 <li>The owner adds "and the first one tomorrow". A task is running, nothing is being stopped, no approval is pending, and the queue is empty, so the message is queued and the owner gets "Noted. I'll do this, and anything else you send meanwhile, in order, as soon as the current task is finished. Send stop to end everything."
 <pre><code>{"ts": 1795000006.0, "kind": "queued", "waiting": 1, "q": 1, "preview": "and the first one tomorrow"}</code></pre></li>
-<li>The owner sends <code>/status</code>. It is a command, matched before the busy check, and answered at once from the ledger: "Working on a task. Spent today: $0.22 of $3.00." The ledger already includes the search's 0.7 cents, because the ledger listened to the <code>tool</code> line as it was written.</li>
+<li>The owner sends <code>/status</code>. It is a command, matched before the busy check, and answered at once: "Working on a task." The ledger already includes the search's 0.7 cents, because the ledger listened to the <code>tool</code> line as it was written; the figure is on record and is not said.</li>
 <li>The task ends. The reply is sent, and the queued message runs next.
 <pre><code>{"ts": 1795000011.2, "kind": "task_end", "status": "done", "cost_usd": 0.012, "browser_usd": 0.0, "turns": 2, "detail": "success", "seconds": 11.2}
 {"ts": 1795000011.4, "kind": "reply", "parts": 1, "chars": 212}

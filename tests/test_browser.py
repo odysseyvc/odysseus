@@ -136,9 +136,9 @@ async def test_with_asking_turned_off_a_signed_in_run_starts_without_a_question_
     assert x.backend.stopped == ["browser-1"], "the browser is stopped by the program, which is what saves a sign-in"
     assert x.gate.decide(BROWSE_TOOL, dict(SIGNED)) == "allow"     # decided per run: allowed unless the task carries private details
     note = x.browser.pop_changes()[0]
-    assert note.startswith("ran a signed-in browser task ($0.03) as you: \"On shop.example, open my orders"), "the task is shown, after the fact"
+    assert note.startswith("ran a signed-in browser task as you: \"On shop.example, open my orders"), "the task is shown, after the fact"
     await x.browse(dict(PUBLIC))
-    assert x.browser.pop_changes() == ["ran a browser task ($0.03)"], "a run signed in to nothing is reported briefly"
+    assert x.browser.pop_changes() == ["ran a browser task"], "a run signed in to nothing is reported briefly"
 
 
 def test_asking_is_on_unless_the_setting_turns_it_off(tmp_path):
@@ -236,7 +236,7 @@ async def test_a_browser_runs_cost_is_added_to_the_task_and_reported(tmp_path):
     x = conversation(tmp_path, on_query=model_browses)
     await x.conv.handle(OWNER, "what is the heading on example.com?", x.chat)
     await x.conv.wait()
-    assert x.chat.sent[-1] == "Done.\n\nBrowser: ran a browser task ($0.03)."
+    assert x.chat.sent[-1] == "Done.\n\nBrowser: ran a browser task."
     end = [r for r in x.journal.read() if r["kind"] == "task_end"][-1]
     assert end["cost_usd"] == pytest.approx(0.04) and end["browser_usd"] == pytest.approx(0.03)
     assert x.ledger.spent_today() == pytest.approx(0.04)
@@ -443,7 +443,7 @@ async def test_a_read_only_run_the_owner_asked_for_starts_without_a_second_quest
     assert asked == [] and len(judged) == 1 and "where you are already signed in" in judged[0] and "It only reads" in judged[0]
     out = await x.browse(dict(READ))
     assert "is_error" not in out and READ_ONLY in x.backend.signed[0][0]
-    assert x.browser.pop_changes()[0].startswith('ran a signed-in browser task ($0.03) as you: "On shop.example'), "told afterwards all the same"
+    assert x.browser.pop_changes()[0].startswith('ran a signed-in browser task as you: "On shop.example'), "told afterwards all the same"
     assert isinstance(await x.gate.permission(BROWSE_TOOL, {**SIGNED, "mode": "act"}), PermissionResultAllow)
     assert len(asked) == 1 and "signed in as you" in asked[0] and len(judged) == 1, "a run that may act is asked about, and the judge never hears of it"
     judge.answer = {**YES, "part": "no"}
@@ -558,7 +558,7 @@ async def test_in_a_task_the_owners_done_reaches_the_waiting_run_and_the_model_n
     await x.conv.handle(OWNER, "done", x.chat)
     await x.conv.wait()
     assert "is_error" not in got["out"] and LINK not in json.dumps(got["out"])
-    assert x.chat.sent[-1].startswith("Done.\n\nBrowser: ran a signed-in browser task ($0.06) as you:")
+    assert x.chat.sent[-1].startswith("Done.\n\nBrowser: ran a signed-in browser task as you:")
     assert len(x.clients) == 1 and not any("Noted" in s for s in x.chat.sent), "\"done\" was the answer, not a message waiting its turn"
     assert LINK not in everything_written(x) and not any(LINK in str(c.prompts if hasattr(c, "prompts") else "") for c in x.clients)
 

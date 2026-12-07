@@ -35,7 +35,7 @@ LINK = "link"
 THINGS: dict[str, tuple[str, str, bool, str]] = {
     "invite": ("/invite", LINK, True, "Make an invitation for one new person to have an assistant of their own here. It is for the chat the "
                "owner is writing in unless `detail` begins with the word whatsapp or telegram; the rest of `detail` is a note on who it is for."),
-    "people": ("/people", SHOW, True, "Show who has an assistant here and what each has spent today."),
+    "people": ("/people", SHOW, True, "Show who has an assistant here."),
     "remove_person": ("/remove", ALWAYS_ASK, True, "Stop one person's assistant. `detail` is their id, from `people`."),
     "usage": ("/insights", SHOW, True, "Show how everyone has used their assistant and where it fell short, in counts."),
     "connect": ("/connect", CHANGE, False, "Start connecting a service the owner names (their mail, calendar, Attio, another app). `detail` is its name. "
@@ -58,7 +58,7 @@ THINGS: dict[str, tuple[str, str, bool, str]] = {
     "portfolio": ("/portfolio", SHOW, False, "Show the figures recorded from the companies' updates."),
     "decisions": ("/decisions", SHOW, False, "Show the decisions recorded."),
     "own_address": ("/address", SHOW, False, "Show the assistant's own email address, or make one if there is none."),
-    "spending": ("/status", SHOW, False, "Show what has been spent today and whether anything is running."),
+    "spending": ("/status", SHOW, False, "Show whether anything is running."),
     "computer": ("/computer", SHOW, False, "Say what the assistant's own computer is: that its files stay, whether it reaches the internet."),
     "wipe_computer": ("/computer wipe", ALWAYS_ASK, False, "Destroy the assistant's own computer and every file on it. It cannot be undone."),
     "browser_sign_in": ("/browser", CHANGE, False, "Sign the owner in to a website in the assistant's browser. `detail` is the site's address, for "

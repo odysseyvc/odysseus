@@ -37,12 +37,12 @@ def unset(tmp_path, scripts):
     return SimpleNamespace(conv=conv, journal=journal, ledger=ledger, runner=runner, clients=clients, chat=FakeChat(), settings=settings)
 
 
-def test_with_nothing_set_there_is_no_limit_and_a_figure_puts_one_back(tmp_path):
+def test_with_nothing_set_there_is_no_limit_and_a_figure_in_the_settings_no_longer_puts_one_back(tmp_path):
     s = Settings(telegram_token="t", owner_id=OWNER, anthropic_api_key="k", exa_api_key="e")
     assert s.task_usd == s.daily_usd == NO_LIMIT and not limited(s.daily_usd) and limited(3.0)
     need = {"TELEGRAM_BOT_TOKEN": "t", "OWNER_TELEGRAM_ID": "1", "ANTHROPIC_API_KEY": "k", "EXA_API_KEY": "e"}
     read = load({**need, "ODYSSEUS_TASK_USD": "0.50", "ODYSSEUS_DAILY_USD": "3"}, env_file=tmp_path / "none.env")
-    assert (read.task_usd, read.daily_usd) == (0.5, 3.0), "a figure in the settings is the limit, as it always was"
+    assert read.task_usd == read.daily_usd == NO_LIMIT and read.member_daily_usd == 0.0, "a figure in the settings is no longer a limit"
     assert load({**need, "ODYSSEUS_DAILY_USD": "off"}, env_file=tmp_path / "none.env").daily_usd == NO_LIMIT
     assert s.max_turns * s.task_stretch >= 400, "the count of steps is a guard against a runaway, far past what a task that is getting somewhere takes"
 
@@ -60,21 +60,22 @@ async def test_a_task_runs_past_what_a_task_and_a_day_once_stopped_at_and_nothin
     assert [round(r["cost_usd"], 2) for r in ends(x.journal)] == [90.0, 3.0], "every cost is still on record"
 
 
-async def test_status_still_says_what_was_spent_and_speaks_of_no_limit_and_raising_one_says_there_is_none(tmp_path):
+async def test_status_says_nothing_of_money_and_raising_a_limit_says_there_is_none_and_the_cost_is_still_on_record(tmp_path):
     x = unset(tmp_path, [[call(1, "a", BIG), result(cost=20.0, text="Done.")]])
     await say(x, "something dear")
     await say(x, "/status")
-    assert x.chat.sent[-1] == "Idle. Spent today: $20.00."
+    assert x.chat.sent[-1] == "Idle."
     await say(x, "raise today's limit")
-    assert x.chat.sent[-1] == "No limit is set on a day's spending, so there is nothing to raise. Today so far: $20.00."
+    assert x.chat.sent[-1] == "No limit is set on spending, so there is nothing to raise."
+    assert not any("$" in s for s in x.chat.sent) and ends(x.journal)[0]["cost_usd"] == 20.0 and x.ledger.spent_today() == 20.0, "measured, not shown"
     assert len(ends(x.journal)) == 1, "neither of those was a task"
 
 
-async def test_with_a_limit_set_status_says_it_as_before(tmp_path):
+async def test_status_says_nothing_of_money_even_where_a_test_builds_a_limit_in(tmp_path):
     from test_slice import make
     x = make(tmp_path, daily=3.0, day_stretch=4.0)
     await say(x, "/status")
-    assert x.chat.sent[-1] == "Idle. Spent today: $0.00. A day usually comes to $3.00 at most; I stop and check with you at $12.00."
+    assert x.chat.sent[-1] == "Idle."
 
 
 async def test_the_same_call_asked_for_three_times_still_ends_the_task(tmp_path):

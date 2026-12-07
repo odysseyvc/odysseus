@@ -52,7 +52,7 @@ pip install -r requirements.txt</code></pre></div>
 <thead><tr><th>Send</th><th>What it does</th></tr></thead>
 <tbody>
 <tr><th><code>stop</code></th><td>Ends whatever it is doing. Handled by the program, never shown to the model.</td></tr>
-<tr><th><code>/status</code></th><td>Whether it is busy, and what it has spent today</td></tr>
+<tr><th><code>/status</code></th><td>Whether it is busy</td></tr>
 <tr><th><code>/memory</code> and <code>/forget a1b2</code></th><td>See what it remembers about you, and remove an entry</td></tr>
 <tr><th><code>/schedule</code> and <code>/cancel a1b2</code></th><td>See reminders and routines, and cancel one</td></tr>
 <tr><th><code>/apps</code></th><td>Whether mail and calendar are connected, with a link for any that is not</td></tr>
@@ -171,8 +171,6 @@ fly deploy --ha=false --image registry.fly.io/your-app-name:deployment-XXXX</cod
 <div class="tablewrap"><table>
 <thead><tr><th>Setting</th><th>Default</th><th>What it changes</th></tr></thead>
 <tbody>
-<tr><th><code>ODYSSEUS_TASK_USD</code></th><td>0.50</td><td>The most one task may spend before it is ended</td></tr>
-<tr><th><code>ODYSSEUS_DAILY_USD</code></th><td>3.00</td><td>The most one day may spend. After that, new tasks are refused until tomorrow.</td></tr>
 <tr><th><code>ODYSSEUS_MAX_TURNS</code></th><td>25</td><td>The most steps one task may take</td></tr>
 <tr><th><code>ODYSSEUS_MODEL</code></th><td>claude-opus-5-5</td><td>The model for conversations</td></tr>
 <tr><th><code>ODYSSEUS_BACKGROUND_MODEL</code></th><td>claude-opus-5-5</td><td>The model for unattended routines and the small readings. A smaller model here is the cheaper setting</td></tr>
@@ -209,7 +207,6 @@ fly deploy --ha=false --image registry.fly.io/your-app-name:deployment-XXXX</cod
 <tr><th>No reply at all, and you are sure it is running</th><td><code>OWNER_TELEGRAM_ID</code> is not your ID, or a second copy is running somewhere and taking the messages</td></tr>
 <tr><th>"Missing settings: …" at start-up</th><td>A required line in <code>.env</code> is empty. The message names which.</td></tr>
 <tr><th>Reminders arrive hours off</th><td><code>ODYSSEUS_TZ</code> is not set on the server</td></tr>
-<tr><th>"Today's budget … is used up"</th><td>The daily limit was reached. Raise <code>ODYSSEUS_DAILY_USD</code> or wait for tomorrow.</td></tr>
 <tr><th>It says an app is not connected</th><td>Open the link in its reply and approve, then tell it you have</td></tr>
 </tbody>
 </table></div>

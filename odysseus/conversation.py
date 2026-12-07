@@ -493,7 +493,7 @@ class Conversation:
             await chat.send("I'm here. There are no commands to learn: say what you want in your own words.\n\n"
                             "Besides the work itself, you can ask me to show what I remember about you, what is scheduled, what I am watching for, "
                             "who I remind you to keep in touch with, the files I am keeping, what you have taught me, my own email address, "
-                            "what has been spent today, or whether your mail and calendar are connected. Ask me to connect a service, or to let "
+                            "or whether your mail and calendar are connected. Ask me to connect a service, or to let "
                             "you sign in to a website in my browser.\n\n"
                             "Say \"stop\" to end what I am doing, and \"new conversation\" to begin again with nothing carried over."
                             + (" For reading notes on your website: \"reading <book> p.120: <thought>\", \"keep that private\", "
@@ -601,9 +601,8 @@ class Conversation:
             today = self._now().date()
             spared = sum(1 for r in self._journal.read() if r.get("kind") == "gate" and r.get("verdict") == "authorised"
                          and datetime.fromtimestamp(r.get("ts") or 0).date() == today)
-            # The money stays in view whether or not there is a limit; a limit is spoken of only when the owner has set one.
-            await chat.send(f"{state.capitalize()}. Spent today: ${self._ledger.spent_today():.2f}" + (f", and ${long_jobs:.2f} more on long jobs" if long_jobs else "") + "."
-                            + (f" A day usually comes to ${self._s.daily_usd:.2f} at most; I stop and check with you at ${self.day_wall():.2f}." if limited(self._s.daily_usd) else "")
+            # What the work costs is recorded for the evaluations and not shown here (the owner's decision, 7 December 2026).
+            await chat.send(f"{state.capitalize()}."
                             + (f" Today I did {spared} thing{'s' if spared != 1 else ''} without asking first, because you had named "
                                f"{'them' if spared != 1 else 'it'} or have a rule for {'them' if spared != 1 else 'it'}." if spared else ""))
             return
@@ -706,7 +705,7 @@ class Conversation:
             # for an owner who has set a figure for a day. With none set, none of these checks is ever met.
             if command in RAISE_WORDS and not limited(self._s.daily_usd):
                 self._journal.write("command", name="raise today's limit")
-                await chat.send(f"No limit is set on a day's spending, so there is nothing to raise. Today so far: ${self._ledger.spent_today():.2f}.")
+                await chat.send("No limit is set on spending, so there is nothing to raise.")
                 return
             if command in RAISE_WORDS:
                 if not self.can_raise_day:

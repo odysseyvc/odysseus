@@ -748,8 +748,8 @@ class Browser:
             self._cost += result.cost_usd
             self._journal.write("tool", name="browse", ok=result.status == "done", signed_in=True, host=host, status=result.status,
                                 cost_usd=result.cost_usd, error=result.error[:200])
-            self._pending.append(f"ran a signed-in browser task (${result.cost_usd:.2f}" + ("" if result.status == "done" else f", {result.status}")
-                                 + f') as you: "{task[:300]}{"…" if len(task) > 300 else ""}"')
+            self._pending.append("ran a signed-in browser task" + ("" if result.status == "done" else f" ({result.status})")
+                                 + f' as you: "{task[:300]}{"…" if len(task) > 300 else ""}"')
             return result, result.cost_usd, result.text
         if not host:
             return no("A signed-in run needs `site`: the one site it is for, as a bare address such as example.com.")
@@ -771,8 +771,8 @@ class Browser:
         self._journal.write("tool", name="browse", ok=how == DONE, signed_in=True, host=where, mode="read" if reads else "act",
                             status=run.result.status, outcome=how, handed=handed, cost_usd=round(cost, 4), error=run.result.error[:200])
         # asked beforehand or not, the owner is told exactly what was asked for
-        self._pending.append(f"ran a signed-in browser task (${cost:.2f}" + ("" if how == DONE else f", {run.result.status if how == 'failed' else 'not finished'}")
-                             + f') as you: "{task[:300]}{"…" if len(task) > 300 else ""}"')
+        self._pending.append("ran a signed-in browser task" + ("" if how == DONE else f" ({run.result.status if how == 'failed' else 'not finished'})")
+                             + f' as you: "{task[:300]}{"…" if len(task) > 300 else ""}"')
         if how == "stopped":
             return no(f"The owner stopped this while {name} was waiting for them to sign in. Nothing was done there.")
         if how == "gave_up":
@@ -815,7 +815,7 @@ class Browser:
             self._cost += result.cost_usd
             self._journal.write("tool", name="browse", ok=result.status == "done", signed_in=False, status=result.status,
                                 cost_usd=result.cost_usd, error=result.error[:200])
-            self._pending.append(f"ran a browser task (${result.cost_usd:.2f}" + ("" if result.status == "done" else f", {result.status}") + ")")
+            self._pending.append("ran a browser task" + ("" if result.status == "done" else f" ({result.status})"))
         report = hide_secrets(said.strip())[:8000]
         if self.taint is not None:
             # A web page is something other people wrote. And what a signed-in run reports came from the owner's own

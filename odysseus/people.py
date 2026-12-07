@@ -279,7 +279,7 @@ class House:
             for uid, a in self._at.items():
                 who = "you" if uid == self._host else (self._people.members.get(str(uid), {}).get("name") or "no name given")
                 note = self._people.members.get(str(uid), {}).get("note", "")
-                lines.append(f"- {who}{f' ({note})' if note else ''}, id {uid}: ${a.ledger.spent_today():.2f} today")
+                lines.append(f"- {who}{f' ({note})' if note else ''}, id {uid}")
             waiting = len(self._people.invites)
             await chat.send("Here now:\n" + "\n".join(lines) + (f"\n\n{waiting} invitation{'s' if waiting != 1 else ''} not yet used." if waiting else "")
                             + "\n\nAsk me to invite someone, or to stop someone's assistant.")

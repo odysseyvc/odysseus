@@ -78,8 +78,8 @@ async def test_with_no_ceiling_a_job_runs_to_its_end_past_what_one_job_could_onc
     await finished(b, job["id"])
     got = b.get(job["id"])
     assert got["state"] == "done" and got["spent"] == pytest.approx(50.0), "fifty dollars, where forty was once the most"
-    assert "10 of 10 done. Cost $50.00." in sent[-1] and not any("stopped at" in s or "approved" in s for s in sent), "what it cost is still said"
-    assert "; $50.00 spent" in b.listing()
+    assert "10 of 10 done." in sent[-1] and "$" not in sent[-1] and not any("stopped at" in s or "approved" in s for s in sent), "what it cost is recorded and not said"
+    assert "$" not in b.listing()
     with pytest.raises(BatchError, match="nothing left to do"):
         b.resume(job["id"], add_usd=1.0)
 
@@ -204,7 +204,7 @@ async def test_items_can_come_from_a_kept_file_and_the_tools_say_what_happened(t
     assert "3 items. It runs" in out["content"][0]["text"] and "do not do the items yourself" in out["content"][0]["text"]
     job = b.jobs()[0]
     await finished(b, job["id"])
-    assert "From a file: done; 3 of 3 done; $0.03 spent" in (await h["batch_list"]({}))["content"][0]["text"]
+    assert "From a file: done; 3 of 3 done" in (await h["batch_list"]({}))["content"][0]["text"]
     capped = await h["batch_start"]({"title": "Capped", "items": ["A"], "instruction": "Find it.", "columns": ["Role"], "ceiling_usd": 2})
     assert "1 items, up to $2.00" in capped["content"][0]["text"], "a figure the owner named is held to and said"
     await finished(b, b.jobs()[-1]["id"])
