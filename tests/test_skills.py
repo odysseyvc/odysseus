@@ -112,3 +112,36 @@ def test_a_skill_is_saved_unasked_from_the_owners_words_and_asked_about_after_re
 def test_render_and_parse_survive_quotes_colons_and_new_lines_in_a_description():
     tricky = 'Use when asked: "write the memo" or a note\'s summary'
     assert parse(render("memo", tricky, HOW))["description"] == tricky
+
+
+def test_after_a_read_a_skill_the_owner_taught_is_kept_unasked_when_the_judge_says_so_and_asked_about_otherwise(tmp_path):
+    import asyncio
+
+    from claude_agent_sdk import PermissionResultAllow
+
+    async def run(answer: dict) -> tuple[bool, int, list]:
+        seen: list = []
+
+        async def judge(said, rules, action, read, **more):
+            seen.append((list(said), action, read))
+            return dict(answer)
+        gate = make_gate(Journal(tmp_path / f"j{len(answer)}{answer['part']}.jsonl"), authority=judge, taint_file=tmp_path / f"t{answer['part']}.bin")
+        shown: list = []
+
+        async def owner(approval) -> None:
+            shown.append(approval)
+            gate.resolve(approval.id, False)
+        typed = "From now on write every investment memo as one page with numbered sections."
+        gate.begin_task("main", owner, "", said=[typed])
+        gate.taint.saw("a sheet of yours")
+        args = {"name": "investment-memo", "description": WHEN, "body": HOW}
+        assert not gate.on_floor(SKILL_SAVE, args) and gate.decide(SKILL_SAVE, args) == ASK
+        allowed = isinstance(await gate.permission(SKILL_SAVE, args), PermissionResultAllow)
+        gate.end_task("main")
+        return allowed, len(shown), seen
+    allowed, questions, seen = asyncio.run(run({"part": "yes", "rule": 0, "reaches": "no", "undo": "yes", "how": "remove the skill"}))
+    assert allowed and questions == 0
+    said, action, read = seen[0]
+    assert said and "1. One page." in action and read is True, "the judge is given the owner's words and the whole skill, and told something was read"
+    allowed, questions, _ = asyncio.run(run({"part": "no", "rule": 0, "reaches": "no", "undo": "yes", "how": ""}))
+    assert not allowed and questions == 1, "any doubt shows the owner the skill, as before"

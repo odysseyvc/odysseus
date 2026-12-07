@@ -252,13 +252,18 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
               lambda a: describe_memory(a, taint, "Write this in my dated notes?"))
     # A skill (skills.py) is a standing instruction: text that the model follows in later conversations. From the owner's
     # own words it is saved unasked and reported by code. Once the task has read what other people wrote, the words may
-    # be theirs, and the owner is shown the whole skill and asked. Reading and removing one change nothing outside.
+    # be theirs, and the rule says ask. Keeping one was on the floor at first: asked about every time once anything had
+    # been read. In use the owner taught a way of working in their own message, after an app had been read in the same
+    # conversation, and was asked all the same. The owner's decision of 7 December 2026: it is judged. With a judge, the
+    # skill as code describes it is set beside the owner's typed words, and a yes that they asked for it spares the
+    # question; any doubt shows the whole skill and asks, as before. Standing rules stay on the floor: the judge reads them.
+    # Reading and removing one change nothing outside.
     from . import skills as skills_mod
 
     def skill_text(a: dict[str, Any]) -> str:
         return f"{a.get('name', '')} {a.get('description', '')} {a.get('body', '')}"
     gate.rule(skills_mod.SKILL_SAVE, lambda a: ASK if _after_reading(taint, skill_text(a)) else ALLOW,
-              lambda a: skills_mod.describe_save(a, _after_reading(taint, skill_text(a))), floor=True)      # floor: it changes how the assistant behaves from then on
+              lambda a: skills_mod.describe_save(a, _after_reading(taint, skill_text(a))))
     gate.rule(_name("skill_read"), ALLOW)
     # The things the program does itself (said.py). Showing something needs no question. Changing something runs unasked
     # only while the task has read nothing but the owner's own words; after that the words may be someone else's, and the

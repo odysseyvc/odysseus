@@ -33,7 +33,9 @@ with the reason:
   entering or storing a credential, connecting an account    it opens the owner's accounts to something
   a signed-in browser run that may act                        it acts as the owner on other people's sites
   a routine's permission to write                             nobody is there when it runs
-  saving a skill, keeping a standing rule                     it changes how the assistant behaves from then on
+  keeping a standing rule                                     the judge itself reads the rules. (Saving a skill was here
+                                                             until 7 December 2026; it is now judged against the
+                                                             owner's own words, like any step they asked for)
   overwriting values in the firm's database                   colleagues see them, and they cannot be put back from here
 
 One thing on that list can still go without its question (the owner's word, 3 December 2026): a message the owner
