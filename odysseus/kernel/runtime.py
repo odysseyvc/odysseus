@@ -63,6 +63,7 @@ class LLMProvider(Protocol):
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
         max_tokens: int = 4096,
+        on_delta: Callable[[str], Awaitable[None]] | None = None,
     ) -> LLMResponse: ...
 
 
@@ -127,6 +128,116 @@ class AnthropicProvider:
             data = {"error": {"message": r.text[:400]}}
         return r.status_code, data if isinstance(data, dict) else {}
 
+    async def _stream_post(
+        self,
+        model: str,
+        system: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        max_tokens: int,
+        on_delta: Callable[[str], Awaitable[None]],
+    ) -> tuple[int, LLMResponse | None, str]:
+        """True Server-Sent Events (SSE) token-by-token streaming against Anthropic Messages API."""
+        cache_ctl: dict[str, Any] = {"type": "ephemeral"}
+        if self._cache_1h:
+            cache_ctl["ttl"] = "1h"
+        sys_blocks = [{"type": "text", "text": system, "cache_control": cache_ctl}] if system else []
+        api_tools = [{"name": t["name"], "description": t["description"], "input_schema": t["schema"]} for t in tools]
+        if api_tools:
+            api_tools[-1]["cache_control"] = cache_ctl
+        payload: dict[str, Any] = {
+            "model": model,
+            "max_tokens": max_tokens,
+            "system": sys_blocks,
+            "messages": messages,
+            "stream": True,
+        }
+        if api_tools:
+            payload["tools"] = api_tools
+        headers = {
+            "x-api-key": self._api_key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+            "accept": "text/event-stream",
+        }
+        client = await self._http()
+        full_text = ""
+        blocks: dict[int, dict[str, Any]] = {}
+        tool_json_buf: dict[int, str] = {}
+        usage: dict[str, int] = {}
+        stop_reason = "end_turn"
+        used_model = model
+
+        async with client.stream("POST", ANTHROPIC_URL, headers=headers, json=payload) as r:
+            if r.status_code >= 400:
+                body = (await r.aread()).decode("utf-8", errors="replace")[:300]
+                return r.status_code, None, body
+            async for raw_line in r.aiter_lines():
+                line = raw_line.strip()
+                if not line or not line.startswith("data:"):
+                    continue
+                data_s = line[5:].strip()
+                if not data_s or data_s == "[DONE]":
+                    continue
+                try:
+                    ev = json.loads(data_s)
+                except ValueError:
+                    continue
+                etype = ev.get("type")
+                if etype == "message_start":
+                    msg = ev.get("message") or {}
+                    used_model = str(msg.get("model") or used_model)
+                    for k, v in (msg.get("usage") or {}).items():
+                        if isinstance(v, (int, float)):
+                            usage[k] = int(v)
+                elif etype == "content_block_start":
+                    idx = int(ev.get("index") or 0)
+                    cb = ev.get("content_block") or {}
+                    blocks[idx] = dict(cb)
+                    if cb.get("type") == "tool_use":
+                        tool_json_buf[idx] = ""
+                elif etype == "content_block_delta":
+                    idx = int(ev.get("index") or 0)
+                    delta = ev.get("delta") or {}
+                    dtype = delta.get("type")
+                    if dtype == "text_delta":
+                        chunk = str(delta.get("text") or "")
+                        if chunk:
+                            full_text += chunk
+                            blocks.setdefault(idx, {"type": "text", "text": ""})
+                            blocks[idx]["text"] = blocks[idx].get("text", "") + chunk
+                            await on_delta(full_text)
+                    elif dtype == "input_json_delta":
+                        tool_json_buf[idx] = tool_json_buf.get(idx, "") + str(delta.get("partial_json") or "")
+                elif etype == "message_delta":
+                    d = ev.get("delta") or {}
+                    if d.get("stop_reason"):
+                        stop_reason = str(d["stop_reason"])
+                    for k, v in (ev.get("usage") or {}).items():
+                        if isinstance(v, (int, float)):
+                            usage[k] = max(usage.get(k, 0), int(v))
+
+        raw_content: list[dict[str, Any]] = []
+        calls: list[ToolCall] = []
+        for idx in sorted(blocks):
+            b = blocks[idx]
+            if b.get("type") == "tool_use":
+                try:
+                    parsed = json.loads(tool_json_buf.get(idx, "") or "{}")
+                except ValueError:
+                    parsed = {}
+                b["input"] = parsed if isinstance(parsed, dict) else {}
+                calls.append(ToolCall(id=str(b.get("id") or ""), name=str(b.get("name") or ""), arguments=b["input"]))
+            raw_content.append(b)
+        return 200, LLMResponse(
+            text=full_text.strip(),
+            tool_calls=calls,
+            stop_reason=stop_reason,
+            usage=usage,
+            model=used_model,
+            raw_content=raw_content,
+        ), ""
+
     async def complete(
         self,
         *,
@@ -135,7 +246,16 @@ class AnthropicProvider:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
         max_tokens: int = 4096,
+        on_delta: Callable[[str], Awaitable[None]] | None = None,
     ) -> LLMResponse:
+        if on_delta is not None and hasattr(await self._http(), "stream"):
+            status, streamed, err_body = await self._stream_post(model, system, messages, tools, max_tokens, on_delta)
+            if status in (429, 500, 502, 503, 529) and self._fallback and self._fallback != model:
+                status, streamed, err_body = await self._stream_post(self._fallback, system, messages, tools, max_tokens, on_delta)
+            if status < 400 and streamed is not None:
+                return streamed
+            raise RuntimeError(f"Anthropic stream HTTP {status}: {err_body[:240]}")
+
         status, data = await self._post(model, system, messages, tools, max_tokens)
         used_model = model
         if status in (429, 500, 502, 503, 529) and self._fallback and self._fallback != model:
@@ -226,6 +346,7 @@ class OpenAICompatProvider:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
         max_tokens: int = 4096,
+        on_delta: Callable[[str], Awaitable[None]] | None = None,
     ) -> LLMResponse:
         payload: dict[str, Any] = {
             "model": model,
@@ -591,11 +712,25 @@ class StatelessAgentRunner:
             for turn in range(1, max_steps + 1):
                 if self._stopped:
                     break
+                streamed_any = False
+
+                async def _on_stream_delta(partial: str) -> None:
+                    nonlocal first_word, last_text, streamed_any
+                    if first_word is None:
+                        first_word = round(time.monotonic() - began, 2)
+                    last_text = partial
+                    streamed_any = True
+                    await on_text(partial)
+
+                import inspect
+                sig = inspect.signature(self._provider.complete)
+                extra_kw = {"on_delta": _on_stream_delta} if "on_delta" in sig.parameters else {}
                 resp = await self._provider.complete(
                     model=self._model,
                     system=self._system_prompt,
                     messages=messages,
                     tools=self._tool_schemas,
+                    **extra_kw,
                 )
                 call_cost = estimate_usd(resp.model if resp.model in PRICES else self._model, resp.usage)
                 self._calls[f"t{turn}"] = call_cost
@@ -623,7 +758,7 @@ class StatelessAgentRunner:
                 )
                 self._db.audit(self._tenant_id, "model_call", cost_usd=call_cost, meta={"model": resp.model, "turn": turn})
 
-                if resp.text:
+                if resp.text and not streamed_any:
                     if first_word is None:
                         first_word = round(time.monotonic() - began, 2)
                     last_text = resp.text

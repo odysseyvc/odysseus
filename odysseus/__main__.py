@@ -531,9 +531,42 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     owed.add_rules(gate, lambda text: _after_reading(gate.taint, text))
     instructions += "\n\n" + owed_mod.PROMPT
 
-    # Sprint 1: Persistent Multi-Day Goals (goals.py) & Dynamic Toolsmith (toolsmith.py).
+    # Sprint 1-3 + Frontier Engines (Goals, Toolsmith, Multi-Model, Imagine, Phone, Finance, Companion,
+    # Native Persistent Playwright Browser, Parallel Specialist Swarm, Temporal Knowledge Graph).
     goals = toolsmith = model_router = studio = phone_concierge = finance_desk = companion_bridge = None
+    native_browser = subagent_swarm = knowledge_graph = None
+    web_app_box: dict[str, Any] = {}
+    unified_db = getattr(shared, "db", None)
     if not firm:
+        if unified_db is None:
+            from .kernel.db import UnifiedDB
+            unified_db = UnifiedDB(settings.data_dir / "odysseus.db", now=now)
+            me.closers.append(unified_db.close)
+
+        from .kernel import browser_engine as browser_eng_mod
+        from .kernel import knowledge as kg_mod
+        from .kernel import swarm as swarm_mod
+
+        knowledge_graph = kg_mod.KnowledgeGraph(unified_db, str(settings.owner_id), journal, now=now)
+        instructions += "\n\n" + kg_mod.PROMPT
+
+        async def _on_browser_takeover(sid: str, url: str, reason: str, png: bytes) -> None:
+            wa = web_app_box.get("web")
+            if wa is not None:
+                await wa.chat().takeover(sid, url, reason, png)
+            if me.notify is not None:
+                await me.notify.send(f"Browser session `{sid}` paused for human verification ({reason}) on {url}.")
+
+        native_browser = browser_eng_mod.NativeBrowserEngine(
+            settings.data_dir / "browser_profiles",
+            journal,
+            shelf=shelf,
+            taint=gate.taint,
+            on_takeover=_on_browser_takeover,
+        )
+        me.closers.append(native_browser.close_all)
+        instructions += "\n\n" + browser_eng_mod.PROMPT
+
         from . import goals as goals_mod
 
         async def _on_goal_wake(goal: dict, reason: str) -> None:
@@ -661,11 +694,29 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                     me.closers.append(companion_bridge.attach(shared.door))
                 instructions += "\n\n" + companion_mod.PROMPT
 
+        async def _swarm_worker(role: str, prompt: str, model_hint: str) -> tuple[bool, str, float]:
+            mh = (model_hint or "auto").lower()
+            if mh == "grok" and model_router is not None and "xai" in model_router.providers:
+                ok, txt = await model_router.ask_grok(prompt, mode="x_live")
+                return ok, txt, 0.03
+            if mh in ("gemini", "openai") and model_router is not None and mh in model_router.providers:
+                ok, txt = await model_router.ask_specialist(mh, prompt)
+                return ok, txt, 0.02
+            from .agent import estimate_usd
+            sys_p = f"You are a focused read-only specialist ({role}). Return concise, factual, source-grounded findings."
+            said, usage = await second_call(settings.background_model, sys_p, prompt, 2500)
+            return True, said, estimate_usd(settings.background_model, usage)
+
+        subagent_swarm = swarm_mod.SubagentSwarm(journal, _swarm_worker, taint=gate.taint)
+        instructions += "\n\n" + swarm_mod.PROMPT
+
         # Bind Lock 1 rules declaratively via the v2 Two-Lock Security Kernel (audited at startup).
         from .kernel.core_capabilities import build_sota_registry
         sota_registry = build_sota_registry(
             goals=goals, toolsmith=toolsmith, models=model_router, imagine=studio,
             phone=phone_concierge, finance=finance_desk, companion=companion_bridge,
+            native_browser=native_browser, swarm=subagent_swarm, knowledge=knowledge_graph,
+            canvas_sink=(lambda title, html: web_app_box["web"].chat().canvas(title, html)) if (host and settings.web_token) else None,
             tainted_fn=lambda text: _after_reading(gate.taint, text),
         )
         sota_registry.bind(gate, register_rules=True)
@@ -686,15 +737,15 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                                 batches=batches, owed=owed, drive=drive, pages_out=published, rules=rules,
                                 goals=goals, toolsmith=toolsmith, models=model_router, imagine=studio,
                                 phone=phone_concierge, finance=finance_desk, companion=companion_bridge,
+                                native_browser=native_browser, swarm=subagent_swarm, knowledge=knowledge_graph,
+                                canvas_sink=(lambda title, html: web_app_box["web"].chat().canvas(title, html)) if (host and settings.web_token) else None,
                                 include_round_maths=vc_on)
 
-    shared_db = None
-    if getattr(settings, "runtime", "sdk") == "stateless":
+    shared_db = unified_db
+    if getattr(settings, "runtime", "sdk") == "stateless" and shared_db is None:
         from .kernel.db import UnifiedDB
-        shared_db = getattr(shared, "db", None)
-        if shared_db is None:
-            shared_db = UnifiedDB(settings.data_dir / "odysseus.db", now=now)
-            me.closers.append(shared_db.close)
+        shared_db = UnifiedDB(settings.data_dir / "odysseus.db", now=now)
+        me.closers.append(shared_db.close)
 
     def agent_for_a_conversation(**more):
         who: dict = {}
@@ -775,7 +826,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
 
     if host and settings.web_token and getattr(getattr(shared, "door", None), "listening", False):
         from .channels.web_app import WebAppChannel
-        web_app = WebAppChannel(
+        web_app = web_app_box["web"] = WebAppChannel(
             settings.web_token,
             settings.owner_id,
             conversation,

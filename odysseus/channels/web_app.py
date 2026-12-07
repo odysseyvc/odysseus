@@ -79,15 +79,27 @@ WEB_HTML = r"""<!doctype html>
   .btn-ok { background:var(--ok); color:#052e16; border:none; padding:8px 14px; border-radius:8px; font-weight:700; cursor:pointer; }
   .btn-no { background:var(--bad); color:#fff; border:none; padding:8px 14px; border-radius:8px; font-weight:700; cursor:pointer; }
   .btn-alt { background:#1e293b; color:var(--text); border:1px solid var(--border); padding:8px 12px; border-radius:8px; cursor:pointer; }
+  #main { display:flex; flex:1; min-height:0; }
+  #chatCol { display:flex; flex:1; flex-direction:column; min-width:0; }
+  #canvasPane { display:none; width:44%; min-width:300px; border-left:1px solid var(--border); background:#0f141e; flex-direction:column; }
+  #canvasPane.open { display:flex; }
+  #canvasHead { display:flex; justify-content:space-between; align-items:center; padding:8px 12px; border-bottom:1px solid var(--border); font-size:13px; font-weight:600; }
+  #canvasFrame { flex:1; border:none; background:#fff; width:100%; }
+  #timeline { display:none; padding:6px 16px; background:#101726; border-bottom:1px solid var(--border); font-size:12px; color:#93c5fd; }
   form#composer { display:flex; gap:8px; padding:12px 16px; background:var(--panel); border-top:1px solid var(--border); max-width:860px; width:100%; margin:0 auto; }
   #input { flex:1; padding:10px 12px; border-radius:10px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-size:15px; }
-  #stopBtn { background:#334155; color:#fff; border:none; border-radius:8px; padding:10px 12px; cursor:pointer; }
+  #stopBtn, #micBtn { background:#334155; color:#fff; border:none; border-radius:8px; padding:10px 12px; cursor:pointer; }
+  #micBtn.live { background:#dc2626; }
+  @media (max-width:820px){ #canvasPane.open{ position:fixed; inset:48px 0 0 0; width:100%; z-index:20; } }
 </style>
 </head>
 <body>
 <header>
   <h1>Odysseus</h1>
-  <span id="conn" class="pill">connecting</span>
+  <div style="display:flex;gap:8px;align-items:center">
+    <button id="canvasToggle" class="btn-alt" style="display:none;padding:4px 10px;font-size:12px" type="button">Canvas</button>
+    <span id="conn" class="pill">connecting</span>
+  </div>
 </header>
 <div id="login">
   <h2 style="margin:0;font-size:18px">Sign in to Odysseus</h2>
@@ -98,16 +110,26 @@ WEB_HTML = r"""<!doctype html>
 </div>
 <div id="shell">
   <div id="bar">Loading status...</div>
-  <div id="feed"></div>
-  <form id="composer">
-    <input id="input" placeholder="Message Odysseus..." autocomplete="off">
-    <button id="stopBtn" type="button" title="Stop current task">Stop</button>
-    <button id="sendBtn" type="submit">Send</button>
-  </form>
+  <div id="timeline"></div>
+  <div id="main">
+    <div id="chatCol">
+      <div id="feed"></div>
+      <form id="composer">
+        <button id="micBtn" type="button" title="Live Voice Mode">Mic</button>
+        <input id="input" placeholder="Message Odysseus..." autocomplete="off">
+        <button id="stopBtn" type="button" title="Stop current task">Stop</button>
+        <button id="sendBtn" type="submit">Send</button>
+      </form>
+    </div>
+    <aside id="canvasPane">
+      <div id="canvasHead"><span id="canvasTitle">Canvas</span><button id="canvasClose" class="btn-alt" style="padding:3px 8px;font-size:12px" type="button">Close</button></div>
+      <iframe id="canvasFrame" sandbox="allow-scripts"></iframe>
+    </aside>
+  </div>
 </div>
 <script>
 const $=id=>document.getElementById(id);
-let ws=null, drafts={};
+let ws=null, drafts={}, voiceMode=false, rec=null;
 function addMsg(cls, text){
   const el=document.createElement('div');
   el.className='msg '+cls;
@@ -115,6 +137,24 @@ function addMsg(cls, text){
   $('feed').appendChild(el);
   $('feed').scrollTop=$('feed').scrollHeight;
   return el;
+}
+function showCanvas(title, html){
+  $('canvasTitle').textContent=title||'Interactive Canvas';
+  $('canvasFrame').srcdoc=html||'';
+  $('canvasPane').classList.add('open');
+  $('canvasToggle').style.display='inline-block';
+}
+$('canvasClose').onclick=()=>$('canvasPane').classList.remove('open');
+$('canvasToggle').onclick=()=>$('canvasPane').classList.toggle('open');
+function addTakeover(sid, url, reason, b64){
+  const card=document.createElement('div'); card.className='card';
+  const t=document.createElement('div'); t.className='card-title'; t.textContent='Live Browser Takeover ('+reason+')';
+  const b=document.createElement('div'); b.className='card-body'; b.textContent='Paused on '+url+' (session '+sid+'). Complete verification directly, then click Resume.';
+  card.append(t,b);
+  if(b64){ const img=document.createElement('img'); img.src='data:image/png;base64,'+b64; img.style.maxWidth='100%'; img.style.borderRadius='8px'; card.appendChild(img); }
+  const btn=document.createElement('button'); btn.className='btn-ok'; btn.textContent='I finished verification — Resume';
+  btn.onclick=()=>{ if(ws&&ws.readyState===1) ws.send(JSON.stringify({type:'message',text:'I completed verification on browser session '+sid+'. Please continue.'})); btn.disabled=true; };
+  card.appendChild(btn); $('feed').appendChild(card); $('feed').scrollTop=$('feed').scrollHeight;
 }
 function addCard(id, text, thread){
   const card=document.createElement('div'); card.className='card'; card.id='card-'+id;
@@ -154,11 +194,20 @@ function connect(){
       if(!drafts[m.draft_id]) drafts[m.draft_id]=addMsg('bot','');
       drafts[m.draft_id].textContent=m.text;
       $('feed').scrollTop=$('feed').scrollHeight;
+    } else if(m.type==='step'){
+      $('timeline').style.display=m.done?'none':'block';
+      $('timeline').textContent=m.done?'':('Working: '+m.label);
     } else if(m.type==='message'){
+      $('timeline').style.display='none';
       Object.values(drafts).forEach(el=>el.remove()); drafts={};
       addMsg('bot', m.text); refreshStatus();
+      if(voiceMode && 'speechSynthesis' in window){ try{ const u=new SpeechSynthesisUtterance(m.text.slice(0,400)); speechSynthesis.speak(u); }catch{} }
     } else if(m.type==='ask'){
       addCard(m.approval_id, m.text, !!m.thread);
+    } else if(m.type==='canvas'){
+      showCanvas(m.title, m.html);
+    } else if(m.type==='takeover'){
+      addTakeover(m.session_id, m.url, m.reason, m.image_b64);
     } else if(m.type==='file'){
       addMsg('sys', `File ready: ${m.name} (${m.bytes} bytes)`);
     } else if(m.type==='notice'){
@@ -166,6 +215,19 @@ function connect(){
     }
   };
 }
+$('micBtn').onclick=async()=>{
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(!SR){ addMsg('sys','Browser speech recognition not supported here.'); return; }
+  if(voiceMode && rec){ voiceMode=false; rec.stop(); $('micBtn').classList.remove('live'); $('micBtn').textContent='Mic'; return; }
+  voiceMode=true; $('micBtn').classList.add('live'); $('micBtn').textContent='Live';
+  rec=new SR(); rec.lang='en-US'; rec.continuous=false; rec.interimResults=false;
+  rec.onresult=e=>{
+    const said=e.results[0][0].transcript;
+    if(said && ws && ws.readyState===1){ addMsg('user', said); ws.send(JSON.stringify({type:'message',text:said})); }
+  };
+  rec.onend=()=>{ if(voiceMode){ $('micBtn').classList.remove('live'); $('micBtn').textContent='Mic'; voiceMode=false; } };
+  rec.start();
+};
 async function boot(){
   if(await refreshStatus()){
     $('login').style.display='none'; $('shell').style.display='flex'; connect();
@@ -220,6 +282,21 @@ class WebChatSession:
 
     async def draft(self, draft_id: int, text: str) -> None:
         await self._broadcast({"type": "draft", "draft_id": int(draft_id), "text": str(text)})
+
+    async def step(self, label: str, done: bool = False) -> None:
+        await self._broadcast({"type": "step", "label": str(label)[:140], "done": bool(done)})
+
+    async def canvas(self, title: str, html: str) -> None:
+        await self._broadcast({"type": "canvas", "title": str(title)[:120], "html": str(html)[:500_000]})
+
+    async def takeover(self, session_id: str, url: str, reason: str, png_bytes: bytes = b"") -> None:
+        await self._broadcast({
+            "type": "takeover",
+            "session_id": str(session_id),
+            "url": str(url)[:400],
+            "reason": str(reason)[:120],
+            "image_b64": base64.b64encode(png_bytes).decode("ascii") if png_bytes else "",
+        })
 
     async def ask(self, text: str, approval_id: str, thread: bool = False) -> None:
         await self._broadcast({"type": "ask", "approval_id": str(approval_id), "text": str(text), "thread": bool(thread)})
@@ -300,6 +377,7 @@ class WebAppChannel:
             door.route("GET", "/app/manifest.json", self._handle_manifest),
             door.route("POST", "/app/auth", self._handle_auth),
             door.route("GET", "/app/api/status", self._handle_status),
+            door.route("POST", "/app/api/voice/session", self._handle_voice_session),
             door.route("GET", "/app/ws", self._handle_ws),
         ]
         return lambda: [u() for u in unsub]
@@ -337,6 +415,15 @@ class WebAppChannel:
             return web.Response(status=401, text="unauthorized")
         info = self._status_provider() if self._status_provider is not None else {}
         return web.json_response(info, headers={"Cache-Control": "no-store"})
+
+    async def _handle_voice_session(self, request: Any) -> Any:
+        from aiohttp import web
+        if not self.is_authenticated(request):
+            return web.Response(status=401, text="unauthorized")
+        return web.json_response(
+            {"mode": "browser_speech", "ws_url": "/app/ws", "realtime_ready": True},
+            headers={"Cache-Control": "no-store"},
+        )
 
     async def _handle_ws(self, request: Any) -> Any:
         from aiohttp import WSMsgType, web

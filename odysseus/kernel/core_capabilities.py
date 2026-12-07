@@ -21,6 +21,10 @@ def build_sota_registry(
     phone: Any = None,
     finance: Any = None,
     companion: Any = None,
+    native_browser: Any = None,
+    swarm: Any = None,
+    knowledge: Any = None,
+    canvas_sink: Any = None,
     tainted_fn: Any = None,
 ) -> CapabilityRegistry:
     """Assemble all active Core SOTA Capabilities into one audited CapabilityRegistry."""
@@ -183,6 +187,39 @@ def build_sota_registry(
         reg.register(CapabilitySpec(
             name="device_act", description=cschemas["device_act"][0], schema=cschemas["device_act"][1],
             handler=ch["device_act"], risk=REACH, floor=True, never_cover=True, decide=ASK, describe=companion.describe_act,
+        ))
+
+    if native_browser is not None:
+        native_browser.register_into(reg)
+
+    if swarm is not None:
+        swarm.register_into(reg)
+
+    if knowledge is not None:
+        knowledge.register_into(reg, tainted_fn=tainted_fn)
+
+    if canvas_sink is not None:
+        async def _canvas(args: dict[str, Any]) -> dict[str, Any]:
+            title = " ".join(str(args.get("title") or "Canvas").split())[:100]
+            html = str(args.get("html") or "")
+            if not html.strip():
+                return {"content": [{"type": "text", "text": "canvas_render requires non-empty HTML."}], "is_error": True}
+            await canvas_sink(title, html)
+            return {"content": [{"type": "text", "text": f"Rendered live interactive canvas `{title}` in the owner's Web PWA."}]}
+
+        reg.register(CapabilitySpec(
+            name="canvas_render",
+            description="Render a live interactive HTML/SVG artifact (dashboard, comparison table, itinerary, chart, calculator) directly into the owner's split-pane Web PWA Canvas.",
+            schema={
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "Short title for the canvas pane."},
+                    "html": {"type": "string", "description": "Self-contained HTML/CSS/JS document to render in the sandboxed canvas."},
+                },
+                "required": ["title", "html"],
+            },
+            handler=_canvas,
+            risk=READ,
         ))
 
     reg.audit()
