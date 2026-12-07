@@ -102,7 +102,7 @@ class ActionBundleEngine:
                 "estimated_usd": round(usd, 2),
                 "compensate_tool": str(raw.get("compensate_tool") or "").strip(),
                 "compensate_args": raw.get("compensate_args") if isinstance(raw.get("compensate_args"), dict) else {},
-                "summary": " ".join(str(raw.get("summary") or raw["tool"]).split())[:140],
+                "summary": " ".join(str(raw.get("summary") or raw.get("description") or raw["tool"]).split())[:140],
             }
             steps.append(step)
 
@@ -131,6 +131,56 @@ class ActionBundleEngine:
         d["steps"] = json.loads(d.pop("steps_json") or "[]")
         d["results"] = json.loads(d.pop("results_json") or "[]")
         return d
+
+    def list_recent(self, *, limit: int = 10) -> list[dict[str, Any]]:
+        with self._db._lock:
+            rows = self._db._conn.execute(
+                "SELECT * FROM action_bundles WHERE tenant_id = ? ORDER BY updated_at DESC LIMIT ?",
+                (self._tid, max(1, min(50, int(limit)))),
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            d = dict(row)
+            d["steps"] = json.loads(d.pop("steps_json") or "[]")
+            d["results"] = json.loads(d.pop("results_json") or "[]")
+            out.append(d)
+        return out
+
+    async def rollback(self, bundle_id: str) -> tuple[bool, str]:
+        """Manually trigger reverse-order Saga Rollback on a completed Action Bundle (1-tap Undo)."""
+        b = self.get(bundle_id)
+        if b is None:
+            return False, f"No action bundle with id {bundle_id!r}."
+        if b["status"] != "completed":
+            return False, f"Bundle `{b['id']}` cannot be undone (status: {b['status']})."
+        if self._executor is None:
+            return False, "No bundle executor is configured."
+        reversible = [s for s in b["steps"] if s.get("compensate_tool")]
+        if not reversible:
+            return False, f"Bundle `{b['id']}` has no reversible rollback steps."
+        rollback_log: list[dict[str, Any]] = []
+        rollback_ok = True
+        for done_step in reversed(reversible):
+            ctool = done_step["compensate_tool"]
+            try:
+                cok, cout = await self._executor(ctool, done_step.get("compensate_args") or {})
+            except Exception as e:
+                cok, cout = False, f"{type(e).__name__}: {e}"
+            rollback_log.append({"for_step": done_step["id"], "tool": ctool, "ok": cok, "output": str(cout)[:300]})
+            if not cok:
+                rollback_ok = False
+        final_status = "rolled_back" if rollback_ok else "partial_rollback_failed"
+        all_res = list(b["results"]) + [{"manual_rollback": rollback_log}]
+        with self._db._lock:
+            self._db._conn.execute(
+                "UPDATE action_bundles SET status = ?, results_json = ?, updated_at = ? WHERE id = ? AND tenant_id = ?",
+                (final_status, json.dumps(all_res, ensure_ascii=False), self._stamp(), b["id"], self._tid),
+            )
+            self._db._conn.commit()
+        self._journal.write("bundle", action="manual_rollback", id=b["id"], status=final_status, rollbacks=len(rollback_log))
+        self._db.audit(self._tid, "bundle_undo", tool=b["id"], verdict=final_status, meta={"rollbacks": len(rollback_log)})
+        ok_n = sum(1 for r in rollback_log if r["ok"])
+        return rollback_ok, f"Undid {ok_n}/{len(rollback_log)} step(s) for `{b['title']}` ({final_status})."
 
     def describe_bundle(self, args: dict[str, Any]) -> str:
         b = self.get(str(args.get("bundle_id") or ""))

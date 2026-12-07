@@ -338,21 +338,24 @@ class OnboardingConcierge:
             top = dropped[0]
             steps.append({
                 "tool": "mail_draft",
-                "args": {"to": top["who"], "subject": f"Re: {top['subject']}", "note": "Polite follow-up draft"},
+                "arguments": {"to": top["who"], "subject": f"Re: {top['subject']}", "note": "Polite follow-up draft"},
+                "summary": f"Draft quick reply to {top['who']} on '{top['subject']}'",
                 "description": f"Draft quick reply to {top['who']} on '{top['subject']}'",
             })
         if clashes:
             c0 = clashes[0]
             steps.append({
                 "tool": "calendar_propose_move",
-                "args": {"event": c0["event_b"], "conflict_with": c0["event_a"]},
+                "arguments": {"event": c0["event_b"], "conflict_with": c0["event_a"]},
+                "summary": f"Propose clean slot to resolve overlap ({c0['event_a']} / {c0['event_b']})",
                 "description": f"Propose clean slot to resolve overlap between {c0['event_a']} and {c0['event_b']}",
             })
         if sub_alerts:
             s0 = sub_alerts[0]
             steps.append({
                 "tool": "goal_create",
-                "args": {"title": f"Review {s0['merchant']} charge", "objective": f"Audit or cancel {s0['merchant']} (${s0['amount_usd']:.2f}, {s0['reason']})"},
+                "arguments": {"title": f"Review {s0['merchant']} charge", "objective": f"Audit or cancel {s0['merchant']} (${s0['amount_usd']:.2f}, {s0['reason']})"},
+                "summary": f"Track review/cancellation of {s0['merchant']} (${s0['amount_usd']:.2f})",
                 "description": f"Track review/cancellation of {s0['merchant']} (${s0['amount_usd']:.2f})",
             })
 
@@ -476,6 +479,27 @@ class OnboardingConcierge:
                 (tid, max(1, min(100, int(limit)))),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    def decide_meet_request(self, request_id: str, approved: bool, *, tenant_id: str | None = None) -> dict[str, Any]:
+        """Approve or decline a pending `/meet/<handle>` scheduling request."""
+        tid = str(tenant_id or self._default_tenant)
+        rid = str(request_id or "").strip()
+        new_status = "approved" if approved else "declined"
+        with self._db._lock:
+            row = self._db._conn.execute(
+                "SELECT * FROM meet_requests WHERE id = ? AND tenant_id = ?", (rid, tid)
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"Unknown scheduling request: {rid}")
+            self._db._conn.execute(
+                "UPDATE meet_requests SET status = ? WHERE id = ? AND tenant_id = ?",
+                (new_status, rid, tid),
+            )
+            self._db._conn.commit()
+        self._db.audit(tid, "meet_decision", tool="meet_link", verdict=new_status, meta={"id": rid})
+        out = dict(row)
+        out["status"] = new_status
+        return out
 
     def render_meet_html(self, handle: str) -> str | None:
         owner = self.lookup_handle(handle)
