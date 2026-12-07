@@ -1,6 +1,6 @@
 """Tests for WhatsApp-First Core Product Upgrades:
 - Native Meta typing indicators/read receipts, interactive list/button pickers, and 24h template re-open
-- Vobiz + TypedAnswers non-stalling approval clarification hint ('Yes for Aaryaman')
+- Vobiz + TypedAnswers non-stalling approval clarification hint ('Yes for Tara')
 - Real read-only Life Sweep signal collector (Gmail unread + Calendar clashes + unanswered RSVPs)
 - WhatsApp/Telegram-native /sweep, /trust, and /meet commands in Conversation.handle()
 - Fast/Deep model-tier routing via select_turn_model & StatelessAgentRunner
@@ -143,9 +143,9 @@ def test_vobiz_pending_hint_clarifies_without_approving_or_stalling(tmp_path: Pa
             auth_id="aid", channel_id="cid", number="+911111111111",
             owner_number="+919999999999", secret="vsec", owner_id=7,
         )
-        await vb.chat().ask("Send calendar invite to Aaryaman?", "ap_01")
+        await vb.chat().ask("Send calendar invite to Tara?", "ap_01")
 
-        # User sends 'Yes for Aaryaman' -> MUST clarify cleanly without approving or swallowing
+        # User sends 'Yes for Tara' -> MUST clarify cleanly without approving or swallowing
         ev = {
             "event_type": "message.inbound",
             "payload": {
@@ -153,7 +153,7 @@ def test_vobiz_pending_hint_clarifies_without_approving_or_stalling(tmp_path: Pa
                     "changes": [{
                         "value": {
                             "metadata": {"display_phone_number": "911111111111", "phone_number_id": "pn"},
-                            "messages": [{"from": "919999999999", "id": "m1", "type": "text", "text": {"body": "Yes for Aaryaman"}}],
+                            "messages": [{"from": "919999999999", "id": "m1", "type": "text", "text": {"body": "Yes for Tara"}}],
                         }
                     }]
                 }]
@@ -194,7 +194,7 @@ def test_collect_live_signals_and_conversation_whatsapp_commands(tmp_path: Path)
                         "summary": "Founder Sync",
                         "start": {"dateTime": "2026-12-08T14:00:00+05:30"},
                         "end": {"dateTime": "2026-12-08T15:00:00+05:30"},
-                        "organizer": {"displayName": "Aaryaman", "email": "a@fund.vc"},
+                        "organizer": {"displayName": "Tara", "email": "a@fund.vc"},
                         "attendees": [{"email": "me@fund.vc", "self": True, "responseStatus": "needsAction"}],
                     },
                     {
@@ -252,8 +252,8 @@ def test_collect_live_signals_and_conversation_whatsapp_commands(tmp_path: Path)
         assert "Tier 2 — Chief of Staff" in replies[-1]
         assert onboarding.get_state()["trust"]["tier"] == 2
 
-        await conv.handle(7, "/meet debarun", chat)
-        assert "https://bot.odysseus.example/meet/debarun" in replies[-1]
+        await conv.handle(7, "/meet owner", chat)
+        assert "https://bot.odysseus.example/meet/owner" in replies[-1]
         db.close()
 
     asyncio.run(_run())
