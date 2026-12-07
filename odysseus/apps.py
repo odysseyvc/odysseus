@@ -380,6 +380,20 @@ def format_events(data: Any) -> str:
             line += f" @ {_clip(e['location'], 80)}"
         if who:
             line += f" (with {who})"
+        org = e.get("organizer") or e.get("creator") or {}
+        if isinstance(org, dict) and (org.get("email") or org.get("displayName") or org.get("self")):
+            if org.get("self"):
+                line += " [by you]"
+            else:
+                by = _clip(org.get("displayName") or org.get("email"), 80)
+                line += f" [by {by}]"
+        my_rsvp = next(
+            (str(a.get("responseStatus") or "").strip() for a in (e.get("attendees") or [])
+             if isinstance(a, dict) and a.get("self") and a.get("responseStatus")),
+            "",
+        )
+        if my_rsvp:
+            line += f" [RSVP: {my_rsvp}]"
         if e.get("id"):
             line += f"  [id: {e['id']}]"
         lines.append(hide_secrets(line))
@@ -857,15 +871,33 @@ class Apps:
                         self._where.clear()
                     self._where.update({i: account for i in _ids_in(data)})
             except (Exception, asyncio.TimeoutError) as e:
+                err_txt = str(e)
+                # Permanent 4xx / missing-id / disconnected-account errors will never succeed on retry:
+                # fail fast instead of burning 15s sleeping across 3 retries.
+                permanent_4xx = any(
+                    tok in err_txt for tok in (
+                        "Invalid id value",
+                        "Requested entity was not found",
+                        "No active connection found",
+                        '"code": 400',
+                        '"code": 401',
+                        '"code": 403',
+                        '"code": 404',
+                        "BadRequestError: 400",
+                    )
+                )
+                will_retry = reading and attempt < 2 and not permanent_4xx
                 # `retrying` marks an attempt that is about to be made again: only the last one is the call's failure.
-                self._journal.write("tool", name=tool, ok=False, error=f"{type(e).__name__}: {str(e)[:200]}", attempt=attempt + 1,
-                                    **({"retrying": True} if reading and attempt < 2 else {}))
-                if reading and attempt < 2:
+                self._journal.write("tool", name=tool, ok=False, error=f"{type(e).__name__}: {err_txt[:200]}", attempt=attempt + 1,
+                                    **({"retrying": True} if will_retry else {}))
+                if will_retry:
                     await asyncio.sleep(self.retry_wait_s * (attempt + 1))
                     continue
                 # The service's own words are passed on (cleaned and cut short), so the model can tell "try again shortly"
                 # from "that id does not exist". Before this, it was shown only the error's class name.
-                said = hide_secrets(" ".join(str(e).split()))[:300] or type(e).__name__
+                said = hide_secrets(" ".join(err_txt.split()))[:300] or type(e).__name__
+                if tool == "mail_read" and ("Invalid id value" in err_txt or "Requested entity was not found" in err_txt):
+                    said += " (Pass an exact message_id from mail_search, not a thread_id.)"
                 if not reading:
                     said += (" This may or may not have taken effect. Before trying again, check whether it did: search the sent "
                              "mail, or list the calendar. Do not repeat it blindly.")

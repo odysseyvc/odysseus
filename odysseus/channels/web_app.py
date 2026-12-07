@@ -500,7 +500,7 @@ async function openConnections(){
   });
   if(d.companion_cmd){
     $('compBox').style.display='block';
-    $('compBox').innerHTML=`<strong>Pair Mac / Windows Companion:</strong><br><code style="color:#cbd5e1;word-break:break-all">${escHtml(d.companion_cmd)}</code>`;
+    $('compBox').innerHTML=`<strong>Pair Mac / Windows Companion:</strong><br><code style="color:#cbd5e1;word-break:break-word">${escHtml(d.companion_cmd)}</code>`;
   }
   $('connOverlay').classList.add('open');
 }
@@ -651,7 +651,8 @@ $('micBtn').onclick=async()=>{
     $('voiceModeBadge').textContent=d.mode==='webrtc_realtime' ? 'WebRTC Realtime Audio Ready' : 'Live Speech-to-Speech Ready';
   }catch{ $('voiceModeBadge').textContent='Live Speech-to-Speech Ready'; }
   const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
-  if(!SR){ $('voiceCaption').textContent='Browser microphone recognition is not supported here — type in chat anytime.'; return; }
+  if(!SR){ $('voiceTitle').textContent='Voice Mode'; $('voiceCaption').textContent='Browser microphone recognition is not supported here — type in chat anytime.'; return; }
+  $('voiceTitle').textContent='Listening...';
   $('voiceCaption').textContent='Listening — speak naturally...';
   rec=new SR(); rec.lang='en-US'; rec.continuous=false; rec.interimResults=true;
   rec.onresult=e=>{
@@ -660,7 +661,7 @@ $('micBtn').onclick=async()=>{
     $('voiceCaption').textContent=said;
     if(res.isFinal && said && ws && ws.readyState===1){ addMsg('user', said); ws.send(JSON.stringify({type:'message',text:said})); }
   };
-  rec.onerror=()=>{ $('voiceCaption').textContent='Microphone permission needed or unavailable.'; };
+  rec.onerror=()=>{ $('voiceTitle').textContent='Voice Mode'; $('voiceCaption').textContent='Microphone permission needed or unavailable.'; };
   rec.start();
 };
 $('visionClear').onclick=()=>{ pendingVisionB64=''; $('visionBar').style.display='none'; };

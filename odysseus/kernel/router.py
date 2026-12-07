@@ -44,6 +44,7 @@ FIND_CAPABILITY_SCHEMA: dict[str, Any] = {
 # Always-included compact core tools (if present in the full toolset).
 CORE_ALWAYS_ON: tuple[str, ...] = (
     "web_search",
+    "web_read",
     "recall",
     "remember",
     "note",
@@ -152,12 +153,34 @@ class IntentToolRouter:
                 matched.append(domain)
         return matched
 
+    @staticmethod
+    def _history_tool_names(history_messages: list[dict[str, Any]] | None) -> set[str]:
+        """Extract every tool_use name referenced in prior conversation turns.
+
+        Anthropic Messages API returns HTTP 400 if any `tool_use` block in `messages`
+        references a tool not declared in the request's `tools` list. Keeping every
+        historically-used tool in the active schema prevents follow-up turns from ever
+        failing with HTTP 400.
+        """
+        used: set[str] = set()
+        for m in history_messages or ():
+            content = m.get("content") if isinstance(m, dict) else None
+            if not isinstance(content, list):
+                continue
+            for b in content:
+                if isinstance(b, dict) and b.get("type") == "tool_use":
+                    name = str(b.get("name") or "").strip()
+                    if name and name != FIND_CAPABILITY_NAME:
+                        used.add(name)
+        return used
+
     def route(
         self,
         prompt: str,
         all_schemas: list[dict[str, Any]],
         *,
         unlocked: set[str] | None = None,
+        history_messages: list[dict[str, Any]] | None = None,
     ) -> tuple[list[dict[str, Any]], RouteDecision]:
         """Return `(scoped_schemas, RouteDecision)` for the given turn prompt."""
         total = len(all_schemas)
@@ -179,11 +202,12 @@ class IntentToolRouter:
 
         prompt_lower = (prompt or "").lower()
         domains = self.classify_domains(prompt)
+        pinned_history = self._history_tool_names(history_messages)
 
-        # Suppress redundant legacy tools when canonical v2 replacement exists (unless explicitly named).
+        # Suppress redundant legacy tools when canonical v2 replacement exists (unless explicitly named or already in history).
         suppressed: list[str] = []
         for legacy, canonical in CANONICAL_PREFERENCES.items():
-            if legacy in by_name and canonical in by_name and legacy not in prompt_lower:
+            if legacy in by_name and canonical in by_name and legacy not in prompt_lower and legacy not in pinned_history:
                 suppressed.append(legacy)
         suppressed_set = set(suppressed)
 
@@ -195,20 +219,21 @@ class IntentToolRouter:
                 seen.add(name)
                 chosen_names.append(name)
 
-        # 1. Dynamically unlocked tools from mid-run `find_capability` always stay active
-        for name in sorted(unlocked or ()):
+        # 0. Tools already referenced in conversation history MUST stay declared (API requirement)
+        must_keep: set[str] = set(unlocked or ()) | pinned_history
+        for name in sorted(must_keep):
             if name in by_name and name not in seen:
                 seen.add(name)
                 chosen_names.append(name)
 
-        # 2. Domain-matched tools (highest precision for the user's actual request)
+        # 1. Domain-matched tools (highest precision for the user's actual request)
         for domain in domains:
             prefixes, _pat = DOMAIN_SPECS[domain]
             for name in by_name:
                 if _matches_prefix(name, prefixes):
                     _add(name)
 
-        # 3. Direct lexical hits against tool names & descriptions (handles custom tools / packs)
+        # 2. Direct lexical hits against tool names & descriptions (handles custom tools / packs)
         q_tokens = {w for w in _WORD_RE.findall(prompt_lower) if len(w) >= 3}
         if q_tokens:
             scored: list[tuple[int, str]] = []
@@ -223,16 +248,15 @@ class IntentToolRouter:
             for _sc, name in scored[:6]:
                 _add(name)
 
-        # 4. Compact Always-On Core tools
+        # 3. Compact Always-On Core tools
         for name in CORE_ALWAYS_ON:
             _add(name)
 
-        # Cap to max_tools (while preserving all explicitly unlocked tools)
-        unlocked_set = set(unlocked or ())
+        # Cap to max_tools (while ALWAYS preserving every unlocked & history-referenced tool)
         if len(chosen_names) > self.max_tools:
-            kept: list[str] = [n for n in chosen_names if n in unlocked_set]
+            kept: list[str] = [n for n in chosen_names if n in must_keep]
             for n in chosen_names:
-                if n not in kept and len(kept) < self.max_tools:
+                if n not in kept and len(kept) < max(self.max_tools, len(kept)):
                     kept.append(n)
             chosen_names = kept
 
