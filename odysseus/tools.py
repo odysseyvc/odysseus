@@ -310,7 +310,7 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
 
     def describe_web(a: dict[str, Any], what: str) -> str:
         found = taint.leaked(left(a))
-        shown = "\n".join(web_mod.addresses(a)) or str(a.get("question", "")).strip()
+        shown = "\n".join(web_mod.addresses(a)) or str(a.get("question", "")).strip() or "\n".join(q for q, _ in web_mod.searches(a))
         why = (f"It contains details that came from your mail, calendar or apps.\n\nDetails recognised: {', '.join(found)}" if found
                else "I have read your mail, calendar or apps, and this is more than I send out unasked.")
         return f"{what} This goes to a search company. {why}\n\n{shown}"
@@ -318,6 +318,9 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
               lambda a: describe_web(a, "Fetch these pages?"), query=True)
     gate.rule(web_mod.RESEARCH_TOOL, lambda a: ASK if taint.leaked(web_mod.sent(a)) or taint.spill(web_mod.sent(a)) else ALLOW,
               lambda a: describe_web(a, "Send this research task out?"), query=True)
+    # Many searches at once: one decision for all of them, on everything they would send out together.
+    gate.rule(web_mod.MANY_TOOL, lambda a: ASK if taint.leaked(web_mod.sent(a)) or taint.spill(web_mod.sent(a)) else ALLOW,
+              lambda a: describe_web(a, "Run these searches?"), query=True)
 
     def schedule_decision(a: dict[str, Any]) -> str:
         # A routine commits the owner to repeated unattended runs that cost money: always asked. A reminder is a fixed
@@ -1001,7 +1004,9 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
         from . import web as web_mod
         read = gate.guarded(web_mod.READ_TOOL, web.read) if gate is not None else web.read            # lock 2
         research = gate.guarded(web_mod.RESEARCH_TOOL, web.research) if gate is not None else web.research
+        many = gate.guarded(web_mod.MANY_TOOL, web.search_many) if gate is not None else web.search_many
         tools += [tool("web_read", web_mod.SCHEMAS["web_read"][0], web_mod.SCHEMAS["web_read"][1])(read),
+                  tool("web_search_many", web_mod.SCHEMAS["web_search_many"][0], web_mod.SCHEMAS["web_search_many"][1])(many),
                   tool("research", web_mod.SCHEMAS["research"][0], web_mod.SCHEMAS["research"][1])(research)]
     if not read_only and any(x is not None for x in (goals, toolsmith, models, imagine, phone, finance, companion, native_browser, swarm, knowledge, canvas_sink, bundles, anticipation, evolution, a2a, places)):
         # Declarative Two-Lock Security Kernel binding (odysseus/kernel/core_capabilities.py):

@@ -40,6 +40,21 @@ from .journal import Journal
 
 SERVER = "odysseus"
 READ_TOOL, RESEARCH_TOOL = f"mcp__{SERVER}__web_read", f"mcp__{SERVER}__research"
+MANY_TOOL = f"mcp__{SERVER}__web_search_many"
+# Many searches at once. Measured against the search company on 7 December 2026: one search with excerpts answers in about five seconds;
+# twenty sent in the same instant had nine refused as too many at once, and sixty had forty-one refused; each answer
+# carried about 2,500 characters of excerpts for every page, so twenty searches were a quarter of a million characters.
+# So the searches are started at a steady rate under what the company allows, a refused one is tried again, and the
+# excerpts are sized so that the whole answer fits what the model can usefully read in one step.
+MANY_MOST = 60                # searches in one call
+MANY_EACH = 5                 # pages per search, unless asked otherwise
+MANY_EACH_MOST = 10
+MANY_PER_S = 8                # searches started per second
+MANY_TRIES = 4                # times one search is sent when the company answers "too many at once"
+MANY_ONE_S = 25               # how long one search is waited for
+MANY_TEXT = 120_000           # characters of the whole answer, about
+MANY_PAGE = 230               # characters a page takes beside its excerpt: title, date, address
+MANY_EXCERPT = (400, 1500)    # the least and the most characters of excerpts asked for per page
 READ_MOST = 5                 # pages in one call
 READ_CHARS = 20000            # characters of one page handed over
 READ_TIMEOUT_S = 45
@@ -89,7 +104,19 @@ def addresses(args: dict[str, Any]) -> list[str]:
 
 def sent(args: dict[str, Any]) -> str:
     """Everything of a call that goes to the search company."""
-    return " ".join(addresses(args)) + " " + str(args.get("question", ""))
+    return " ".join(addresses(args)) + " " + str(args.get("question", "")) + " " + " ".join(q + " " + o for q, o in searches(args))
+
+
+def searches(args: dict[str, Any]) -> list[tuple[str, str]]:
+    """The searches of a web_search_many call as (query, objective), each query once, MANY_MOST at most."""
+    out: dict[str, str] = {}
+    raw = args.get("searches")
+    for item in raw if isinstance(raw, list) else []:
+        q, o = (item.get("query"), item.get("objective")) if isinstance(item, dict) else (item, "")
+        q = " ".join(str(q or "").split())
+        if q and q not in out:
+            out[q] = " ".join(str(o or "").split())
+    return list(out.items())[:MANY_MOST]
 
 
 class Web:
@@ -98,6 +125,8 @@ class Web:
         it, and with no such figure, no run is refused for money."""
         self._exa, self._journal, self._taint, self._usd = exa, journal, taint, max(1.0, float(research_usd))
         self._room = room
+        self._pool: Any = None      # threads for many searches at once, made when first needed
+        self._per_s = MANY_PER_S
 
     def ceiling(self, depth: str) -> float:
         """The most a run of this depth can cost, in dollars: the figure the company is given with it."""
@@ -172,6 +201,86 @@ class Web:
         self._saw(body, "a web page", private=self._from_accounts(urls))
         return _ok(f"{NOTE}\n\n[Written by the program: {read} of {len(urls)} page{'s' if len(urls) != 1 else ''} read.]\n\n{body}")
 
+    async def search_many(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Many searches at once: started at a steady rate, a refused one tried again, the answers put together with
+        every page listed once. No model is called here: the excerpts are the search company's own, cut to fit."""
+        asked = searches(args)
+        if not asked:
+            return _err("web_search_many needs `searches`: a list of searches, each with a `query` and, better, an `objective`.")
+        try:
+            each = min(MANY_EACH_MOST, max(1, int(args.get("results_each") or MANY_EACH)))
+        except (TypeError, ValueError):
+            each = MANY_EACH
+        excerpt = min(MANY_EXCERPT[1], max(MANY_EXCERPT[0], MANY_TEXT // (len(asked) * each)))
+        if self._pool is None:
+            from concurrent.futures import ThreadPoolExecutor
+            self._pool = ThreadPoolExecutor(max_workers=32, thread_name_prefix="search")
+        loop, began = asyncio.get_running_loop(), time.monotonic()
+
+        def call(query: str, objective: str) -> Any:
+            return self._exa.search(query, num_results=each, contents={"highlights": {"max_characters": excerpt}},
+                                    **({"objective": objective} if objective else {}))
+
+        async def one(n: int, query: str, objective: str) -> tuple[Any, str]:
+            await asyncio.sleep(n / self._per_s if self._per_s > 0 else 0)         # a steady rate, under what the company allows
+            why = ""
+            for attempt in range(MANY_TRIES):
+                try:
+                    return await asyncio.wait_for(loop.run_in_executor(self._pool, call, query, objective), MANY_ONE_S), ""
+                except asyncio.TimeoutError:
+                    return None, "no answer in time"
+                except Exception as e:
+                    why = "too many at once" if "429" in str(e) else type(e).__name__
+                    if "429" not in str(e):
+                        return None, why
+                    await asyncio.sleep((1.0 + attempt) if self._per_s > 0 else 0)
+            return None, why
+
+        got = await asyncio.gather(*(one(n, q, o) for n, (q, o) in enumerate(asked)))
+        # Every page gets the same share of the answer. Cutting the end off instead lost the later searches whole: sixty
+        # searches came back as the first thirty.
+        found = sum(len(getattr(r, "results", None) or []) for r, _ in got if r is not None)
+        fit = max(200, (MANY_TEXT - MANY_PAGE * found) // max(1, found))
+        seen: dict[str, int] = {}
+        parts: list[str] = []
+        failed: list[str] = []
+        pages, cost = 0, 0.0
+        for n, ((query, _objective), (resp, why)) in enumerate(zip(asked, got), start=1):
+            if resp is None:
+                failed.append(f"{n}. {query} ({why})")
+                continue
+            cost += float(getattr(getattr(resp, "cost_dollars", None), "total", 0.0) or 0.0)
+            lines = [f"## {n}. {query}"]
+            for r in getattr(resp, "results", None) or []:
+                url = str(getattr(r, "url", "") or "")
+                if not url:
+                    continue
+                if url in seen:
+                    lines.append(f"- {url} (already listed under search {seen[url]})")
+                    continue
+                seen[url] = n
+                pages += 1
+                title = " ".join(str(getattr(r, "title", "") or "").split())[:160]
+                date = str(getattr(r, "published_date", "") or "")[:10]
+                text = " ... ".join(" ".join(str(h).split()) for h in (getattr(r, "highlights", None) or []))[:min(excerpt, fit)]
+                lines.append(f"- {title or '(no title)'}{f' ({date})' if date else ''}\n  {url}" + (f"\n  {text}" if text else ""))
+            if len(lines) == 1:
+                lines.append("- Nothing found.")
+            parts.append("\n".join(lines))
+        seconds = round(time.monotonic() - began, 1)
+        self._journal.write("tool", name="web_search_many", ok=bool(parts), searches=len(asked), answered=len(parts), failed=len(failed),
+                            pages=pages, seconds=seconds, **({"cost_usd": round(cost, 5)} if cost else {}))
+        if not parts:
+            return _err("None of the searches answered (" + "; ".join(sorted({f.rsplit('(', 1)[-1].rstrip(')') for f in failed})) + "). Say so, or try again.")
+        body = "\n\n".join(parts)
+        if len(body) > MANY_TEXT * 5 // 4:
+            body = body[:MANY_TEXT * 5 // 4] + "\n[Cut: more came back than fits. Run fewer searches at a time for the rest.]"
+        if failed:
+            body += "\n\nThese searches did not answer and may be run again:\n" + "\n".join(failed)
+        self._saw(body, "web search results")
+        return _ok(f"{NOTE}\n\n[Written by the program: {len(asked)} searches run at once in {seconds:g} seconds; {len(parts)} answered"
+                   + (f", {len(failed)} did not" if failed else "") + f"; {pages} pages, each listed once.]\n\n{body}")
+
     async def research(self, args: dict[str, Any]) -> dict[str, Any]:
         question = " ".join(str(args.get("question") or "").split())
         if len(question) < 20:
@@ -245,10 +354,27 @@ SCHEMAS: dict[str, tuple[str, dict[str, Any]]] = {
                   "properties": {"urls": {"type": "array", "items": {"type": "string"}, "description": "One to five full addresses."},
                                  "as_of": {"type": "string", "description": "A past date, YYYY-MM-DD, to read the page as it stood then. Leave out for the page as it is now."}},
                   "required": ["urls"]}),
+    "web_search_many": ("Run many web searches at the same moment and get all the answers back in a few seconds: up to 60 searches in one "
+                        "call. This is the way to research anything wide: a market from every angle, the same facts about each of many "
+                        "companies or people, a claim checked against many sources, a list built from criteria. Plan the searches so that "
+                        "together they cover the whole question (one per company, per angle, per period, per source type), and send them "
+                        "all in one call; do not send them one at a time with web_search. Read what comes back, then make a second call for "
+                        "what is still missing or needs checking, and web_read the few pages that need reading in full. Two or three such "
+                        "calls cover what a slow research run does, in a fraction of the time. Each search has a `query` and an `objective`: "
+                        "the goal that search serves, which pages should rank first, which to leave out, and what facts or figures to pull.",
+                        {"type": "object",
+                         "properties": {"searches": {"type": "array", "maxItems": MANY_MOST, "description": "The searches, 1 to 60, all run at once.",
+                                                     "items": {"type": "object",
+                                                               "properties": {"query": {"type": "string"},
+                                                                              "objective": {"type": "string", "description": "Goal for this search; say which documents should rank first, which should be excluded, and what specific facts or figures to pull from them."}},
+                                                               "required": ["query", "objective"]}},
+                                        "results_each": {"type": "integer", "description": "Pages per search, 1 to 10. Leave out for 5. Fewer when there are many searches, more when each must go deep."}},
+                         "required": ["searches"]}),
     "research": ("Hand a research task to a service that searches and reads the web in many steps and returns an answer with the pages it "
-                 "rests on. Use it to build a list from criteria (companies of a kind that raised lately, with founders), to fill in the same "
-                 "facts about several named companies or people, or for a question that would take you many searches. It takes a few "
-                 "minutes, so do an ordinary lookup with web_search. Put the whole task in `question`: what to "
+                 "rests on. It is SLOW: a run takes from one minute to more than fifteen, whatever depth is asked, and the owner can be "
+                 "answered about nothing else until it comes back. So do wide research yourself with web_search_many, which takes "
+                 "seconds, and an ordinary lookup with web_search. Use this only when the owner has asked for an exhaustive list and "
+                 "said they will wait, or when your own searches have come back short twice. Put the whole task in `question`: what to "
                  "find, the limits (place, stage, dates, how many), and what to report for each. `depth` says how far it goes: quick "
                  "(a few facts about things already named), normal, or thorough (several times as far, and several times as long). "
                  "Ask for thorough from the start whenever the owner's words ask "

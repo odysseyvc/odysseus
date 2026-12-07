@@ -271,3 +271,79 @@ def test_both_tools_are_offered_with_the_rest_and_known_to_the_parts_that_list_t
     assert {"web_read", "research"} <= set(web.SCHEMAS) and {"web_read", "research"} <= set(resume.READS)
     assert web.READ_TOOL in agent.HELPER_TOOLS and web.RESEARCH_TOOL not in agent.HELPER_TOOLS, "a helper may read a page and may not start a paid run"
     assert any(name == "web_read" for name, _ in STEPS) and any(name == "research" for name, _ in STEPS)
+
+
+# --- many searches at once -------------------------------------------------------------------------------------------
+
+class Searches:
+    """A search service that answers each query with two pages, refuses some as too many at once, and records what it was sent."""
+    def __init__(self, refuse_first=0, broken=()):
+        self.sent, self.refuse, self.broken = [], refuse_first, set(broken)
+
+    def search(self, query, **kw):
+        self.sent.append((query, kw))
+        if query in self.broken:
+            raise RuntimeError("the line dropped")
+        if self.refuse > 0:
+            self.refuse -= 1
+            raise ValueError("Request failed with status code 429: too many")
+        slug = query.split()[0].lower()
+        return N(results=[N(url=f"https://{slug}.example/1", title=f"About {query}", published_date="2030-01-02T00:00:00Z", highlights=["x" * 3000]),
+                          N(url="https://shared.example/all", title="Everything", published_date=None, highlights=["shared words"])],
+                 cost_dollars=N(total=0.007))
+
+
+async def test_many_searches_run_at_once_and_come_back_together_with_every_page_listed_once(tmp_path):
+    exa = Searches()
+    w, journal, seen = made(tmp_path, exa)
+    w._per_s = 0
+    got = text_of(await w.search_many({"searches": [{"query": "Alder batteries", "objective": "who runs it"}, {"query": "Birch reactors", "objective": "funding"},
+                                                    "Cedar robots", {"query": "Alder batteries", "objective": "again"}], "results_each": 3}))
+    assert got.startswith(web.NOTE) and "3 searches run at once" in got and "3 answered; 4 pages, each listed once." in got, "a query asked twice is one search"
+    assert "## 1. Alder batteries" in got and "## 3. Cedar robots" in got and "- About Birch reactors (2030-01-02)\n  https://birch.example/1" in got
+    assert got.count("shared words") == 1 and "https://shared.example/all (already listed under search 1)" in got
+    assert sorted(q for q, _ in exa.sent) == ["Alder batteries", "Birch reactors", "Cedar robots"]
+    kw = dict(exa.sent)["Alder batteries"]
+    assert kw["num_results"] == 3 and kw["objective"] == "who runs it" and kw["contents"] == {"highlights": {"max_characters": web.MANY_EXCERPT[1]}}
+    assert "objective" not in dict(exa.sent)["Cedar robots"]
+    assert "x" * (web.MANY_EXCERPT[1] + 1) not in got, "an excerpt is cut to its share"
+    line = [e for e in __import__("json").loads("[" + ",".join((tmp_path / "j.jsonl").read_text(encoding="utf-8").splitlines()) + "]") if e.get("name") == "web_search_many"][0]
+    assert (line["searches"], line["answered"], line["failed"], line["pages"], line["cost_usd"]) == (3, 3, 0, 4, 0.021)
+    assert seen.sources == ["web search results"], "what came back is recorded as other people's text"
+
+
+async def test_a_search_refused_as_too_many_at_once_is_sent_again_and_one_that_fails_is_named(tmp_path):
+    exa = Searches(refuse_first=2, broken={"Birch reactors"})
+    w, _, _ = made(tmp_path, exa)
+    w._per_s = 0
+    got = text_of(await w.search_many({"searches": ["Alder batteries", "Birch reactors", "Cedar robots"]}))
+    assert "2 answered, 1 did not" in got and "These searches did not answer and may be run again:\n2. Birch reactors (RuntimeError)" in got
+    assert "## 1. Alder batteries" in got and "## 3. Cedar robots" in got
+
+    none = await Web(Searches(broken={"Alder batteries"}), Journal(tmp_path / "k.jsonl")).search_many({"searches": ["Alder batteries"]})
+    assert none.get("is_error") and "None of the searches answered" in text_of(none)
+    assert (await w.search_many({"searches": []})).get("is_error")
+
+
+async def test_sixty_searches_share_the_answer_evenly_and_the_last_is_not_cut_off(tmp_path):
+    exa = Searches()
+    w, _, _ = made(tmp_path, exa)
+    w._per_s = 0
+    got = text_of(await w.search_many({"searches": [f"Topic{n} overview" for n in range(80)], "results_each": 50}))
+    assert len(exa.sent) == web.MANY_MOST == 60 and exa.sent[0][1]["num_results"] == web.MANY_EACH_MOST, "sixty searches and ten pages each at most"
+    assert "## 60. Topic59 overview" in got and "https://topic59.example/1" in got and len(got) < web.MANY_TEXT * 5 // 4
+
+
+def test_many_searches_are_one_decision_on_everything_they_send_and_the_tool_is_offered(tmp_path):
+    from odysseus import resume
+    from odysseus.conversation import STEPS
+    from odysseus.tools import make_gate
+    gate = make_gate(Journal(tmp_path / "j.jsonl"), taint_file=tmp_path / "t.bin")
+    wide = {"searches": [{"query": "seed funds in northern Europe", "objective": "climate hardware"}, {"query": "first rounds this year", "objective": "who led"}]}
+    assert gate.decide(web.MANY_TOOL, wide) == "allow"
+    gate.taint.add("The registration of the company is 4188392077 and the meeting is on Thursday.")
+    assert gate.decide(web.MANY_TOOL, wide) == "allow"
+    assert gate.decide(web.MANY_TOOL, {"searches": wide["searches"] + [{"query": "directors of the company", "objective": "registration 4188392077"}]}) == "ask", \
+        "one search among many that carries a detail from the accounts puts the call to the owner"
+    assert "web_search_many" in web.SCHEMAS and "web_search_many" in resume.READS and any(name == "web_search_many" for name, _ in STEPS)
+    assert "SLOW" in web.SCHEMAS["research"][0] and "web_search_many" in web.SCHEMAS["research"][0]
