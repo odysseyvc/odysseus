@@ -1,0 +1,377 @@
+"""Native Web Chat & Installable PWA Channel served on Odysseus's Door (`/app`, `/app/ws`).
+
+Provides a zero-build, mobile-first dark-mode Progressive Web App with:
+  * Real-time streaming assistant replies over WebSocket (`/app/ws`)
+  * Native interactive Two-Lock Approval Cards (Approve / Decline / Approve for Thread)
+  * Live Goal & Companion & Spend status bar (`/app/api/status`)
+  * Hardened fail-closed auth: requires `ODYSSEUS_WEB_TOKEN` via `POST /app/auth` (sets
+    `HttpOnly; SameSite=Strict` session cookie) or `Authorization: Bearer <token>` header;
+    never passes tokens in URL query strings or logs.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
+import secrets
+import time
+from typing import Any, Callable
+
+from ..journal import Journal
+
+COOKIE_NAME = "odysseus_web_sid"
+SESSION_TTL_S = 86400 * 7
+MAX_SESSIONS = 32
+
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+        "connect-src 'self' ws: wss:; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'"
+    ),
+}
+
+PWA_MANIFEST = {
+    "name": "Odysseus",
+    "short_name": "Odysseus",
+    "start_url": "/app",
+    "display": "standalone",
+    "background_color": "#0b0e14",
+    "theme_color": "#0b0e14",
+    "description": "Personal AI OS with deterministic Two-Lock approvals",
+}
+
+WEB_HTML = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<meta name="theme-color" content="#0b0e14">
+<link rel="manifest" href="/app/manifest.json">
+<title>Odysseus</title>
+<style>
+  :root { --bg:#0b0e14; --panel:#131924; --border:#243044; --text:#e6edf7; --muted:#8b9bb4; --accent:#5b8cff; --ok:#22c55e; --bad:#ef4444; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); height:100dvh; display:flex; flex-direction:column; }
+  header { display:flex; align-items:center; justify-content:space-between; padding:12px 16px; background:var(--panel); border-bottom:1px solid var(--border); gap:12px; }
+  header h1 { font-size:16px; margin:0; letter-spacing:0.02em; }
+  .pill { font-size:12px; padding:3px 10px; border-radius:999px; background:#1c2536; color:var(--muted); border:1px solid var(--border); }
+  .pill.on { color:#86efac; border-color:#166534; }
+  #login { margin:auto; width:min(380px,92vw); background:var(--panel); border:1px solid var(--border); border-radius:14px; padding:24px; display:none; flex-direction:column; gap:12px; }
+  #login input { padding:10px 12px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-size:15px; }
+  #login button, #sendBtn { padding:10px 16px; border-radius:8px; border:none; background:var(--accent); color:#fff; font-weight:600; cursor:pointer; }
+  #shell { display:none; flex:1; flex-direction:column; min-height:0; }
+  #bar { display:flex; gap:8px; padding:8px 16px; background:#0f141e; border-bottom:1px solid var(--border); overflow-x:auto; font-size:12px; color:var(--muted); }
+  #feed { flex:1; overflow-y:auto; padding:16px; display:flex; flex-direction:column; gap:12px; max-width:860px; width:100%; margin:0 auto; }
+  .msg { max-width:86%; padding:10px 14px; border-radius:12px; white-space:pre-wrap; word-break:break-word; }
+  .msg.user { align-self:flex-end; background:#1e3a8a; color:#eff6ff; }
+  .msg.bot { align-self:flex-start; background:var(--panel); border:1px solid var(--border); }
+  .msg.sys { align-self:center; font-size:12px; color:var(--muted); background:transparent; padding:4px 8px; }
+  .card { align-self:flex-start; max-width:92%; background:#171f2e; border:1px solid #3b82f6; border-radius:12px; padding:14px; display:flex; flex-direction:column; gap:10px; }
+  .card-title { font-size:12px; text-transform:uppercase; letter-spacing:0.06em; color:#93c5fd; font-weight:700; }
+  .card-body { white-space:pre-wrap; font-size:14px; }
+  .card-actions { display:flex; gap:8px; flex-wrap:wrap; }
+  .btn-ok { background:var(--ok); color:#052e16; border:none; padding:8px 14px; border-radius:8px; font-weight:700; cursor:pointer; }
+  .btn-no { background:var(--bad); color:#fff; border:none; padding:8px 14px; border-radius:8px; font-weight:700; cursor:pointer; }
+  .btn-alt { background:#1e293b; color:var(--text); border:1px solid var(--border); padding:8px 12px; border-radius:8px; cursor:pointer; }
+  form#composer { display:flex; gap:8px; padding:12px 16px; background:var(--panel); border-top:1px solid var(--border); max-width:860px; width:100%; margin:0 auto; }
+  #input { flex:1; padding:10px 12px; border-radius:10px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-size:15px; }
+  #stopBtn { background:#334155; color:#fff; border:none; border-radius:8px; padding:10px 12px; cursor:pointer; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Odysseus</h1>
+  <span id="conn" class="pill">connecting</span>
+</header>
+<div id="login">
+  <h2 style="margin:0;font-size:18px">Sign in to Odysseus</h2>
+  <p style="margin:0;color:var(--muted);font-size:13px">Enter your access token (<code>ODYSSEUS_WEB_TOKEN</code>).</p>
+  <input id="tok" type="password" placeholder="Access token" autocomplete="current-password">
+  <button id="loginBtn" type="button">Sign in</button>
+  <div id="loginErr" style="color:#fca5a5;font-size:13px"></div>
+</div>
+<div id="shell">
+  <div id="bar">Loading status...</div>
+  <div id="feed"></div>
+  <form id="composer">
+    <input id="input" placeholder="Message Odysseus..." autocomplete="off">
+    <button id="stopBtn" type="button" title="Stop current task">Stop</button>
+    <button id="sendBtn" type="submit">Send</button>
+  </form>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+let ws=null, drafts={};
+function addMsg(cls, text){
+  const el=document.createElement('div');
+  el.className='msg '+cls;
+  el.textContent=text;
+  $('feed').appendChild(el);
+  $('feed').scrollTop=$('feed').scrollHeight;
+  return el;
+}
+function addCard(id, text, thread){
+  const card=document.createElement('div'); card.className='card'; card.id='card-'+id;
+  const t=document.createElement('div'); t.className='card-title'; t.textContent='Approval Required (Two-Lock Gate)';
+  const b=document.createElement('div'); b.className='card-body'; b.textContent=text;
+  const a=document.createElement('div'); a.className='card-actions';
+  const sendDec=(ok,th)=>{
+    if(ws && ws.readyState===1) ws.send(JSON.stringify({type:'decision',approval_id:id,approved:ok,thread:th}));
+    a.innerHTML='<span class="pill">'+(ok?(th?'Approved (thread)':'Approved'):'Declined')+'</span>';
+  };
+  const b1=document.createElement('button'); b1.className='btn-ok'; b1.textContent='Approve'; b1.onclick=()=>sendDec(true,false);
+  const b2=document.createElement('button'); b2.className='btn-no'; b2.textContent='Decline'; b2.onclick=()=>sendDec(false,false);
+  a.append(b1,b2);
+  if(thread){
+    const b3=document.createElement('button'); b3.className='btn-alt'; b3.textContent='Approve Thread'; b3.onclick=()=>sendDec(true,true);
+    a.append(b3);
+  }
+  card.append(t,b,a); $('feed').appendChild(card); $('feed').scrollTop=$('feed').scrollHeight;
+}
+async function refreshStatus(){
+  try{
+    const r=await fetch('/app/api/status',{credentials:'same-origin'});
+    if(!r.ok) return false;
+    const d=await r.json();
+    $('bar').textContent=`Runtime: ${d.runtime} | Today: $${Number(d.spent_usd||0).toFixed(3)} | Open goals: ${d.open_goals} | Devices: ${d.devices}`;
+    return true;
+  }catch{return false;}
+}
+function connect(){
+  const proto=location.protocol==='https:'?'wss:':'ws:';
+  ws=new WebSocket(proto+'//'+location.host+'/app/ws');
+  ws.onopen=()=>{$('conn').textContent='live'; $('conn').className='pill on'; refreshStatus();};
+  ws.onclose=()=>{$('conn').textContent='offline'; $('conn').className='pill'; setTimeout(connect,3000);};
+  ws.onmessage=ev=>{
+    const m=JSON.parse(ev.data);
+    if(m.type==='draft'){
+      if(!drafts[m.draft_id]) drafts[m.draft_id]=addMsg('bot','');
+      drafts[m.draft_id].textContent=m.text;
+      $('feed').scrollTop=$('feed').scrollHeight;
+    } else if(m.type==='message'){
+      Object.values(drafts).forEach(el=>el.remove()); drafts={};
+      addMsg('bot', m.text); refreshStatus();
+    } else if(m.type==='ask'){
+      addCard(m.approval_id, m.text, !!m.thread);
+    } else if(m.type==='file'){
+      addMsg('sys', `File ready: ${m.name} (${m.bytes} bytes)`);
+    } else if(m.type==='notice'){
+      addMsg('sys', m.text);
+    }
+  };
+}
+async function boot(){
+  if(await refreshStatus()){
+    $('login').style.display='none'; $('shell').style.display='flex'; connect();
+  } else {
+    $('login').style.display='flex'; $('shell').style.display='none'; $('conn').textContent='locked';
+  }
+}
+$('loginBtn').onclick=async()=>{
+  $('loginErr').textContent='';
+  const r=await fetch('/app/auth',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify({token:$('tok').value})});
+  if(r.ok){ $('tok').value=''; boot(); } else { $('loginErr').textContent='Invalid token.'; }
+};
+$('composer').onsubmit=e=>{
+  e.preventDefault();
+  const txt=$('input').value.trim();
+  if(!txt || !ws || ws.readyState!==1) return;
+  addMsg('user', txt);
+  ws.send(JSON.stringify({type:'message',text:txt}));
+  $('input').value='';
+};
+$('stopBtn').onclick=()=>{ if(ws && ws.readyState===1) ws.send(JSON.stringify({type:'message',text:'/stop'})); };
+boot();
+</script>
+</body>
+</html>
+"""
+
+
+class WebChatSession:
+    """Implements the Odysseus `Chat` + `ChannelAdapter` interface over active Web PWA WebSockets."""
+
+    name = "web"
+    supports_buttons = True
+    supports_files = True
+
+    def __init__(self, sockets: set[Any], journal: Journal):
+        self._sockets = sockets
+        self._journal = journal
+
+    async def _broadcast(self, payload: dict[str, Any]) -> None:
+        dead = []
+        for ws in list(self._sockets):
+            try:
+                await ws.send_json(payload)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self._sockets.discard(ws)
+
+    async def send(self, text: str) -> None:
+        await self._broadcast({"type": "message", "text": str(text)})
+
+    async def draft(self, draft_id: int, text: str) -> None:
+        await self._broadcast({"type": "draft", "draft_id": int(draft_id), "text": str(text)})
+
+    async def ask(self, text: str, approval_id: str, thread: bool = False) -> None:
+        await self._broadcast({"type": "ask", "approval_id": str(approval_id), "text": str(text), "thread": bool(thread)})
+
+    async def send_file(self, name: str, data: bytes, caption: str = "") -> None:
+        await self._broadcast({
+            "type": "file",
+            "name": name,
+            "bytes": len(data),
+            "caption": caption,
+            "b64": base64.b64encode(data).decode("ascii") if len(data) <= 2 * 1024 * 1024 else "",
+        })
+
+
+class WebAppChannel:
+    """Serves `/app` PWA, `/app/auth`, `/app/api/status`, and `/app/ws` behind Odysseus's Door."""
+
+    def __init__(
+        self,
+        token: str,
+        owner_id: int,
+        conversation: Any,
+        journal: Journal,
+        *,
+        status_provider: Callable[[], dict[str, Any]] | None = None,
+        clock: Callable[[], float] = time.time,
+    ):
+        self._token = str(token or "").strip()
+        self._owner_id = int(owner_id)
+        self._conversation = conversation
+        self._journal = journal
+        self._status_provider = status_provider
+        self._clock = clock
+        self._sessions: dict[str, float] = {}     # sha256(session_cookie) -> expires_at
+        self._sockets: set[Any] = set()
+        self._chat = WebChatSession(self._sockets, journal)
+        self._tasks: set[asyncio.Task] = set()
+
+    @property
+    def offered(self) -> bool:
+        return bool(self._token)
+
+    def chat(self) -> WebChatSession:
+        return self._chat
+
+    def _hash(self, val: str) -> str:
+        return hashlib.sha256(val.encode("utf-8")).hexdigest()
+
+    def _issue_session(self) -> str:
+        now = self._clock()
+        self._sessions = {k: exp for k, exp in self._sessions.items() if exp > now}
+        while len(self._sessions) >= MAX_SESSIONS:
+            oldest = min(self._sessions, key=self._sessions.get)
+            self._sessions.pop(oldest, None)
+        sid = secrets.token_urlsafe(32)
+        self._sessions[self._hash(sid)] = now + SESSION_TTL_S
+        return sid
+
+    def is_authenticated(self, request: Any) -> bool:
+        if not self._token:
+            return False
+        auth = str(request.headers.get("Authorization") or "")
+        if auth.startswith("Bearer "):
+            if hmac.compare_digest(auth[7:].strip(), self._token):
+                return True
+        cookie = str(request.cookies.get(COOKIE_NAME) or "")
+        if cookie:
+            exp = self._sessions.get(self._hash(cookie), 0.0)
+            if exp > self._clock():
+                return True
+        return False
+
+    def attach(self, door: Any) -> Callable[[], None]:
+        if door is None or not self.offered:
+            return lambda: None
+        unsub = [
+            door.route("GET", "/app", self._handle_index),
+            door.route("GET", "/app/manifest.json", self._handle_manifest),
+            door.route("POST", "/app/auth", self._handle_auth),
+            door.route("GET", "/app/api/status", self._handle_status),
+            door.route("GET", "/app/ws", self._handle_ws),
+        ]
+        return lambda: [u() for u in unsub]
+
+    async def _handle_index(self, request: Any) -> Any:
+        from aiohttp import web
+        return web.Response(text=WEB_HTML, content_type="text/html", headers=dict(SECURITY_HEADERS))
+
+    async def _handle_manifest(self, request: Any) -> Any:
+        from aiohttp import web
+        return web.json_response(PWA_MANIFEST, headers={"Cache-Control": "no-store"})
+
+    async def _handle_auth(self, request: Any) -> Any:
+        from aiohttp import web
+        if not self._token:
+            return web.Response(status=403, text="web app disabled")
+        try:
+            body = await request.json()
+        except Exception:
+            return web.Response(status=400, text="invalid json")
+        given = str((body or {}).get("token") or "").strip()
+        if not given or not hmac.compare_digest(given, self._token):
+            self._journal.write("web_app", action="auth", ok=False)
+            return web.Response(status=401, text="unauthorized")
+        sid = self._issue_session()
+        resp = web.json_response({"ok": True}, headers={"Cache-Control": "no-store"})
+        secure = str(request.headers.get("X-Forwarded-Proto") or request.scheme).lower() == "https"
+        resp.set_cookie(COOKIE_NAME, sid, max_age=SESSION_TTL_S, httponly=True, samesite="Strict", secure=secure, path="/app")
+        self._journal.write("web_app", action="auth", ok=True)
+        return resp
+
+    async def _handle_status(self, request: Any) -> Any:
+        from aiohttp import web
+        if not self.is_authenticated(request):
+            return web.Response(status=401, text="unauthorized")
+        info = self._status_provider() if self._status_provider is not None else {}
+        return web.json_response(info, headers={"Cache-Control": "no-store"})
+
+    async def _handle_ws(self, request: Any) -> Any:
+        from aiohttp import WSMsgType, web
+        if not self.is_authenticated(request):
+            return web.Response(status=401, text="unauthorized")
+        ws = web.WebSocketResponse(heartbeat=30.0, max_msg_size=4 * 1024 * 1024)
+        await ws.prepare(request)
+        self._sockets.add(ws)
+        self._journal.write("web_app", action="connect", clients=len(self._sockets))
+        try:
+            async for msg in ws:
+                if msg.type != WSMsgType.TEXT:
+                    continue
+                try:
+                    data = json.loads(msg.data)
+                except ValueError:
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                mtype = data.get("type")
+                if mtype == "message":
+                    text = str(data.get("text") or "").strip()
+                    if text:
+                        task = asyncio.create_task(self._conversation.handle(self._owner_id, text, self._chat))
+                        self._tasks.add(task)
+                        task.add_done_callback(self._tasks.discard)
+                elif mtype == "decision":
+                    aid = str(data.get("approval_id") or "")
+                    approved = bool(data.get("approved"))
+                    thread = bool(data.get("thread"))
+                    if aid:
+                        line = await self._conversation.handle_decision(self._owner_id, aid, approved, thread=thread)
+                        if line:
+                            await ws.send_json({"type": "notice", "text": line})
+        finally:
+            self._sockets.discard(ws)
+            self._journal.write("web_app", action="disconnect", clients=len(self._sockets))
+        return ws

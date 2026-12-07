@@ -165,6 +165,8 @@ class Settings:
     packs: tuple[str, ...] = ()
     # Agent runtime engine: "sdk" (ClaudeSDKClient subprocess) or "stateless" (v2 zero-subprocess async multi-model + UnifiedDB).
     runtime: str = "sdk"
+    # Native Web Chat / PWA channel (/app, /app/ws). Disabled when unset.
+    web_token: str = ""
 
 
 def imessage_on(s: Settings) -> bool:
@@ -347,4 +349,5 @@ def load(env: Mapping[str, str] | None = None, env_file: Path = Path(".env")) ->
         companion_token=merged.get("ODYSSEUS_COMPANION_TOKEN", "").strip(),
         packs=tuple(p.strip().lower() for p in merged.get("ODYSSEUS_PACKS", "").split(",") if p.strip()),
         runtime=(lambda r: r if r in ("sdk", "stateless") else "sdk")(merged.get("ODYSSEUS_RUNTIME", "sdk").strip().lower()),
+        web_token=merged.get("ODYSSEUS_WEB_TOKEN", "").strip(),
     )

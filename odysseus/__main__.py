@@ -773,6 +773,23 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     if attio is not None:
         attio.warm()        # read the workspace's layout now, so the first question about the firm does not wait for it
 
+    if host and settings.web_token and getattr(getattr(shared, "door", None), "listening", False):
+        from .channels.web_app import WebAppChannel
+        web_app = WebAppChannel(
+            settings.web_token,
+            settings.owner_id,
+            conversation,
+            journal,
+            status_provider=lambda: {
+                "runtime": settings.runtime,
+                "model": settings.model,
+                "spent_usd": round(ledger.spent_today(), 4),
+                "open_goals": len(goals.list(include_closed=False)) if goals is not None else 0,
+                "devices": len(getattr(companion_bridge, "_devices", {})) if companion_bridge is not None else 0,
+            },
+        )
+        me.closers.append(web_app.attach(shared.door))
+
     # Optional: WhatsApp as a second channel. It needs a door (a port Meta can reach), which Telegram does not.
     whatsapp = None
     if host and settings.whatsapp_token and settings.whatsapp_phone_id and settings.whatsapp_app_secret and settings.owner_whatsapp:
@@ -1053,7 +1070,11 @@ def member_settings(settings: Settings, user_id: int) -> Settings:
                    whatsapp_token="", whatsapp_phone_id="", whatsapp_app_secret="", whatsapp_verify_token="", owner_whatsapp="",
                    linq_token="", linq_number="", linq_secret="", owner_imessage="",
                    vobiz_auth_id="", vobiz_auth_token="", vobiz_channel_id="", vobiz_number="", vobiz_secret="",
-                   reading_repo="", reading_token="", reading_studio="")       # the reading notes go to the host's own website, and only the host's
+                   reading_repo="", reading_token="", reading_studio="",
+                   web_token="", companion_token="", vapi_api_key="", vapi_phone_id="", vapi_webhook_secret="",
+                   twilio_account_sid="", twilio_auth_token="", twilio_from_number="", owner_phone="",
+                   stripe_issuing_key="", stripe_cardholder_id="", privacy_api_key="",
+                   plaid_client_id="", plaid_secret="", plaid_access_token="")       # host-only channels, phone, bank & web secrets never leak to members
 
 
 def firm_settings(settings: Settings, chat_id: int, attio: bool) -> Settings:
@@ -1077,7 +1098,7 @@ async def main() -> int:
               "conversation are being copied to that service. Set ODYSSEUS_DATA_DIR to a folder that is not synced.", file=sys.stderr)
     # The one port, opened only if something needs it: a public address for sign-ins, or WhatsApp (door.py).
     door = Door()
-    if settings.public_url or imessage_on(settings) or vobiz_on(settings) or (settings.whatsapp_token and settings.whatsapp_phone_id and settings.whatsapp_app_secret and settings.owner_whatsapp):
+    if settings.public_url or settings.web_token or settings.companion_token or imessage_on(settings) or vobiz_on(settings) or (settings.whatsapp_token and settings.whatsapp_phone_id and settings.whatsapp_app_secret and settings.owner_whatsapp):
         await door.open(settings.whatsapp_port)
         from . import shortlink
         shortlink.LINKS.open(door, settings.public_url)       # links the owner is sent go out under this address, not a supplier's
@@ -1089,7 +1110,11 @@ async def main() -> int:
                       secrets=(settings.telegram_token, settings.anthropic_api_key, settings.exa_api_key, settings.composio_api_key,
                                settings.browser_use_api_key, settings.mistral_api_key, settings.agentmail_api_key, settings.e2b_api_key,
                                settings.reading_token, settings.whatsapp_token, settings.whatsapp_app_secret, settings.whatsapp_verify_token,
-                               settings.linq_token, settings.linq_secret, settings.vobiz_auth_id, settings.vobiz_auth_token, settings.vobiz_secret),
+                               settings.linq_token, settings.linq_secret, settings.vobiz_auth_id, settings.vobiz_auth_token, settings.vobiz_secret,
+                               settings.xai_api_key, settings.gemini_api_key, settings.openai_api_key,
+                               settings.vapi_api_key, settings.vapi_webhook_secret, settings.twilio_auth_token,
+                               settings.stripe_issuing_key, settings.privacy_api_key, settings.plaid_secret, settings.plaid_access_token,
+                               settings.companion_token, settings.web_token),
                       full_content=settings.langfuse_full_content)
     marks["tracing"] = round(time.monotonic() - _BEGAN, 1)
     second_call = anthropic_call(settings.anthropic_api_key)
