@@ -7,6 +7,7 @@ from .bundles import ActionBundleEngine, bundle_digest
 from .db import UnifiedDB, cosine_sim, hash_embed
 from .evolve import EvolutionEngine
 from .knowledge import KnowledgeGraph
+from .onboarding import HARD_FLOOR_INVARIANTS, TRUST_TIERS, LifeSweepReport, OnboardingConcierge
 from .packs import Pack, PackBundle, PackContext, PackManager
 from .registry import CHANGE, REACH, READ, CapabilityRegistry, CapabilitySpec, KernelSecurityError
 from .router import FIND_CAPABILITY_NAME, IntentToolRouter, RouteDecision
@@ -59,4 +60,8 @@ __all__ = [
     "GOLDEN_JOBS",
     "UnifiedBrain",
     "UnifiedRecallHit",
+    "HARD_FLOOR_INVARIANTS",
+    "TRUST_TIERS",
+    "LifeSweepReport",
+    "OnboardingConcierge",
 ]

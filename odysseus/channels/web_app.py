@@ -97,6 +97,8 @@ WEB_HTML = r"""<!doctype html>
 <header>
   <h1>Odysseus</h1>
   <div style="display:flex;gap:8px;align-items:center">
+    <button id="sweepBtn" class="btn-alt" style="padding:4px 10px;font-size:12px" type="button">Life Sweep</button>
+    <button id="trustBtn" class="btn-alt" style="padding:4px 10px;font-size:12px" type="button">Trust Ladder</button>
     <button id="canvasToggle" class="btn-alt" style="display:none;padding:4px 10px;font-size:12px" type="button">Canvas</button>
     <span id="conn" class="pill">connecting</span>
   </div>
@@ -147,6 +149,38 @@ function showCanvas(title, html){
 }
 $('canvasClose').onclick=()=>$('canvasPane').classList.remove('open');
 $('canvasToggle').onclick=()=>$('canvasPane').classList.toggle('open');
+$('sweepBtn').onclick=async()=>{
+  try{
+    const r=await fetch('/app/api/onboarding/sweep',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:'{}'});
+    if(!r.ok){ addMsg('sys','Life Sweep is not enabled yet.'); return; }
+    const d=await r.json();
+    const s=d.report||{};
+    addMsg('bot', d.chat_summary || ('Life Sweep complete: '+(s.summary_counts?JSON.stringify(s.summary_counts):'done')));
+  }catch{ addMsg('sys','Could not run Life Sweep.'); }
+};
+$('trustBtn').onclick=async()=>{
+  try{
+    const r=await fetch('/app/api/onboarding',{credentials:'same-origin'});
+    if(!r.ok){ addMsg('sys','Trust Ladder is not enabled yet.'); return; }
+    const d=await r.json();
+    const t=(d.state&&d.state.trust)||{tier:1,name:'Co-Pilot',tagline:'',hard_floors:[]};
+    const card=document.createElement('div'); card.className='card';
+    card.innerHTML='<div class="card-title">Trust Ladder &amp; Hard Floors</div>';
+    const body=document.createElement('div'); body.className='card-body';
+    body.textContent=`Active: Tier ${t.tier} — ${t.name}\n${t.tagline}\nHard floors (always protected): ${(t.hard_floors||[]).join(', ')}` + (d.state&&d.state.meet_url ? `\nAgent link: ${d.state.meet_url}` : '');
+    const acts=document.createElement('div'); acts.className='card-actions';
+    [1,2,3].forEach(n=>{
+      const b=document.createElement('button'); b.className=(t.tier===n?'btn-ok':'btn-alt');
+      b.textContent='Tier '+n;
+      b.onclick=async()=>{
+        await fetch('/app/api/trust',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify({trust_tier:n})});
+        addMsg('sys','Trust Ladder set to Tier '+n+' (hard floors remain enforced).');
+      };
+      acts.appendChild(b);
+    });
+    card.append(body, acts); $('feed').appendChild(card); $('feed').scrollTop=$('feed').scrollHeight;
+  }catch{ addMsg('sys','Could not load Trust Ladder.'); }
+};
 function addTakeover(sid, url, reason, b64){
   const card=document.createElement('div'); card.className='card';
   const t=document.createElement('div'); t.className='card-title'; t.textContent='Live Browser Takeover ('+reason+')';
@@ -338,6 +372,7 @@ class WebAppChannel:
         openai_api_key: str = "",
         xai_api_key: str = "",
         voice_token_minter: Callable[[str], Any] | None = None,
+        onboarding: Any = None,
         clock: Callable[[], float] = time.time,
     ):
         self._token = str(token or "").strip()
@@ -348,6 +383,7 @@ class WebAppChannel:
         self._openai_key = openai_api_key.strip()
         self._xai_key = xai_api_key.strip()
         self._voice_minter = voice_token_minter
+        self._onboarding = onboarding
         self._clock = clock
         self._sessions: dict[str, float] = {}     # sha256(session_cookie) -> expires_at
         self._sockets: set[Any] = set()
@@ -399,6 +435,14 @@ class WebAppChannel:
             door.route("POST", "/app/api/voice/session", self._handle_voice_session),
             door.route("GET", "/app/ws", self._handle_ws),
         ]
+        if self._onboarding is not None:
+            unsub.extend([
+                door.route("GET", "/app/api/onboarding", self._handle_onboarding_get),
+                door.route("POST", "/app/api/onboarding/sweep", self._handle_onboarding_sweep),
+                door.route("POST", "/app/api/trust", self._handle_trust_update),
+                door.route("GET", "/meet/{handle}", self._handle_meet_page),
+                door.route("POST", "/meet/{handle}/request", self._handle_meet_request),
+            ])
         return lambda: [u() for u in unsub]
 
     async def _handle_index(self, request: Any) -> Any:
@@ -466,6 +510,89 @@ class WebAppChannel:
             {"mode": "browser_speech", "ws_url": "/app/ws", "realtime_ready": True},
             headers={"Cache-Control": "no-store"},
         )
+
+    async def _handle_onboarding_get(self, request: Any) -> Any:
+        from aiohttp import web
+        if not self.is_authenticated(request):
+            return web.Response(status=401, text="unauthorized")
+        state = self._onboarding.get_state()
+        ledger = self._onboarding.activity_ledger(limit=25)
+        meet_reqs = self._onboarding.list_meet_requests(limit=10)
+        return web.json_response(
+            {"state": state, "activity_ledger": ledger, "meet_requests": meet_reqs},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def _handle_onboarding_sweep(self, request: Any) -> Any:
+        from aiohttp import web
+        if not self.is_authenticated(request):
+            return web.Response(status=401, text="unauthorized")
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        signals = (body or {}).get("signals") if isinstance(body, dict) else None
+        report = self._onboarding.run_life_sweep(signals=signals)
+        return web.json_response(
+            {"report": report.to_dict(), "chat_summary": report.format_chat()},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def _handle_trust_update(self, request: Any) -> Any:
+        from aiohttp import web
+        if not self.is_authenticated(request):
+            return web.Response(status=401, text="unauthorized")
+        try:
+            body = await request.json()
+        except Exception:
+            return web.Response(status=400, text="invalid json")
+        if not isinstance(body, dict):
+            return web.Response(status=400, text="invalid payload")
+        try:
+            updated = self._onboarding.update_profile(
+                display_name=body.get("display_name"),
+                handle=body.get("handle"),
+                trust_tier=body.get("trust_tier"),
+                connected_apps=body.get("connected_apps"),
+                approved_habits=body.get("approved_habits"),
+                step=body.get("step"),
+            )
+        except ValueError as e:
+            return web.json_response({"error": str(e)}, status=400)
+        return web.json_response({"state": updated}, headers={"Cache-Control": "no-store"})
+
+    async def _handle_meet_page(self, request: Any) -> Any:
+        from aiohttp import web
+        handle = str(request.match_info.get("handle") or "")
+        page = self._onboarding.render_meet_html(handle)
+        if page is None:
+            return web.Response(status=404, text="not found")
+        return web.Response(text=page, content_type="text/html", headers=dict(SECURITY_HEADERS))
+
+    async def _handle_meet_request(self, request: Any) -> Any:
+        from aiohttp import web
+        handle = str(request.match_info.get("handle") or "")
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"error": "invalid json"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"error": "invalid payload"}, status=400)
+        try:
+            res = self._onboarding.submit_meet_request(
+                handle,
+                requester_name=str(body.get("requester_name") or ""),
+                requester_email=str(body.get("requester_email") or ""),
+                proposed_slot=str(body.get("proposed_slot") or ""),
+                topic=str(body.get("topic") or ""),
+            )
+        except KeyError:
+            return web.json_response({"error": "unknown handle"}, status=404)
+        except PermissionError as e:
+            return web.json_response({"error": str(e)}, status=429)
+        except ValueError as e:
+            return web.json_response({"error": str(e)}, status=400)
+        return web.json_response(res, status=201, headers={"Cache-Control": "no-store"})
 
     async def _handle_ws(self, request: Any) -> Any:
         from aiohttp import WSMsgType, web
