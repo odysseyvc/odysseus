@@ -367,7 +367,21 @@ class ScheduleStore:
 
     def listing(self) -> str:
         jobs = self.jobs()
-        return "\n".join(j.describe() + self._permit_words(j.id) for j in jobs) if jobs else "(nothing scheduled)"
+        # Each job with its last run. The time shown first is the NEXT run; shown that alone, the model told the owner that
+        # routines which had run that morning had "not run yet".
+        last: dict[str, tuple[str, str]] = {}
+        try:
+            for job_id, ran, outcome in self._db.execute("select job_id, ran, outcome from runs order by ran"):
+                last[str(job_id)] = (str(ran), str(outcome))
+        except Exception:
+            last = {}
+
+        def ran(job_id: str) -> str:
+            if job_id not in last:
+                return ""
+            when, outcome = last[job_id]
+            return f" (that is its next run; it last ran {when[:16].replace('T', ' ')}: {outcome})"
+        return "\n".join(j.describe() + self._permit_words(j.id) + ran(j.id) for j in jobs) if jobs else "(nothing scheduled)"
 
     def pop_changes(self) -> list[str]:
         out, self._pending = self._pending, []

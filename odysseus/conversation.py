@@ -1216,6 +1216,8 @@ class Conversation:
 
     def record_delivery(self, text: str) -> None:
         self._delivered.append(text)
+        if getattr(self, "_history", None) is not None:
+            self._history.add_sent(text)        # kept, so that it can be read back later by date (history.py)
 
     def _pass_reasons(self) -> list[str]:
         """The firm's own reasons for passing, read from its database's layout if it keeps a list; a general list otherwise."""

@@ -444,3 +444,12 @@ def test_a_job_can_repeat_every_half_hour():
     at = datetime(2026, 11, 20, 9, 0)
     assert "half-hourly" in REPEATS and next_occurrence(at, "half-hourly", at) == datetime(2026, 11, 20, 9, 30)
     assert next_occurrence(at, "half-hourly", datetime(2026, 11, 20, 11, 10)) == datetime(2026, 11, 20, 11, 30), "after a gap it resumes on its rhythm, once"
+
+
+def test_the_listing_says_when_each_job_last_ran_so_a_next_run_is_not_read_as_a_first(tmp_path):
+    x = rig(tmp_path)
+    job = x.store.add("reminder", "Water the plants", "2026-11-18T09:00", "daily")
+    assert "last ran" not in x.store.listing()
+    x.store.finish(job, "delivered")
+    line = x.store.listing()
+    assert "(that is its next run; it last ran " in line and ": delivered)" in line

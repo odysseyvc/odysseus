@@ -443,6 +443,23 @@ def make_memory_handlers(memory: MemoryStore, journal: Journal, history: Any = N
         return _ok("Noted.")
 
     async def recall(args: dict[str, Any]) -> dict[str, Any]:
+        if args.get("sent_days") and history is not None:
+            # What the program itself sent unasked, by date and not by word: "everything your routines sent me this week".
+            import time
+            try:
+                days = max(1, min(int(args["sent_days"]), 60))
+            except (TypeError, ValueError):
+                return _err("`sent_days` must be a number of days.")
+            rows = history.sent_since(time.time() - days * 86400)
+            every = history.sent_since(0, limit=100000)
+            journal.write("tool", name="recall", ok=True, sent=len(rows), days=days)
+            if taint is not None and rows:
+                taint.saw("what scheduled runs sent")
+            kept_from = (f" Messages sent unasked have been kept since {history_mod.datetime.fromtimestamp(every[0]['ts']).strftime('%d %b %Y, %H:%M')}; "
+                         "anything sent before that is in the owner's chat and not here.") if every else " None has been kept yet: keeping them began with this version."
+            if not rows:
+                return _ok(f"Nothing sent unasked in the last {days} days is kept here.{kept_from} list_schedule shows when each job last ran.")
+            return _ok(history_mod.SENT_NOTE + kept_from + "\n\n" + history_mod.show(rows))
         hits = memory.search(str(args.get("query", "")))
         # Earlier conversations are searched too, by plain word matching (history.py). What comes back from there is not
         # memory: replies may quote what other people wrote, so it is marked as such and recorded as outside material.
@@ -550,8 +567,9 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
             return await plain(args)
     search = tool("web_search", spec.description, spec.input_schema)(search_handler)
     recall = tool("recall", "Search your saved notes and entries, and what was said in earlier conversations, by keyword, for when the owner "
-                  "refers to something that is not in view.",
-                  {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]})(m["recall"])
+                  "refers to something that is not in view. With `sent_days`: every message routines and reminders sent in that many days.",
+                  {"type": "object", "properties": {"query": {"type": "string"}, "sent_days": {"type": "integer"}},
+                   "required": ["query"]})(m["recall"])
     app_tools = {}
     if apps is not None:
         h = apps.handlers()
