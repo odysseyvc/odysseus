@@ -125,13 +125,13 @@ def test_format_events_shows_organizer_creator_and_rsvp_status():
         "items": [
             {
                 "id": "ev1",
-                "summary": "Aaryaman <> Debarun Weekly Sync",
+                "summary": "Tara <> Owner Weekly Sync",
                 "start": {"dateTime": "2026-12-07T15:00:00+05:30"},
                 "end": {"dateTime": "2026-12-07T15:30:00+05:30"},
-                "organizer": {"email": "aaryaman@fund.vc", "displayName": "Aaryaman"},
+                "organizer": {"email": "tara@example.com", "displayName": "Tara"},
                 "attendees": [
-                    {"email": "aaryaman@fund.vc", "responseStatus": "accepted"},
-                    {"email": "debarun@fund.vc", "self": True, "responseStatus": "needsAction"},
+                    {"email": "tara@example.com", "responseStatus": "accepted"},
+                    {"email": "owner@example.com", "self": True, "responseStatus": "needsAction"},
                 ],
             },
             {
@@ -139,12 +139,12 @@ def test_format_events_shows_organizer_creator_and_rsvp_status():
                 "summary": "Focus Block",
                 "start": {"dateTime": "2026-12-07T17:00:00+05:30"},
                 "end": {"dateTime": "2026-12-07T18:00:00+05:30"},
-                "organizer": {"email": "debarun@fund.vc", "self": True},
+                "organizer": {"email": "owner@example.com", "self": True},
             },
         ]
     }
     text = format_events(payload)
-    assert "[by Aaryaman]" in text
+    assert "[by Tara]" in text
     assert "[RSVP: needsAction]" in text
     assert "[by you]" in text
 
