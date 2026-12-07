@@ -57,6 +57,71 @@ def scrub(text: str, secrets: tuple[str, ...]) -> str:
     return _SHAPES.sub(REDACTED, text)
 
 
+def _map_usage(usage: dict[str, Any] | None) -> dict[str, int] | None:
+    if not isinstance(usage, dict) or not usage:
+        return None
+    inp = int(usage.get("input_tokens") or usage.get("prompt_tokens") or usage.get("input") or 0)
+    out = int(usage.get("output_tokens") or usage.get("completion_tokens") or usage.get("output") or 0)
+    cached = int(usage.get("cache_read_input_tokens") or usage.get("input_cached_tokens") or 0)
+    cache_write = int(usage.get("cache_creation_input_tokens") or usage.get("input_cache_creation") or 0)
+    mapped: dict[str, int] = {"input": inp, "output": out}
+    if cached:
+        mapped["input_cached_tokens"] = cached
+    if cache_write:
+        mapped["input_cache_creation"] = cache_write
+    mapped["total"] = int(usage.get("total") or (inp + out + cached + cache_write))
+    return mapped
+
+
+class _Observation:
+    """Safe child-span wrapper (generation or tool); no-op when tracing is off and never raises."""
+
+    def __init__(self, span: Any = None, clean_payload: Any = None):
+        self._span = span
+        self._clean_payload = clean_payload or (lambda v, limit=4000: str(v)[:limit])
+
+    def finish(
+        self,
+        *,
+        output: Any = None,
+        model: str | None = None,
+        usage: dict[str, Any] | None = None,
+        cost_usd: float | None = None,
+        completion_start_time: Any = None,
+        level: str | None = None,
+        is_error: bool = False,
+        status_message: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
+        if self._span is None:
+            return
+        kwargs: dict[str, Any] = {}
+        if output is not None:
+            kwargs["output"] = self._clean_payload(output, limit=8000)
+        if model:
+            kwargs["model"] = model
+        mapped_usage = _map_usage(usage)
+        if mapped_usage is not None:
+            kwargs["usage_details"] = mapped_usage
+        if cost_usd is not None:
+            kwargs["cost_details"] = {"total": round(float(cost_usd), 6)}
+        if completion_start_time is not None:
+            kwargs["completion_start_time"] = completion_start_time
+        eff_level = level or ("ERROR" if is_error else None)
+        if eff_level:
+            kwargs["level"] = eff_level
+        if status_message is not None:
+            kwargs["status_message"] = self._clean_payload(status_message, limit=400)
+        if metadata:
+            kwargs["metadata"] = metadata
+        if not kwargs:
+            return
+        try:
+            self._span.update(**kwargs)
+        except Exception:
+            pass
+
+
 class _Task:
     """One task being traced. Every method is safe to call when tracing is off."""
 
@@ -140,6 +205,89 @@ class Tracing:
             return bool(self._client and self._client.auth_check())
         except Exception:
             return False
+
+    def _clean_payload(self, val: Any, limit: int = 4000) -> str:
+        """Serialize a span payload, scrub secrets and private account contents, and cap length."""
+        if isinstance(val, str):
+            text = val
+        else:
+            try:
+                text = json.dumps(val, ensure_ascii=False)
+            except Exception:
+                text = str(val)
+        return self.clean(text)[:limit]
+
+    @contextmanager
+    def generation(
+        self,
+        name: str,
+        *,
+        model: str = "",
+        input: Any = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> Iterator[_Observation]:
+        """Wrap one LLM call as a child generation span under the active trace."""
+        if not self.on or self._client is None:
+            yield _Observation()
+            return
+        try:
+            cm = self._client.start_as_current_observation(
+                name=name,
+                as_type="generation",
+                model=model or None,
+                input=self._clean_payload(input) if input is not None else None,
+                metadata=metadata or None,
+            )
+            span = cm.__enter__()
+        except Exception:
+            yield _Observation()
+            return
+        exc_info: tuple[Any, Any, Any] = (None, None, None)
+        try:
+            yield _Observation(span, self._clean_payload)
+        except BaseException as exc:
+            exc_info = (type(exc), exc, exc.__traceback__)
+            raise
+        finally:
+            try:
+                cm.__exit__(*exc_info)
+            except Exception:
+                pass
+
+    @contextmanager
+    def tool(
+        self,
+        name: str,
+        *,
+        input: Any = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> Iterator[_Observation]:
+        """Wrap one tool call as a child tool span under the active trace."""
+        if not self.on or self._client is None:
+            yield _Observation()
+            return
+        try:
+            cm = self._client.start_as_current_observation(
+                name=name,
+                as_type="tool",
+                input=self._clean_payload(input) if input is not None else None,
+                metadata=metadata or None,
+            )
+            span = cm.__enter__()
+        except Exception:
+            yield _Observation()
+            return
+        exc_info: tuple[Any, Any, Any] = (None, None, None)
+        try:
+            yield _Observation(span, self._clean_payload)
+        except BaseException as exc:
+            exc_info = (type(exc), exc, exc.__traceback__)
+            raise
+        finally:
+            try:
+                cm.__exit__(*exc_info)
+            except Exception:
+                pass
 
     @contextmanager
     def task(self, text: str, session: str = "", tags: tuple[str, ...] = (), user: str = "owner") -> Iterator[_Task]:

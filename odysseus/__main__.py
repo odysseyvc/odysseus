@@ -850,7 +850,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
             who["agent"] = StatelessAgentRunner(
                 settings, journal, tools_for_a_conversation(who), gate=gate,
                 system_prompt=instructions, db=shared_db, tenant_id=str(settings.owner_id),
-                saas=saas_control, **more,
+                saas=saas_control, tracing=tracing, **more,
             )
         else:
             who["agent"] = AgentRunner(settings, journal, tools_for_a_conversation(who), gate=gate, system_prompt=instructions, **more)

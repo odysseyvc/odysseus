@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from contextlib import nullcontext
+from datetime import datetime, timezone
 import json
 import re
 import time
@@ -667,6 +669,11 @@ def extract_tool_map(tool_source: Any) -> tuple[list[dict[str, Any]], dict[str, 
     return schemas, handlers
 
 
+class _NoopSpan:
+    def finish(self, **_: Any) -> None:
+        return None
+
+
 class StatelessAgentRunner:
     """Zero-subprocess drop-in replacement for `AgentRunner` backed by `UnifiedDB` and direct async LLM APIs."""
 
@@ -686,6 +693,7 @@ class StatelessAgentRunner:
         allowed_tools: frozenset[str] | None = None,
         router: IntentToolRouter | None = None,
         saas: Any = None,
+        tracing: Any = None,
         **_ignored: Any,
     ):
         self._s = settings
@@ -702,6 +710,7 @@ class StatelessAgentRunner:
         self._allowed = allowed_tools
         self._router = router if router is not None else (IntentToolRouter() if getattr(settings, "tool_routing", True) else None)
         self._saas = saas
+        self._tracing = tracing
         self._run_lock = asyncio.Lock()
 
         # AgentRunner-compatible public attributes
@@ -900,6 +909,40 @@ class StatelessAgentRunner:
         *,
         unlocked: set[str] | None = None,
     ) -> dict[str, Any]:
+        tool_cm = (
+            self._tracing.tool(tc.name, input=tc.arguments, metadata={"tool_use_id": tc.id})
+            if self._tracing is not None and hasattr(self._tracing, "tool")
+            else nullcontext(_NoopSpan())
+        )
+        tool_began = time.monotonic()
+        with tool_cm as tspan:
+            try:
+                res = await self._execute_one_tool_inner(tc, on_step, on_back, unlocked=unlocked)
+            except BaseException as exc:
+                tspan.finish(
+                    is_error=True,
+                    status_message=f"{type(exc).__name__}: {str(exc)[:200]}",
+                    metadata={"elapsed_s": round(time.monotonic() - tool_began, 2)},
+                )
+                raise
+            res_text = str(res.get("content") or "")
+            is_err = bool(res.get("is_error"))
+            tspan.finish(
+                output=res_text,
+                is_error=is_err,
+                status_message=res_text[:200] if is_err else None,
+                metadata={"elapsed_s": round(time.monotonic() - tool_began, 2)},
+            )
+            return res
+
+    async def _execute_one_tool_inner(
+        self,
+        tc: ToolCall,
+        on_step: Any,
+        on_back: Any,
+        *,
+        unlocked: set[str] | None = None,
+    ) -> dict[str, Any]:
         # Pure read-only dynamic capability discovery meta-tool (promotes tools into next turn's schema list;
         # every unlocked tool still passes full Lock 1 Gate + Lock 2 Guarded checks when invoked).
         if tc.name == FIND_CAPABILITY_NAME and self._router is not None:
@@ -1044,9 +1087,12 @@ class StatelessAgentRunner:
                 if self._stopped:
                     break
                 streamed_any = False
+                first_token_at: datetime | None = None
 
                 async def _on_stream_delta(partial: str) -> None:
-                    nonlocal first_word, last_text, streamed_any
+                    nonlocal first_word, first_token_at, last_text, streamed_any
+                    if first_token_at is None:
+                        first_token_at = datetime.now(timezone.utc)
                     if first_word is None:
                         first_word = round(time.monotonic() - began, 2)
                     last_text = said + partial
@@ -1084,38 +1130,67 @@ class StatelessAgentRunner:
                 extra_kw = {"on_delta": _on_stream_delta} if "on_delta" in sig.parameters else {}
                 if "max_tokens" in sig.parameters:
                     extra_kw["max_tokens"] = int(getattr(self._s, "max_output_tokens", 0) or 32_000)
-                # The call is a task of its own so that "stop" can abandon it at once. Nothing has been added to the
-                # conversation for it yet, so abandoning it leaves the conversation as it was.
-                self._call_task = asyncio.ensure_future(self._provider.complete(
-                    model=turn_model,
-                    system=self._system_prompt,
-                    messages=messages,
-                    tools=active_tools,
-                    **extra_kw,
-                ))
-                try:
-                    resp = await self._call_task
-                except asyncio.CancelledError:
-                    if self._stopped:
-                        break
-                    raise
-                except RuntimeError as e:
-                    err_s = str(e)
-                    if " 400" in err_s and not thinking_dropped:
-                        # Recover cleanly from ANY HTTP 400 caused by thinking signatures, missing routed tool
-                        # definitions, or malformed prior turns: strip thinking, repair alternation, and unlock
-                        # the full tool schema list so one bad turn can NEVER brick the conversation.
-                        thinking_dropped = True
-                        fallback_full_tools = True
-                        messages = sound(without_thinking(messages))
-                        if self._persist:
-                            self._db.replace_messages(self._tenant_id, self.session_id, messages)
-                        self._journal.write("repaired", where="stateless.http400", message=err_s[:240])
-                        continue
-                    raise
-                finally:
-                    self._call_task = None
-                call_cost = estimate_usd(resp.model if resp.model in PRICES else self._model, resp.usage)
+                gen_cm = (
+                    self._tracing.generation(
+                        f"llm.turn_{turn}",
+                        model=turn_model,
+                        input=raw_prompt if turn == 1 else f"turn {turn} ({len(messages)} messages)",
+                        metadata={"turn": turn, "tier": model_tier, "tools_count": len(active_tools)},
+                    )
+                    if self._tracing is not None and hasattr(self._tracing, "generation")
+                    else nullcontext(_NoopSpan())
+                )
+                turn_began = time.monotonic()
+                with gen_cm as gen:
+                    # The call is a task of its own so that "stop" can abandon it at once. Nothing has been added to the
+                    # conversation for it yet, so abandoning it leaves the conversation as it was.
+                    self._call_task = asyncio.ensure_future(self._provider.complete(
+                        model=turn_model,
+                        system=self._system_prompt,
+                        messages=messages,
+                        tools=active_tools,
+                        **extra_kw,
+                    ))
+                    try:
+                        resp = await self._call_task
+                    except asyncio.CancelledError as e:
+                        gen.finish(level="ERROR", status_message=f"CancelledError: {str(e)[:200]}")
+                        if self._stopped:
+                            break
+                        raise
+                    except RuntimeError as e:
+                        err_s = str(e)
+                        gen.finish(level="ERROR", status_message=f"RuntimeError: {err_s[:200]}")
+                        if " 400" in err_s and not thinking_dropped:
+                            # Recover cleanly from ANY HTTP 400 caused by thinking signatures, missing routed tool
+                            # definitions, or malformed prior turns: strip thinking, repair alternation, and unlock
+                            # the full tool schema list so one bad turn can NEVER brick the conversation.
+                            thinking_dropped = True
+                            fallback_full_tools = True
+                            messages = sound(without_thinking(messages))
+                            if self._persist:
+                                self._db.replace_messages(self._tenant_id, self.session_id, messages)
+                            self._journal.write("repaired", where="stateless.http400", message=err_s[:240])
+                            continue
+                        raise
+                    except BaseException as e:
+                        gen.finish(level="ERROR", status_message=f"{type(e).__name__}: {str(e)[:200]}")
+                        raise
+                    finally:
+                        self._call_task = None
+                    call_cost = estimate_usd(resp.model if resp.model in PRICES else self._model, resp.usage)
+                    gen.finish(
+                        output=resp.text or [tc.name for tc in resp.tool_calls],
+                        model=resp.model or turn_model,
+                        usage=resp.usage,
+                        cost_usd=call_cost,
+                        completion_start_time=first_token_at,
+                        metadata={
+                            "stop_reason": resp.stop_reason,
+                            "tool_calls": [tc.name for tc in resp.tool_calls],
+                            "elapsed_s": round(time.monotonic() - turn_began, 2),
+                        },
+                    )
                 self._calls[f"t{turn}"] = call_cost
                 totals["tokens_in"] += int(resp.usage.get("input_tokens") or 0)
                 totals["tokens_out"] += int(resp.usage.get("output_tokens") or 0)

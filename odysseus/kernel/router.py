@@ -44,6 +44,7 @@ FIND_CAPABILITY_SCHEMA: dict[str, Any] = {
 # Always-included compact core tools (if present in the full toolset).
 CORE_ALWAYS_ON: tuple[str, ...] = (
     "web_search",
+    "web_search_many",
     "web_read",
     "recall",
     "remember",
@@ -85,7 +86,7 @@ DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
         re.compile(r"\b(remember|recall|forgot|forget|memory|know\s+about|relationship|who\s+is|prefer|preference|fact|history|graph|learned|habit)\b", re.I),
     ),
     "swarm": (
-        ("spawn_agents", "ask_grok", "ask_specialist", "web_search", "web_read"),
+        ("spawn_agents", "ask_grok", "ask_specialist", "web_search", "web_search_many", "web_read"),
         re.compile(r"\b(research|deep\s+dive|compare|comparison|investigate|analyze|analysis|pros\s+and\s+cons|twitter|x\.com|grok|trending|breaking|news|sentiment|market|competitor|swarm|parallel)\b", re.I),
     ),
     "bundles": (
