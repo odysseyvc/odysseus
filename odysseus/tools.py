@@ -149,7 +149,9 @@ def describe_search(args: dict[str, Any], taint: Taint) -> str:
 # - reading an attachment is not: it keeps the file, and may pay for its pages against what is left of the budget;
 # - the `..._run` tools are not: one name covers reading and changing, and a label belongs to the name.
 READS = frozenset({"recall", "list_schedule", "checkin_list", "list_watches", "skill_read", "portfolio_show", "round_maths", "rule_list",
-                   "mail_search", "mail_read", "calendar_list", "inbox_list", "inbox_read", "files_find", "attio_find", "app_find"})
+                   "mail_search", "mail_read", "calendar_list", "inbox_list", "inbox_read", "files_find", "attio_find", "app_find",
+                   "goal_list", "goal_get", "custom_tool_list", "page_versions", "phone_status", "card_list",
+                   "finance_balances", "finance_transactions", "finance_subscriptions", "device_status"})
 _READING = ToolAnnotations(readOnlyHint=True)
 
 
@@ -170,7 +172,8 @@ def empty_server() -> Any:
 def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: bool = False, with_browser: bool = False,
               browser_ask_signed_in: bool = True, anyapp: AnyApp | None = None, apps: Apps | None = None,
               with_watches: bool = False, taint_file: Any = None, browser: Browser | None = None, attio: Any = None,
-              services: Any = (), auto_small: bool = False, escalate: Any = None, authority: Any = None, rules: Any = None) -> Gate:
+              services: Any = (), auto_small: bool = False, escalate: Any = None, authority: Any = None, rules: Any = None,
+              sandbox_internet: bool = False) -> Gate:
     """The gate for conversations, with a rule for every tool that exists.
 
     `auto_small` is the owner's choice (19 November 2026) to be asked as little as possible: small changes that can be
@@ -366,9 +369,40 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
     from .mailbox import INBOX_SEND, describe_own_send
     gate.rule(INBOX_SEND, ASK, describe_own_send, floor=True)
     # Code run on a throwaway machine with no internet (sandbox.py): it can reach nothing of the owner's but the kept
-    # files it is handed, and can send them nowhere. What it makes goes to the owner's own chat. So it runs unasked.
-    gate.rule(_name("run_code"), ALLOW)
-    gate.rule(_name("job_start"), ALLOW)        # a longer run on the same computer, by the same reasoning as run_code
+    # files it is handed, and can send them nowhere. When the computer has internet access, code or files carrying
+    # anything read from the owner's accounts (or running after untrusted text was read) could exfiltrate data, so
+    # those runs are gated behind the floor (always asked, never silently judged).
+    def describe_code(a: dict[str, Any]) -> str:
+        code_text = str(a.get("code") or "").strip()
+        ids = [str(i) for i in (a.get("files") or []) if str(i).strip()]
+        found = taint.leaked(code_text)
+        why = (f"Details recognised from your accounts: {', '.join(found)}." if found
+               else "This task has read files or text other people wrote, or passes kept files into a computer with internet access.")
+        files_line = f"\nFiles passed in: {', '.join(ids[:10])}" if ids else ""
+        preview = code_text[:600] + ("..." if len(code_text) > 600 else "")
+        return f"Run code on your internet-connected computer?\n\n{why}{files_line}\n\n{preview}"
+
+    def describe_job(a: dict[str, Any]) -> str:
+        cmd = " ".join(str(a.get("command") or "").split())[:400]
+        found = taint.leaked(cmd)
+        why = (f"Details recognised from your accounts: {', '.join(found)}." if found
+               else "This task has read text other people wrote, and the computer has internet access.")
+        return f"Start a background job on your internet-connected computer?\n\n{why}\n\n{cmd}"
+
+    if sandbox_internet:
+        gate.rule(_name("run_code"),
+                  lambda a: ASK if (bool(taint.sources) or bool(a.get("files"))
+                                    or taint.leaked(str(a.get("code") or ""))
+                                    or taint.spill(str(a.get("code") or ""))) else ALLOW,
+                  describe_code, floor=True)
+        gate.rule(_name("job_start"),
+                  lambda a: ASK if (bool(taint.sources)
+                                    or taint.leaked(str(a.get("command") or ""))
+                                    or taint.spill(str(a.get("command") or ""))) else ALLOW,
+                  describe_job, floor=True)
+    else:
+        gate.rule(_name("run_code"), ALLOW)
+        gate.rule(_name("job_start"), ALLOW)
     gate.rule(_name("job_check"), ALLOW)
     # Marking one of the owner's kept files as the template their documents start from. Nothing leaves, the owner is told,
     # and it is undone in a word.
@@ -394,16 +428,29 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
 
     def more_of_the_same(tool: str, a: dict[str, Any]) -> str:
         """What the owner's approval of one step covers for the rest of its task (gate.covered): the same tool, and for a
-        tool that runs a named action, the same action. Three kinds of step are shown every time all the same. One on
-        the floor, which the gate itself leaves out. A lookup that carries a detail recognised from the owner's
-        accounts: an approval to look some names up is not one to send a reference number after them. And what is kept
-        for later conversations (a note, a line in memory, a watch): it is read again long after this task, so each is
-        seen."""
-        if tool in (_name("remember"), _name("note"), WATCH_TOOL):
+        tool that runs a named action, the same action. High-impact actions that persist, mutate broad sets of records,
+        or cross sites/files are never covered silently."""
+        never = {_name("remember"), _name("note"), WATCH_TOOL, SCHEDULE_TOOL,
+                 _name("mail_archive_all"), _name("calendar_delete"), _name("attio_file"), _name("drive_put"),
+                 _name("goal_create"), _name("custom_tool_create"), _name("custom_tool_run"),
+                 _name("video_generate"), _name("phone_call"), _name("phone_call_owner"),
+                 _name("card_create"), _name("device_act"), _name("page_rollback")}
+        if tool in never:
             return ""
+        if tool == _name("browse"):
+            site = str(a.get("site") or "").strip().lower()
+            return f"{tool} {site}" if site else ""
         if gate.is_query(tool, a) and taint.leaked(json.dumps(a, ensure_ascii=False, default=str)):
             return ""
-        return f"{tool} {str(a.get('tool') or '').strip().upper()}".strip()
+        slug = str(a.get("tool") or "").strip().upper()
+        if tool in (anyapp_mod.APP_RUN, anyapp_mod.APP_MANY) and slug:
+            words = set(slug.split("_")[1:])
+            if words & anyapp_mod.HARD:
+                inner = a.get("arguments") if isinstance(a.get("arguments"), dict) else {}
+                container = next((str(inner[k]).strip() for k in ("spreadsheet_id", "spreadsheetId", "document_id", "documentId")
+                                  if isinstance(inner.get(k), str) and inner[k].strip()), "")
+                return f"{tool} {slug} {container}" if container else ""
+        return f"{tool} {slug}".strip()
     gate.set_cover(more_of_the_same)
     if with_watches:
         # A watch commits the owner to unattended checks of everything that arrives, for as long as it stands. Set up from
@@ -516,7 +563,8 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
                      checkins: Any = None, leads: Any = None, files: Any = None, send_file: Any = None, inbox: Any = None, code: Any = None, peers: Any = None,
                      skills: Any = None, portfolio: Any = None, reviewer: Any = None, manage: Any = None, web: Any = None,
                      batches: Any = None, owed: Any = None, own_files: Any = None, drive: Any = None, pages_out: Any = None,
-                     rules: Any = None, vouch: Any = None):
+                     rules: Any = None, vouch: Any = None, goals: Any = None, toolsmith: Any = None, models: Any = None,
+                     imagine: Any = None, phone: Any = None, finance: Any = None, companion: Any = None):
     """The full server for conversations, or (read_only) the small one for unattended routines.
 
     `vouch` (read_only only): for the agent that runs the owner's routines, what may let a lookup that carries details
@@ -789,7 +837,12 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
     if code:
         from . import sandbox as sandbox_mod
         described = sandbox_mod.schemas(bool(getattr(code.get("run_code"), "documents", False)), bool(getattr(code.get("run_code"), "lasting", False)))
-        tools += [tool(n, described[n][0], described[n][1])(code[n]) for n in described if n in code]
+        ch = dict(code)
+        if gate is not None:
+            for guarded_name in ("run_code", "job_start"):
+                if guarded_name in ch:
+                    ch[guarded_name] = gate.guarded(_name(guarded_name), ch[guarded_name])      # lock 2: internet/tainted runs must pass the gate
+        tools += [tool(n, described[n][0], described[n][1])(ch[n]) for n in described if n in ch]
     if owed is not None and not read_only:
         # What the owner said they would do and what they are waiting for (owed.py).
         from . import owed as owed_mod
@@ -841,8 +894,12 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
         tools += [tool(n, skills_mod.SCHEMAS[n][0], skills_mod.SCHEMAS[n][1])(sk[n]) for n in skills_mod.SCHEMAS]
     if peers:
         from . import peers as peers_mod
-        if gate is not None and "colleague_file" in peers:
-            peers = {**peers, "colleague_file": gate.guarded(peers_mod.COLLEAGUE_FILE, peers["colleague_file"])}     # lock 2: only the file that was approved
+        if gate is not None:
+            peers = dict(peers)
+            if "colleague_file" in peers:
+                peers["colleague_file"] = gate.guarded(peers_mod.COLLEAGUE_FILE, peers["colleague_file"])     # lock 2: only the file that was approved
+            if "colleague_ask" in peers:
+                peers["colleague_ask"] = gate.guarded(_name("colleague_ask"), peers["colleague_ask"])         # lock 2: only the question that passed the gate
         tools += [tool(n, peers_mod.SCHEMAS[n][0], peers_mod.SCHEMAS[n][1])(peers[n]) for n in peers_mod.SCHEMAS if n in peers]
     if leads is not None:
         from . import leads as leads_mod
@@ -939,6 +996,48 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
         research = gate.guarded(web_mod.RESEARCH_TOOL, web.research) if gate is not None else web.research
         tools += [tool("web_read", web_mod.SCHEMAS["web_read"][0], web_mod.SCHEMAS["web_read"][1])(read),
                   tool("research", web_mod.SCHEMAS["research"][0], web_mod.SCHEMAS["research"][1])(research)]
+    if goals is not None and not read_only:
+        from . import goals as goals_mod
+        gh = goals.handlers()
+        if gate is not None:
+            gh = {**gh, **{n: gate.guarded(full, gh[n]) for n, full in goals_mod.GUARDED.items() if n in gh}}
+        tools += [tool(n, goals_mod.SCHEMAS[n][0], goals_mod.SCHEMAS[n][1])(gh[n]) for n in goals_mod.SCHEMAS]
+    if toolsmith is not None and not read_only:
+        from . import toolsmith as toolsmith_mod
+        th = toolsmith.handlers()
+        if gate is not None:
+            th = {**th, **{n: gate.guarded(full, th[n]) for n, full in toolsmith_mod.GUARDED.items() if n in th}}
+        tools += [tool(n, toolsmith_mod.SCHEMAS[n][0], toolsmith_mod.SCHEMAS[n][1])(th[n]) for n in toolsmith_mod.SCHEMAS]
+    if models is not None and models.offered and not read_only:
+        from . import models as models_mod
+        mh, mschemas = models.handlers(), models.schemas()
+        if gate is not None:
+            mh = {**mh, **{n: gate.guarded(full, mh[n]) for n, full in models_mod.GUARDED.items() if n in mh}}
+        tools += [tool(n, mschemas[n][0], mschemas[n][1])(mh[n]) for n in mschemas if n in mh]
+    if imagine is not None and imagine.offered and not read_only:
+        from . import imagine as imagine_mod
+        ih, ischemas = imagine.handlers(), imagine.schemas()
+        if gate is not None:
+            ih = {**ih, **{n: gate.guarded(full, ih[n]) for n, full in imagine_mod.GUARDED.items() if n in ih}}
+        tools += [tool(n, ischemas[n][0], ischemas[n][1])(ih[n]) for n in ischemas if n in ih]
+    if phone is not None and phone.offered and not read_only:
+        from . import phone as phone_mod
+        ph, pschemas = phone.handlers(), phone.schemas()
+        if gate is not None:
+            ph = {**ph, **{n: gate.guarded(full, ph[n]) for n, full in phone_mod.GUARDED.items() if n in ph}}
+        tools += [tool(n, pschemas[n][0], pschemas[n][1])(ph[n]) for n in pschemas if n in ph]
+    if finance is not None and finance.offered and not read_only:
+        from . import finance as finance_mod
+        fh, fschemas = finance.handlers(), finance.schemas()
+        if gate is not None:
+            fh = {**fh, **{n: gate.guarded(full, fh[n]) for n, full in finance_mod.GUARDED.items() if n in fh}}
+        tools += [tool(n, fschemas[n][0], fschemas[n][1])(fh[n]) for n in fschemas if n in fh]
+    if companion is not None and companion.offered and not read_only:
+        from . import companion as companion_mod
+        ch_dev, cschemas = companion.handlers(), companion.schemas()
+        if gate is not None:
+            ch_dev = {**ch_dev, **{n: gate.guarded(full, ch_dev[n]) for n, full in companion_mod.GUARDED.items() if n in ch_dev}}
+        tools += [tool(n, cschemas[n][0], cschemas[n][1])(ch_dev[n]) for n in cschemas if n in ch_dev]
     if manage is not None and not read_only:
         # The things the program does itself, asked for in the owner's own words (said.py). Never in an unattended run.
         do, (about, shape) = manage

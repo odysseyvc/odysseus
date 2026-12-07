@@ -46,11 +46,15 @@ from .apps import AppError
 from .drive import SOURCES, _human
 from .gate import ALLOW, ASK, Gate
 from .journal import Journal
+from .storage import atomic_write_bytes, atomic_write_json
 
-PUBLISH, UPDATE, REMOVE, LIST = (f"mcp__odysseus__page_{n}" for n in ("publish", "update", "remove", "list"))
+PUBLISH, UPDATE, REMOVE, LIST, VERSIONS, ROLLBACK = (
+    f"mcp__odysseus__page_{n}" for n in ("publish", "update", "remove", "list", "versions", "rollback")
+)
 PREFIX = "/p/"
 MOST = 2 * 1024 * 1024      # the largest page: a table of a few thousand rows with its script is well under this
 MOST_PAGES = 50
+MAX_VERSIONS = 5            # previous snapshots kept per published page for instant rollback
 SHORT = 6                   # characters of a page's name that the model and the journal see
 HOSTS_SHOWN = 5
 _NAME = re.compile(r"[A-Za-z0-9_-]{22,64}")
@@ -131,20 +135,43 @@ class Published:
         return [p for p in raw if isinstance(p, dict) and isinstance(p.get("id"), str) and _NAME.fullmatch(p["id"])] if isinstance(raw, list) else []
 
     def _write(self, pages: list[dict[str, Any]]) -> None:
-        self._dir.mkdir(parents=True, exist_ok=True)
-        tmp = self._dir / "index.tmp"
-        tmp.write_text(json.dumps(pages, ensure_ascii=False, indent=1), encoding="utf-8")
-        tmp.replace(self._dir / "index.json")
+        atomic_write_json(self._dir / "index.json", pages, indent=1)
 
     def _file(self, name: str) -> Path:
         return self._dir / f"{name}.html"
 
+    def _version_file(self, name: str, version: int) -> Path:
+        return self._dir / "versions" / f"{name}.v{version}.html"
+
     def _store(self, name: str, data: bytes) -> None:
-        # Written beside and moved into place, so a reader at the link gets the old page or the new one and never half of one.
-        self._dir.mkdir(parents=True, exist_ok=True)
-        tmp = self._dir / f"{name}.tmp"
-        tmp.write_bytes(data)
-        tmp.replace(self._file(name))
+        # Written beside and moved into place atomically, so a reader gets the old page or the new one and never half of one.
+        atomic_write_bytes(self._file(name), data)
+
+    def _snapshot(self, page: dict[str, Any]) -> None:
+        """Archive the current HTML before an update so the owner can roll back to any of the last MAX_VERSIONS builds."""
+        cur = self._file(page["id"])
+        if not cur.exists():
+            return
+        versions: list[dict[str, Any]] = list(page.get("versions") or [])
+        next_v = (max((int(v.get("v") or 0) for v in versions), default=0)) + 1
+        try:
+            old_bytes = cur.read_bytes()
+        except OSError:
+            return
+        atomic_write_bytes(self._version_file(page["id"], next_v), old_bytes)
+        versions.append({
+            "v": next_v,
+            "changed": page.get("changed", ""),
+            "size": len(old_bytes),
+            "name": page.get("name", "file"),
+        })
+        while len(versions) > MAX_VERSIONS:
+            dropped = versions.pop(0)
+            try:
+                self._version_file(page["id"], int(dropped["v"])).unlink(missing_ok=True)
+            except OSError:
+                pass
+        page["versions"] = versions
 
     def link(self, page: dict[str, Any]) -> str:
         return f"{self._base}{PREFIX}{page['id']}"
@@ -251,12 +278,26 @@ class Published:
                 f"Page: {page.get('title', 'untitled')}\nLast changed: {_when(page.get('changed'))}\n"
                 f"{self._about_file(entry, data, text, 'New file')}\n\n{WHO}")
 
+    def describe_rollback(self, args: dict[str, Any]) -> str:
+        page = self._wanted_page(args, "page_rollback")
+        versions = list(page.get("versions") or [])
+        if not versions:
+            raise AppError(f"Page {page.get('title', 'untitled')} has no previous versions to roll back to.")
+        wanted = args.get("version")
+        target = next((v for v in versions if int(v.get("v") or 0) == int(wanted)), None) if wanted is not None else versions[-1]
+        if target is None:
+            raise AppError(f"Version {wanted} is not available. Use page_versions to see kept versions.")
+        return (f"Roll back published page `{page.get('title', 'untitled')}` to version v{target['v']} "
+                f"(from {_when(target.get('changed'))}, {_human(int(target.get('size') or 0))})? Its link stays the same.\n\n{WHO}")
+
     def add_rules(self, gate: Gate) -> None:
         # Always asked, and not from a setting: this is what makes something readable by people the owner has not named.
         gate.rule(PUBLISH, ASK, self.describe_publish, floor=True)       # floor: it shows something to people; never judged (gate.py)
         gate.rule(UPDATE, ASK, self.describe_update, floor=True)
+        gate.rule(ROLLBACK, ASK, self.describe_rollback, floor=True)
         gate.rule(REMOVE, ALLOW)        # it only withdraws
         gate.rule(LIST, ALLOW)
+        gate.rule(VERSIONS, ALLOW)
 
     # --- the tools ---------------------------------------------------------------------------
 
@@ -295,6 +336,7 @@ class Published:
             entry, data, text = self._wanted_file(a, "page_update")
             pages = self._read()
             mine = next(p for p in pages if p["id"] == page["id"])
+            self._snapshot(mine)
             self._store(mine["id"], data)
             mine.update(changed=self._now().isoformat(timespec="seconds"), size=len(data), file=entry["id"], name=str(entry.get("name") or "file"))
             self._write(pages)
@@ -308,6 +350,8 @@ class Published:
             self._write([p for p in self._read() if p["id"] != page["id"]])
             try:
                 self._file(page["id"]).unlink(missing_ok=True)
+                for v in page.get("versions") or []:
+                    self._version_file(page["id"], int(v["v"])).unlink(missing_ok=True)
             except OSError:
                 pass
             self._journal.write("page", action="remove", page=page["id"][:SHORT], bytes=int(page.get("size") or 0))
@@ -321,6 +365,38 @@ class Published:
                 f"[{p['id'][:SHORT]}] {p.get('title', 'untitled')}\n    link: {self.link(p)}\n    last changed {_when(p.get('changed'))}, {_human(int(p.get('size') or 0))}"
                 for p in pages)
 
+        async def versions(a: dict[str, Any]) -> str:
+            page = self._wanted_page(a, "page_versions")
+            vs = list(page.get("versions") or [])
+            if not vs:
+                return f"[{page['id'][:SHORT]}] {page.get('title', 'untitled')} has only its current live version (no older snapshots yet)."
+            lines = [f"[{page['id'][:SHORT]}] {page.get('title', 'untitled')}: kept previous snapshots:"]
+            for v in reversed(vs):
+                lines.append(f"  v{v['v']}: {_when(v.get('changed'))}, {_human(int(v.get('size') or 0))} ({v.get('name', 'file')})")
+            return "\n".join(lines)
+
+        async def rollback(a: dict[str, Any]) -> str:
+            page = self._wanted_page(a, "page_rollback")
+            pages = self._read()
+            mine = next(p for p in pages if p["id"] == page["id"])
+            vs = list(mine.get("versions") or [])
+            if not vs:
+                raise AppError("No previous version is kept for this page.")
+            wanted = a.get("version")
+            target = next((v for v in vs if int(v.get("v") or 0) == int(wanted)), None) if wanted is not None else vs[-1]
+            if target is None:
+                raise AppError(f"Version {wanted} was not found. Use page_versions to list kept versions.")
+            vpath = self._version_file(mine["id"], int(target["v"]))
+            if not vpath.exists():
+                raise AppError(f"Snapshot v{target['v']} is missing on disk.")
+            data = vpath.read_bytes()
+            self._snapshot(mine)
+            self._store(mine["id"], data)
+            mine.update(changed=self._now().isoformat(timespec="seconds"), size=len(data), name=str(target.get("name") or "file"))
+            self._write(pages)
+            self._journal.write("page", action="rollback", page=mine["id"][:SHORT], version=target["v"], bytes=len(data))
+            return f"Done. Rolled back {mine.get('title', '')} to v{target['v']} at the same link.\nlink: {self.link(mine)}"
+
         def safe(action: str, run: Any) -> Any:
             async def handler(args: dict[str, Any]) -> dict[str, Any]:
                 try:
@@ -333,10 +409,11 @@ class Published:
                     return {"content": [{"type": "text", "text": f"Not done: {type(e).__name__}"}], "is_error": True}
             return handler
         return {"page_publish": safe("publish", publish), "page_update": safe("update", update),
-                "page_remove": safe("remove", remove), "page_list": safe("list", listing)}
+                "page_remove": safe("remove", remove), "page_list": safe("list", listing),
+                "page_versions": safe("versions", versions), "page_rollback": safe("rollback", rollback)}
 
 
-GUARDED = {"page_publish": PUBLISH, "page_update": UPDATE, "page_remove": REMOVE}
+GUARDED = {"page_publish": PUBLISH, "page_update": UPDATE, "page_remove": REMOVE, "page_rollback": ROLLBACK}
 
 SCHEMAS: dict[str, tuple[str, dict[str, Any]]] = {
     "page_publish": ("Publish one kept HTML file as a page at a link the owner can open and hand to someone else. The file must be one "
@@ -346,7 +423,8 @@ SCHEMAS: dict[str, tuple[str, dict[str, Any]]] = {
                       "properties": {"file": {"type": "string", "description": "The kept file's id, from the run that made it or from files_find."},
                                      "title": {"type": "string", "description": "A few words the owner will know the page by."}},
                       "required": ["file", "title"]}),
-    "page_update": ("Replace what a published page shows with a new kept HTML file. The link stays the same. The owner is asked first, every time.",
+    "page_update": ("Replace what a published page shows with a new kept HTML file. The link stays the same and the previous version is "
+                    "snapshotted for rollback. The owner is asked first, every time.",
                     {"type": "object",
                      "properties": {"page": {"type": "string", "description": "The page's short name: the six characters page_list shows in brackets. Not its link."},
                                     "file": {"type": "string", "description": "The id of the kept HTML file with the new version."}},
@@ -357,4 +435,13 @@ SCHEMAS: dict[str, tuple[str, dict[str, Any]]] = {
                      "required": ["page"]}),
     "page_list": ("The pages that are published: each one's short name, title, link, when it last changed and its size.",
                   {"type": "object", "properties": {}}),
+    "page_versions": ("List the kept previous snapshots of a published page so it can be rolled back if needed.",
+                      {"type": "object",
+                       "properties": {"page": {"type": "string", "description": "The page's short name (six characters)."}},
+                       "required": ["page"]}),
+    "page_rollback": ("Roll back a published page to a previous snapshot (latest snapshot if version is omitted). The link stays the same. Always asks approval.",
+                      {"type": "object",
+                       "properties": {"page": {"type": "string", "description": "The page's short name (six characters)."},
+                                      "version": {"type": "integer", "description": "Optional version number from page_versions."}},
+                       "required": ["page"]}),
 }

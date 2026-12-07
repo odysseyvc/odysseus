@@ -20,17 +20,45 @@ def supervise() -> int:
     place (people.py), where it once restarted the whole program. The exit code is kept for whatever next needs a
     clean process.
     """
+    import signal
     import subprocess
     env = {**os.environ, "ODYSSEUS_CHILD": "1"}
-    while True:
+    current: list[subprocess.Popen | None] = [None]
+    stopping = [False]
+
+    def _stop_child(proc: subprocess.Popen | None) -> None:
+        if proc is None or proc.poll() is not None:
+            return
+        proc.terminate()
+        try:
+            proc.wait(timeout=25)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
+    def _on_term(signum: int, frame: object) -> None:
+        stopping[0] = True
+        _stop_child(current[0])
+
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, _on_term)
+
+    while not stopping[0]:
         child = subprocess.Popen([sys.executable, "-W", "ignore", "-m", "odysseus"], env=env)
+        current[0] = child
         try:
             code = child.wait()
         except KeyboardInterrupt:
-            child.terminate()
+            stopping[0] = True
+            _stop_child(child)
             return 130
+        finally:
+            current[0] = None
+        if stopping[0]:
+            return 0
         if code != RESTART:
             return code
+    return 0
 
 
 # The supervisor only starts the child and waits. It leaves here, before the libraries below are loaded: loading
@@ -174,10 +202,22 @@ class Assistant:
         return sum([await a.park() for a in self.agents])
 
     async def close(self) -> None:
+        if self.gate is not None:
+            self.gate.cancel_all()
         for t in self.tasks:
             t.cancel()
+        if self.tasks:
+            await asyncio.gather(*self.tasks, return_exceptions=True)
         if self.conversation is not None:
-            await self.conversation.wait()
+            closing = getattr(self.conversation, "_closing", None)
+            if closing is not None and not closing.done():
+                closing.cancel()
+            try:
+                await asyncio.wait_for(self.conversation.wait(), timeout=15.0)
+            except asyncio.TimeoutError:
+                for t in [getattr(self.conversation, "_task", None), *getattr(self.conversation, "_bg_tasks", ())]:
+                    if t is not None and not t.done():
+                        t.cancel()
         for c in self.closers:
             try:
                 out = c()
@@ -187,7 +227,7 @@ class Assistant:
                 self.journal.write("error", where="assistant.close", error=type(e).__name__)
 
 
-async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, marks: dict | None = None) -> Assistant:
+async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, marks: dict | None = None, *, firm: bool = False) -> Assistant:
     """Build and start one person's assistant from their settings: `owner_id` is who they are and `data_dir` is their
     folder. `shared` holds what there is one of in the process: the bot, the tracing client, the keys' clients.
 
@@ -246,14 +286,15 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                      browser_ask_signed_in=settings.browser_ask_signed_in, anyapp=anyapp, apps=apps, with_watches=watches is not None,
                      taint_file=settings.data_dir / "taint.bin", attio=attio, services=services,
                      auto_small=not settings.ask_every_change,
+                     sandbox_internet=bool(settings.e2b_api_key and settings.computer and settings.computer_internet),
                      escalate=None if settings.review_model.lower() == "off" else
                      make_escalator(journal, second_call, settings.review_model or settings.background_model))
     history = History(settings.data_dir / "history.jsonl", zone=__import__("zoneinfo").ZoneInfo(settings.tz) if settings.tz else None)
     decisions = Decisions(settings.data_dir / "decisions.jsonl")       # the owner's verdict beside each take on a deck
     checkins = Checkins(settings.data_dir / "checkins.json", today=lambda: now().date())      # people to keep in touch with
-    from .skills import SkillStore
-    from .skills import PLAYBOOKS
-    skills = SkillStore(settings.data_dir / "skills", now=now, builtin=PLAYBOOKS)       # ways of doing a task: the owner's, and those that come with the program (skills.py)
+    from .skills import CONCIERGE_PLAYBOOKS, PLAYBOOKS, SkillStore
+    skills = SkillStore(settings.data_dir / "skills", now=now, builtin=PLAYBOOKS,
+                        extra_builtins=(CONCIERGE_PLAYBOOKS,) if not firm else ())       # ways of doing a task: the owner's, and those that come with the program (skills.py)
     from .portfolio import Portfolio
     portfolio = Portfolio(settings.data_dir / "portfolio.json", today=lambda: now().date())       # figures the firm's companies report (portfolio.py)
     shelf = Shelf(settings.data_dir / "files", now=now)       # what the owner sends is kept, to be handed back when asked for (files.py)
@@ -440,7 +481,8 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                                                                            "values": rows, "valueInputOption": "RAW",
                                                                            "insertDataOption": "INSERT_ROWS"}, *account), 90)
     batches = Batches(settings.data_dir / "batches", item_readers, journal, lambda text: me.notify.send(text), now=now, send_file=batch_file,
-                      append=batch_rows, on_delivered=lambda text: late["c"].record_delivery(text))
+                      append=batch_rows, on_delivered=lambda text: late["c"].record_delivery(text),
+                      ledger=ledger, daily_usd=(lambda: late["c"].day_wall() if "c" in late else settings.daily_usd) if limited(settings.daily_usd) else None)
     batches.shelf = shelf
     batches.add_rules(gate)
     me.closers += [r.runner.close for r in item_readers]
@@ -476,6 +518,143 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     owed.add_rules(gate, lambda text: _after_reading(gate.taint, text))
     instructions += "\n\n" + owed_mod.PROMPT
 
+    # Sprint 1: Persistent Multi-Day Goals (goals.py) & Dynamic Toolsmith (toolsmith.py).
+    goals = toolsmith = model_router = studio = phone_concierge = finance_desk = companion_bridge = None
+    if not firm:
+        from . import goals as goals_mod
+
+        async def _on_goal_wake(goal: dict, reason: str) -> None:
+            notice = f"Goal ready to continue [{goal['id']}] {goal['title']}: {reason}"
+            if me.notify is not None:
+                await me.notify.send(notice)
+            conv = late.get("c")
+            if conv is not None:
+                conv.record_delivery(notice)
+                if not conv.busy and ledger.spent_today() < settings.daily_usd:
+                    summary = goals.format_summary(goal, detailed=True)
+                    prompt = (
+                        f"[From the program, not the owner: your persistent goal woke automatically ({reason}). "
+                        "Inspect the goal state below, advance any safe next step you can, and pause cleanly if an "
+                        "approval or owner decision is needed. Report concisely to the owner.]\n\n"
+                        + summary
+                    )
+                    me.tasks.append(asyncio.create_task(
+                        conv.handle(settings.owner_id, prompt, own_chat, material="a woken goal event", background=True)
+                    ))
+        goals = goals_mod.GoalStore(settings.data_dir / "goals.json", journal, now=now, on_wake=_on_goal_wake)
+        if inbox is not None:
+            inbox._on_arrived = lambda m: goals.notify_event(
+                "mail",
+                f"{m.get('subject', '')} {m.get('preview', '')} {m.get('text', '')}",
+                sender=str(m.get("from") or ""),
+            )
+        goals.add_rules(gate, lambda text: _after_reading(gate.taint, text))
+        instructions += "\n\n" + goals_mod.PROMPT
+
+        from . import toolsmith as toolsmith_mod
+        sandbox_runner = locals().get("code_runner")
+        toolsmith = toolsmith_mod.Toolsmith(
+            settings.data_dir / "custom_tools",
+            journal,
+            runner=sandbox_runner.run_snippet if sandbox_runner is not None else None,
+            taint=gate.taint,
+            now=now,
+        )
+        toolsmith.add_rules(gate)
+        instructions += "\n\n" + toolsmith_mod.PROMPT
+
+        # Sprint 2: Multi-Model Frontier Specialist Router (models.py) & Multimodal Creation Studio (imagine.py).
+        from . import models as models_mod
+        room_fn = lambda: (late["c"].day_wall() if "c" in late else settings.daily_usd) - ledger.spent_today()
+        model_router = models_mod.ModelRouter(
+            journal,
+            xai_api_key=settings.xai_api_key,
+            gemini_api_key=settings.gemini_api_key,
+            openai_api_key=settings.openai_api_key,
+            grok_model=settings.grok_model,
+            gemini_model=settings.gemini_model,
+            openai_model=settings.openai_model,
+            shelf=shelf,
+            taint=gate.taint,
+            room=room_fn,
+        )
+        if model_router.offered:
+            model_router.add_rules(gate)
+            instructions += "\n\n" + models_mod.PROMPT
+
+        from . import imagine as imagine_mod
+        studio = imagine_mod.ImagineStudio(
+            journal,
+            shelf,
+            send_file=lambda item: deliver(shelf, item, files_go_to()),
+            xai_api_key=settings.xai_api_key,
+            gemini_api_key=settings.gemini_api_key,
+            openai_api_key=settings.openai_api_key,
+            taint=gate.taint,
+            room=room_fn,
+        )
+        if studio.offered:
+            studio.add_rules(gate)
+            instructions += "\n\n" + imagine_mod.PROMPT
+
+        # Sprint 3: Phone Concierge (phone.py), Scoped Virtual Cards & Plaid (finance.py), Local Companion (companion.py).
+        if host:
+            from . import phone as phone_mod
+            phone_concierge = phone_mod.PhoneConcierge(
+                settings.data_dir / "calls.json",
+                journal,
+                vapi_api_key=settings.vapi_api_key,
+                vapi_phone_id=settings.vapi_phone_id,
+                vapi_webhook_secret=settings.vapi_webhook_secret,
+                twilio_account_sid=settings.twilio_account_sid,
+                twilio_auth_token=settings.twilio_auth_token,
+                twilio_from_number=settings.twilio_from_number,
+                owner_phone=settings.owner_phone,
+                public_url=settings.public_url,
+                voice_provider=settings.voice_provider,
+                taint=gate.taint,
+                notify=lambda text: me.notify.send(text) if me.notify is not None else asyncio.sleep(0),
+                on_transcript=lambda callee, tr: goals.notify_event("phone", tr, sender=callee) if goals is not None else asyncio.sleep(0),
+                now=now,
+            )
+            if phone_concierge.offered:
+                phone_concierge.add_rules(gate)
+                if getattr(getattr(shared, "door", None), "listening", False):
+                    me.closers.append(phone_concierge.attach(shared.door))
+                instructions += "\n\n" + phone_mod.PROMPT
+
+            from . import finance as finance_mod
+            finance_desk = finance_mod.FinanceDesk(
+                settings.data_dir / "finance.json",
+                journal,
+                stripe_issuing_key=settings.stripe_issuing_key,
+                stripe_cardholder_id=settings.stripe_cardholder_id,
+                privacy_api_key=settings.privacy_api_key,
+                max_card_usd=settings.max_card_usd,
+                plaid_client_id=settings.plaid_client_id,
+                plaid_secret=settings.plaid_secret,
+                plaid_access_token=settings.plaid_access_token,
+                plaid_env=settings.plaid_env,
+                taint=gate.taint,
+                now=now,
+            )
+            if finance_desk.offered:
+                finance_desk.add_rules(gate)
+                instructions += "\n\n" + finance_mod.PROMPT
+
+            from . import companion as companion_mod
+            companion_bridge = companion_mod.CompanionBridge(
+                settings.companion_token,
+                journal,
+                shelf=shelf,
+                taint=gate.taint,
+            )
+            if companion_bridge.offered:
+                companion_bridge.add_rules(gate)
+                if getattr(getattr(shared, "door", None), "listening", False):
+                    me.closers.append(companion_bridge.attach(shared.door))
+                instructions += "\n\n" + companion_mod.PROMPT
+
     def research_for(who: dict):
         # For an owner who has set a figure for a day, a research run is refused when what is left of the day cannot
         # cover it (web.py). With none set, what is left is without end and no run is refused.
@@ -487,9 +666,11 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                                 on_watch=on_watch, attio=attio, services=services, history=history, checkins=checkins, leads=leads,
                                 files=shelf, send_file=lambda entry: deliver(shelf, entry, files_go_to()), inbox=inbox_tools, code=code_tools,
                                 peers=peer_tools, skills=skills, portfolio=portfolio, reviewer=reviewer,
-                                manage=(said.handler(run_command, journal, host, later=lambda text: late["c"].after_task.append(text)), said.schema(host)),
+                                manage=None if firm else (said.handler(run_command, journal, host, later=lambda text: late["c"].after_task.append(text)), said.schema(host)),
                                 web=research_for(who) if getattr(shared, "exa", None) is not None else None,
-                                batches=batches, owed=owed, drive=drive, pages_out=published, rules=rules)
+                                batches=batches, owed=owed, drive=drive, pages_out=published, rules=rules,
+                                goals=goals, toolsmith=toolsmith, models=model_router, imagine=studio,
+                                phone=phone_concierge, finance=finance_desk, companion=companion_bridge)
 
     def agent_for_a_conversation(**more):
         who: dict = {}
@@ -517,6 +698,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                                 deckview=DeckViewer(browser._b, apps.messages_for_code, viewer_address, journal, max(settings.task_usd, 1.0))
                                 if browser is not None and apps is not None else None)
     late["c"] = conversation
+    conversation.can_raise_day = host
     conversation.computer = locals().get("machine")        # this person's own computer, if there is one: shown and wiped by their word
     # Reading notes, filed by code into the owner's website repository (booknotes.py). The host's alone.
     if host and settings.reading_repo and settings.reading_token:
@@ -535,6 +717,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     conversation.own_chat = own_chat        # where work offered before a restart reports, once approved
     conversation.batches = batches
     conversation.owed = owed
+    conversation.goals = goals
     conversation.rules = rules
 
     async def small_pick(system: str, text: str) -> tuple[str, float]:
@@ -637,7 +820,8 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
         briefer = Briefer(apps.events_between, brief_runner, notify.send, journal, ledger, settings.daily_usd, now=now,
                           state_file=settings.data_dir / "briefed.json", search=make_search_handler(search, journal), taint=gate.taint,
                           on_delivered=conversation.record_delivery,
-                          suggest=(lambda name, company: leads.find(name, company, reuse_days=SUGGEST_AGAIN_DAYS)) if leads is not None else None)
+                          suggest=(lambda name, company: leads.find(name, company, reuse_days=SUGGEST_AGAIN_DAYS)) if leads is not None else None,
+                          zone=__import__("zoneinfo").ZoneInfo(settings.tz) if settings.tz else None)
 
     mark("jobs")
     watcher = triage = None
@@ -653,7 +837,8 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
             owed.extra = urgent.evening
         watcher = box["watcher"] = Watcher(watches, ComposioTriggers(settings.composio_api_key, f"odysseus-{settings.owner_id}"), triage, notify,
                                            journal, ledger, settings.daily_usd, now=now, on_delivered=conversation.record_delivery,
-                                           on_read=lambda text: (gate.taint.add(text), tracing.hide(text)), urgent=urgent)
+                                           on_read=lambda text: gate.taint.add(text, source=None), urgent=urgent,
+                                           on_event_hook=(lambda about, text, sender: goals.notify_event(about, text, sender=sender)) if goals is not None else None)
         # While anything is being watched, keep the stream of events open: try again every minute if it cannot be
         # opened, and tell the owner if it stays closed.
         me.tasks.append(asyncio.create_task(watcher.keep_listening(asyncio.get_running_loop())))
@@ -671,7 +856,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     if again is not None:
         # The program was stopped in the middle of a message that had changed nothing yet. It is picked up again, in
         # the chat it came from, and the owner is told so in one line. Before this, they were told to send it again.
-        back = {"vobiz": vobiz, "whatsapp": whatsapp}.get(again["via"])
+        back = {"vobiz": vobiz, "whatsapp": whatsapp, "imessage": imessage}.get(again["via"])
         chat_back = back.chat() if back is not None and host else own_chat
         journal.write("resumed", via=again["via"], age_s=round(time.time() - again["at"]))
         conversation.picked_up = again["text"]
@@ -700,6 +885,8 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     if whatsapp is not None:
         me.closers += [attach(whatsapp, shared.door), close_http]
     me.tasks.append(asyncio.create_task(scheduler.run_forever()))
+    if goals is not None:
+        me.tasks.append(asyncio.create_task(goals.run_forever()))
     if apps is not None:
         # Two events that overlap, and an event somebody else put on the calendar, found by code and said in the same
         # evening message (catches.py). Nothing is read when the calendar is not connected.
@@ -789,7 +976,8 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
         me.closers.append(leads_runner.runner.close)
     me.closers += [watch_runner.runner.close, runner.close, *(w.close for w in workers), run_routine.runner.close]
     me.gate = gate
-    me.agents = [runner, *workers, run_routine.runner, watch_runner.runner, *(r.runner for r in (brief_runner, leads_runner, triage, drafter) if r is not None)]
+    me.agents = [runner, *workers, run_routine.runner, watch_runner.runner, *(r.runner for r in item_readers),
+                 *(r.runner for r in (brief_runner, leads_runner, triage, drafter) if r is not None)]
     # All of this is for an owner who has set a figure for a day (config.py); with none set, nothing is held to anything.
     # Every agent this person has, attended or not, is held to the day's budget while it works and is counted by the
     # others while it runs: a routine, a brief or a draft for a colleague can no longer take the day past its limit.
@@ -829,12 +1017,16 @@ def line_with_a_number(*routes: Any) -> Any:
 def member_settings(settings: Settings, user_id: int) -> Settings:
     """The host's settings as an invited person gets them: their own id, a folder of their own inside the host's, their
     own daily limit, and no WhatsApp (one number serves one person)."""
+    member_cap = settings.member_daily_usd or settings.daily_usd
     return replace(settings, owner_id=user_id, data_dir=settings.data_dir / "people" / str(user_id),
-                   daily_usd=settings.member_daily_usd or settings.daily_usd, notify_on="telegram",
-                   whatsapp_token="", whatsapp_phone_id="", whatsapp_app_secret="", owner_whatsapp="",
+                   daily_usd=member_cap,
+                   day_stretch=1.0 if settings.member_daily_usd else settings.day_stretch,
+                   notify_on="telegram",
+                   viewer_email="", owner_emails=(), browser_site_acts=(), browser_ask_signed_in=True,
+                   whatsapp_token="", whatsapp_phone_id="", whatsapp_app_secret="", whatsapp_verify_token="", owner_whatsapp="",
                    linq_token="", linq_number="", linq_secret="", owner_imessage="",
                    vobiz_auth_id="", vobiz_auth_token="", vobiz_channel_id="", vobiz_number="", vobiz_secret="",
-                   reading_repo="", reading_token="")       # the reading notes go to the host's own website, and only the host's
+                   reading_repo="", reading_token="", reading_studio="")       # the reading notes go to the host's own website, and only the host's
 
 
 def firm_settings(settings: Settings, chat_id: int, attio: bool) -> Settings:
@@ -868,8 +1060,10 @@ async def main() -> int:
     bot = Bot(settings.telegram_token)
     tracing = Tracing(settings.langfuse_public_key, settings.langfuse_secret_key, settings.langfuse_base_url,
                       secrets=(settings.telegram_token, settings.anthropic_api_key, settings.exa_api_key, settings.composio_api_key,
-                               settings.browser_use_api_key, settings.mistral_api_key, settings.agentmail_api_key, settings.whatsapp_token,
-                               settings.whatsapp_app_secret, settings.linq_token, settings.linq_secret, settings.vobiz_auth_token, settings.vobiz_secret), full_content=settings.langfuse_full_content)
+                               settings.browser_use_api_key, settings.mistral_api_key, settings.agentmail_api_key, settings.e2b_api_key,
+                               settings.reading_token, settings.whatsapp_token, settings.whatsapp_app_secret, settings.whatsapp_verify_token,
+                               settings.linq_token, settings.linq_secret, settings.vobiz_auth_id, settings.vobiz_auth_token, settings.vobiz_secret),
+                      full_content=settings.langfuse_full_content)
     marks["tracing"] = round(time.monotonic() - _BEGAN, 1)
     second_call = anthropic_call(settings.anthropic_api_key)
     # The people the host has invited, each with an assistant of their own (people.py), and the one way between two
@@ -897,7 +1091,7 @@ async def main() -> int:
     async def build_firm(chat_id: int, attio: bool):
         # No way to or from any person's assistant: it is not on the switchboard, and connecting a service does not rebuild it.
         apart = SimpleNamespace(**{**vars(shared), "board": None, "rebuild": lambda user_id: None})
-        return await assemble(firm_settings(settings, chat_id, attio), apart, False)
+        return await assemble(firm_settings(settings, chat_id, attio), apart, False, firm=True)
     house = House(settings.owner_id, people, host.journal, build, link, most=settings.people_max, board=board,
                   firm=build_firm, group_file=settings.data_dir / "group.json")
     house.add(settings.owner_id, host)
@@ -950,7 +1144,10 @@ async def main() -> int:
         await house.close()
         await door.close()
         await bot.session.close()
-        tracing.close()
+        try:
+            await asyncio.wait_for(asyncio.to_thread(tracing.close), timeout=5.0)
+        except Exception:
+            pass
     return 0
 
 

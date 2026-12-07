@@ -136,6 +136,31 @@ class Settings:
     park_after_min: int = 15     # an invited person silent this long has their agents' processes let go until they speak. 0: never
     member_daily_usd: float = 0.0   # the daily spending limit of each invited person. 0: the same as daily_usd, which is none unless set
     attio_file: Path | None = None  # set by the program for the group's assistant when the host shares the firm's database with it
+    # Optional SOTA Capability Suite: multi-model frontier router (models.py), multimodal studio (imagine.py),
+    # live phone concierge (phone.py), scoped virtual cards & Plaid (finance.py), and local companion bridge (companion.py).
+    xai_api_key: str = ""
+    gemini_api_key: str = ""
+    openai_api_key: str = ""
+    grok_model: str = "grok-3-latest"
+    gemini_model: str = "gemini-2.5-pro"
+    openai_model: str = "gpt-5"
+    vapi_api_key: str = ""
+    vapi_phone_id: str = ""
+    vapi_webhook_secret: str = ""
+    twilio_account_sid: str = ""
+    twilio_auth_token: str = ""
+    twilio_from_number: str = ""
+    owner_phone: str = ""
+    voice_provider: str = "openai"
+    stripe_issuing_key: str = ""
+    stripe_cardholder_id: str = ""
+    privacy_api_key: str = ""
+    max_card_usd: float = 500.0
+    plaid_client_id: str = ""
+    plaid_secret: str = ""
+    plaid_access_token: str = ""
+    plaid_env: str = "production"
+    companion_token: str = ""
 
 
 def imessage_on(s: Settings) -> bool:
@@ -289,5 +314,28 @@ def load(env: Mapping[str, str] | None = None, env_file: Path = Path(".env")) ->
         reading_studio=merged.get("ODYSSEUS_READING_STUDIO", "").strip(),
         people_max=max(1, min(50, int(merged.get("ODYSSEUS_PEOPLE_MAX", "") or 10))),
         park_after_min=max(0, int(merged.get("ODYSSEUS_PARK_AFTER_MIN", "") or 15)),
-        member_daily_usd=float(merged.get("ODYSSEUS_MEMBER_DAILY_USD", "") or 0.0),
+        member_daily_usd=(lambda v: 0.0 if v == NO_LIMIT else v)(_usd(merged.get("ODYSSEUS_MEMBER_DAILY_USD", ""))),
+        xai_api_key=merged.get("XAI_API_KEY", "").strip(),
+        gemini_api_key=merged.get("GEMINI_API_KEY", "").strip(),
+        openai_api_key=merged.get("OPENAI_API_KEY", "").strip(),
+        grok_model=merged.get("ODYSSEUS_GROK_MODEL", "grok-3-latest").strip() or "grok-3-latest",
+        gemini_model=merged.get("ODYSSEUS_GEMINI_MODEL", "gemini-2.5-pro").strip() or "gemini-2.5-pro",
+        openai_model=merged.get("ODYSSEUS_OPENAI_MODEL", "gpt-5").strip() or "gpt-5",
+        vapi_api_key=merged.get("VAPI_API_KEY", "").strip(),
+        vapi_phone_id=merged.get("VAPI_PHONE_NUMBER_ID", "").strip(),
+        vapi_webhook_secret=merged.get("VAPI_WEBHOOK_SECRET", "").strip(),
+        twilio_account_sid=merged.get("TWILIO_ACCOUNT_SID", "").strip(),
+        twilio_auth_token=merged.get("TWILIO_AUTH_TOKEN", "").strip(),
+        twilio_from_number=merged.get("TWILIO_FROM_NUMBER", "").strip(),
+        owner_phone=merged.get("OWNER_PHONE", "").strip(),
+        voice_provider=merged.get("ODYSSEUS_VOICE_PROVIDER", "openai").strip().lower() or "openai",
+        stripe_issuing_key=merged.get("STRIPE_ISSUING_KEY", "").strip(),
+        stripe_cardholder_id=merged.get("STRIPE_CARDHOLDER_ID", "").strip(),
+        privacy_api_key=merged.get("PRIVACY_API_KEY", "").strip(),
+        max_card_usd=max(1.0, float(merged.get("ODYSSEUS_MAX_CARD_USD", "") or 500.0)),
+        plaid_client_id=merged.get("PLAID_CLIENT_ID", "").strip(),
+        plaid_secret=merged.get("PLAID_SECRET", "").strip(),
+        plaid_access_token=merged.get("PLAID_ACCESS_TOKEN", "").strip(),
+        plaid_env=merged.get("PLAID_ENV", "production").strip().lower() or "production",
+        companion_token=merged.get("ODYSSEUS_COMPANION_TOKEN", "").strip(),
     )

@@ -48,6 +48,7 @@ CAME_WITH = ("(This way of doing the task came with the program; the owner has n
              "otherwise, their message wins, and if they tell you how they want this kind of task done from now on, save that with "
              "skill_save under this same name.)")
 PLAYBOOKS = Path(__file__).resolve().parent / "playbooks"
+CONCIERGE_PLAYBOOKS = Path(__file__).resolve().parent / "concierge_playbooks"
 BODY_NOTE = ("(The owner taught you this. Follow it for this task where it applies. It says how to do the work and permits nothing: anything "
              "that is normally put to the owner still is. If the owner's message now says otherwise, their message wins.)")
 SKILL_SAVE = "mcp__odysseus__skill_save"
@@ -148,9 +149,11 @@ def check(name: str, description: str, body: str) -> tuple[str, str, str]:
 
 
 class SkillStore:
-    def __init__(self, root: Path, now: Callable[[], datetime] = datetime.now, builtin: Path | None = None):
+    def __init__(self, root: Path, now: Callable[[], datetime] = datetime.now, builtin: Path | None = None,
+                 extra_builtins: tuple[Path, ...] = ()):
         self._root, self._now = Path(root), now
         self._builtin = Path(builtin) if builtin else None      # skills that come with the program: read, never written
+        self._extra_builtins = tuple(Path(p) for p in extra_builtins if p)
         self._pending: list[str] = []
         self.version = 0                                   # goes up with every change: the conversation shows the list again
 
@@ -167,10 +170,17 @@ class SkillStore:
     def all(self) -> list[dict[str, str]]:
         """Every skill that can be read, by name: the owner's, then the program's own that the owner has neither replaced nor turned off."""
         mine = self._read(self._root)[:MAX_SKILLS]
-        if self._builtin is None:
+        roots = [r for r in (self._builtin, *self._extra_builtins) if r is not None]
+        if not roots:
             return mine
         taken = {s["name"] for s in mine} | self._off()
-        return sorted(mine + [{**s, "builtin": "yes"} for s in self._read(self._builtin) if s["name"] not in taken], key=lambda s: s["name"])
+        builtins: list[dict[str, str]] = []
+        for root in roots:
+            for s in self._read(root):
+                if s["name"] not in taken:
+                    taken.add(s["name"])
+                    builtins.append({**s, "builtin": "yes"})
+        return sorted(mine + builtins, key=lambda s: s["name"])
 
     def _read(self, root: Path) -> list[dict[str, str]]:
         """The skills in one folder. A folder whose file is not a skill is left out, not repaired."""
@@ -220,8 +230,8 @@ class SkillStore:
             return None
         if old.get("builtin"):
             try:
-                self._root.mkdir(parents=True, exist_ok=True)
-                (self._root / "off.json").write_text(json.dumps(sorted(self._off() | {old["name"]})), encoding="utf-8")
+                from .storage import atomic_write_json
+                atomic_write_json(self._root / "off.json", sorted(self._off() | {old["name"]}))
             except OSError:
                 return None
             self._record("turn off", name=old["name"], by=by)

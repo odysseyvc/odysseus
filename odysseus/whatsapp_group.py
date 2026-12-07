@@ -37,6 +37,7 @@ from typing import Any, Awaitable, Callable
 from .conversation import split_message
 from . import fmt
 from .journal import Journal
+from .storage import atomic_write_json
 from .typed import TypedAnswers, how
 from .whatsapp import GRAPH, STALE_AFTER_S, TEXT_LIMIT, Http, digits
 
@@ -95,8 +96,13 @@ class WhatsAppGroupChat:
 
     async def ask(self, text: str, approval_id: str, thread: bool = False) -> None:
         # No "the rest of this thread" here: a group's question is answered once, by whoever answers it.
-        await self.send(text + "\n\n" + how(False))
+        # Register before sending (cleaning up on refusal) so an instant reply is never missed.
         self._typed.asked(approval_id, False, text)
+        try:
+            await self.send(text + "\n\n" + how(False))
+        except Exception:
+            self._typed._waiting = [w for w in self._typed._waiting if w[0] != approval_id]
+            raise
 
 
 class WhatsAppGroups:
@@ -120,7 +126,9 @@ class WhatsAppGroups:
             saved = json.loads(state_file.read_text(encoding="utf-8")) if state_file is not None and state_file.exists() else {}
             if isinstance(saved, dict):
                 self._state.update({k: saved[k] for k in ("group_id", "subject") if isinstance(saved.get(k), str)})
-                self._state["users"] = {str(k): int(v) for k, v in (saved.get("users") or {}).items() if isinstance(v, int)}
+                allowed_ids = set(self._numbers.values())
+                self._state["users"] = {str(k): int(v) for k, v in (saved.get("users") or {}).items()
+                                        if isinstance(v, int) and v in allowed_ids}
         except (OSError, ValueError, AttributeError):
             pass
 
@@ -131,7 +139,7 @@ class WhatsAppGroups:
     def _save(self) -> None:
         try:
             if self._file is not None:
-                self._file.write_text(json.dumps(self._state), encoding="utf-8")
+                atomic_write_json(self._file, self._state)
         except OSError as e:
             self._journal.write("error", where="whatsapp_group.state", error=type(e).__name__)
 
@@ -144,6 +152,9 @@ class WhatsAppGroups:
         and nowhere else."""
         field, value = change.get("field"), change.get("value") or {}
         if field in GROUP_FIELDS:
+            meta_line = str((value.get("metadata") or {}).get("phone_number_id") or "")
+            if meta_line and meta_line != self._phone_id:
+                return False
             for g in value.get("groups") or []:
                 self._start(self._notice(str(field), g))
             return True
@@ -184,15 +195,27 @@ class WhatsAppGroups:
             if not self.group_id or m.get("group_id") != self.group_id or m.get("type") != "text":
                 return
             user_id = self._who(m)
+            chat_id = chat_id_of(self.group_id)
+            guest_name = ""
             if user_id is None:
-                return
-            try:
-                if m.get("timestamp") and self._clock() - int(m["timestamp"]) > STALE_AFTER_S:
-                    self._journal.write("dropped", what="whatsapp group message that arrived late")
+                allows_guests = getattr(self._house, "group_allows_guests", None)
+                if callable(allows_guests) and allows_guests(chat_id):
+                    raw_sender = digits(m.get("from", "")) or str(m.get("from_user_id") or "")
+                    if not raw_sender:
+                        return
+                    user_id = -(10 ** 12 + int(hashlib.sha256(raw_sender.encode()).hexdigest()[:10], 16))
+                    guest_name = str(m.get("profile_name") or raw_sender[-4:] or "guest")
+                else:
                     return
+            try:
+                if "timestamp" in m and m["timestamp"] is not None:
+                    if self._clock() - int(m["timestamp"]) > STALE_AFTER_S:
+                        self._journal.write("dropped", what="whatsapp group message that arrived late")
+                        return
             except (TypeError, ValueError):
-                pass
-            body, chat, chat_id = (m.get("text") or {}).get("body", ""), self.chat(), chat_id_of(self.group_id)
+                self._journal.write("dropped", what="whatsapp group message with unreadable timestamp")
+                return
+            body, chat = (m.get("text") or {}).get("body", ""), self.chat()
             found = self._typed.answer(body)
             if found is not None:
                 approval_id, answer, first = found
@@ -201,7 +224,10 @@ class WhatsAppGroups:
                     await chat.send(f'{line} ("{first}")')
                 return
             text, addressed = spoken_to(body, self._name)
-            await self._house.handle_group(user_id, chat_id, text, chat, addressed=addressed)
+            if guest_name:
+                await self._house.handle_group(user_id, chat_id, text, chat, addressed=addressed, guest_name=guest_name)
+            else:
+                await self._house.handle_group(user_id, chat_id, text, chat, addressed=addressed)
         except Exception as e:
             self._journal.write("error", where="whatsapp_group.handle", error=type(e).__name__, message=str(e)[:300])
 

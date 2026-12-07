@@ -149,7 +149,9 @@ class Conversation:
         self._shown_version = -1     # the version of the profile the model last saw
         self._schedule = schedule
         self._watches = watches
-        self._delivered: list[str] = []   # what scheduled jobs sent the owner since the model last heard
+        self._delivered: deque[str] = deque(maxlen=10)   # what scheduled jobs sent the owner since the model last heard
+        self._handle_lock = asyncio.Lock()               # serialises ingress across channels (Telegram/WhatsApp/Linq/internal)
+        self.can_raise_day: bool = True                  # False for invited members: only the host may raise daily limits
         # A conversation is carried forward whole, and after a few idle minutes the model's maker charges for all of it
         # again. So after a long pause a new one is begun, with the last few exchanges written out by code (below).
         self._recent: deque[tuple[str, str]] = deque(maxlen=RECAP_EXCHANGES)
@@ -229,6 +231,8 @@ class Conversation:
         self._conversation_id = f"conversation-{int(time.time())}"     # groups this run's tasks together in the trace viewer
         self.batches: Any = None        # long jobs over a list (batch.py); set by the program
         self.owed: Any = None           # what the owner said they would do or is waiting for (owed.py); set by the program
+        self.goals: Any = None          # persistent multi-day goals (goals.py); set by the program
+        self._shown_goals: str = ""
         self.reading: Any = None        # reading notes for the owner's website (booknotes.py); set by the program when configured
 
     def is_owner(self, user_id: int) -> bool:
@@ -610,8 +614,19 @@ class Conversation:
                 await chat.send("I'm in the middle of a task. Send stop first, then /new.")
                 return
             await self._runner.forget_session()
+            if self._closing is not None and not self._closing.done():
+                self._closing.cancel()
+            self._closing = None
+            self._recent.clear()
+            self._typed.clear()
+            self._carry = ""
+            self._closed_early = False
             self._shown_version = -1
             self._thread_from = time.time()
+            self._conversation_id = secrets.token_hex(6)
+            if self._gate is not None and getattr(self._gate, "taint", None) is not None and not self._running:
+                self._gate.taint.start_task()
+                self._keep_read()
             self._journal.write("new_conversation")
             await chat.send("Started a new conversation. I still have what I remember about you, your reminders and your connections; "
                             "I no longer have what we said before.")
@@ -657,59 +672,65 @@ class Conversation:
             return
 
         # 3. One task runs at a time. A message that arrives meanwhile waits its turn; it is not thrown away.
-        if self.busy:
-            if self._stopping:
-                # Between "stop" and the task really ending, nothing is queued: it would be left behind and run out of turn.
-                await chat.send("I'm still stopping the last task. Send that again in a moment.")
+        # Serialise the busy-check + task creation across channels (Telegram/WhatsApp/Linq/internal) without blocking /stop.
+        async with self._handle_lock:
+            if self.busy:
+                if self._stopping:
+                    # Between "stop" and the task really ending, nothing is queued: it would be left behind and run out of turn.
+                    await chat.send("I'm still stopping the last task. Send that again in a moment.")
+                    return
+                if self._gate is not None and self._gate.pending():
+                    # Typing is not an answer to an approval question, and must not turn into a new task called "yes".
+                    await chat.send("I'm waiting for you to tap Approve or Decline on the question above. Typing does not answer it. "
+                                    "Send stop to end the task.")
+                    return
+                if len(self._waiting) >= MAX_WAITING:
+                    await chat.send(f"I already have {MAX_WAITING} messages waiting behind the current task. Send stop to drop them all.")
+                    return
+                self._queue_seq += 1
+                first = not self._waiting
+                self._waiting.append((text, chat, images, material, self._queue_seq))
+                # Written down, so that after a restart the owner can be told which messages were lost while waiting.
+                self._journal.write("queued", waiting=len(self._waiting), q=self._queue_seq, preview=" ".join(text.split())[:80])
+                # Said once for a run of waiting messages, not after each: five identical lines told the owner nothing more.
+                if first:
+                    await chat.send("Noted. I'll do this, and anything else you send meanwhile, in order, as soon as the current task is finished. "
+                                    "Send stop to end everything.")
+                if hasattr(chat, "quote"):
+                    chat.quote = True       # its answer is sent as a reply to this message, so answers that arrive together can be told apart
                 return
-            if self._gate is not None and self._gate.pending():
-                # Typing is not an answer to an approval question, and must not turn into a new task called "yes".
-                await chat.send("I'm waiting for you to tap Approve or Decline on the question above. Typing does not answer it. "
-                                "Send stop to end the task.")
-                return
-            if len(self._waiting) >= MAX_WAITING:
-                await chat.send(f"I already have {MAX_WAITING} messages waiting behind the current task. Send stop to drop them all.")
-                return
-            self._queue_seq += 1
-            first = not self._waiting
-            self._waiting.append((text, chat, images, material, self._queue_seq))
-            # Written down, so that after a restart the owner can be told which messages were lost while waiting.
-            self._journal.write("queued", waiting=len(self._waiting), q=self._queue_seq, preview=" ".join(text.split())[:80])
-            # Said once for a run of waiting messages, not after each: five identical lines told the owner nothing more.
-            if first:
-                await chat.send("Noted. I'll do this, and anything else you send meanwhile, in order, as soon as the current task is finished. "
-                                "Send stop to end everything.")
-            if hasattr(chat, "quote"):
-                chat.quote = True       # its answer is sent as a reply to this message, so answers that arrive together can be told apart
-            return
 
-        # 4. The day's spending is checked before any model call is made. What a day is expected to cost is a mark: the
-        # owner's own request still runs past it, and they are told once that the day has gone past it. Several times
-        # the mark is a wall, where nothing more starts until the owner says so in words (RAISE_WORDS). All of it is
-        # for an owner who has set a figure for a day. With none set, none of these checks is ever met.
-        if command in RAISE_WORDS and not limited(self._s.daily_usd):
-            self._journal.write("command", name="raise today's limit")
-            await chat.send(f"No limit is set on a day's spending, so there is nothing to raise. Today so far: ${self._ledger.spent_today():.2f}.")
-            return
-        if command in RAISE_WORDS:
-            self._raise_day()
-            self._journal.write("command", name="raise today's limit")
-            await chat.send(f"Done. I'll carry on today up to ${self.day_wall():.2f}. Today so far: ${self._ledger.spent_today():.2f}.")
-            return
-        if self._ledger.spent_today() >= self.day_wall():
-            self._journal.write("refused", reason="daily_budget")
-            await chat.send(self._day_full() + ", so I have not started this.")
-            return
-        if self._ledger.spent_today() >= self._s.daily_usd and self._day_told != self._now().date() and not self._told_today():
-            self._day_told = self._now().date()
-            self._journal.write("day_mark")
-            try:
-                await chat.send(f"Today has cost ${self._ledger.spent_today():.2f} so far, past the ${self._s.daily_usd:.2f} a day usually comes to. "
-                                f"I'm carrying on with what you ask, and will stop and check with you at ${self.day_wall():.2f}.")
-            except Exception:
-                pass
+            # 4. The day's spending is checked before any model call is made. What a day is expected to cost is a mark: the
+            # owner's own request still runs past it, and they are told once that the day has gone past it. Several times
+            # the mark is a wall, where nothing more starts until the owner says so in words (RAISE_WORDS). All of it is
+            # for an owner who has set a figure for a day. With none set, none of these checks is ever met.
+            if command in RAISE_WORDS and not limited(self._s.daily_usd):
+                self._journal.write("command", name="raise today's limit")
+                await chat.send(f"No limit is set on a day's spending, so there is nothing to raise. Today so far: ${self._ledger.spent_today():.2f}.")
+                return
+            if command in RAISE_WORDS:
+                if not self.can_raise_day:
+                    self._journal.write("refused", reason="member_raise_limit")
+                    await chat.send("Only the person who runs this assistant can raise today's spending limit.")
+                    return
+                self._raise_day()
+                self._journal.write("command", name="raise today's limit")
+                await chat.send(f"Done. I'll carry on today up to ${self.day_wall():.2f}. Today so far: ${self._ledger.spent_today():.2f}.")
+                return
+            if self._ledger.spent_today() >= self.day_wall():
+                self._journal.write("refused", reason="daily_budget")
+                await chat.send(self._day_full() + ", so I have not started this.")
+                return
+            if self._ledger.spent_today() >= self._s.daily_usd and self._day_told != self._now().date() and not self._told_today():
+                self._day_told = self._now().date()
+                self._journal.write("day_mark")
+                try:
+                    await chat.send(f"Today has cost ${self._ledger.spent_today():.2f} so far, past the ${self._s.daily_usd:.2f} a day usually comes to. "
+                                    f"I'm carrying on with what you ask, and will stop and check with you at ${self.day_wall():.2f}.")
+                except Exception:
+                    pass
 
-        self._task = asyncio.create_task(self._work(text, chat, images, material))
+            self._task = asyncio.create_task(self._work(text, chat, images, material))
 
     async def _work(self, text: str, chat: Chat, images: list[tuple[str, bytes]] | None = None, material: str | None = None) -> None:
         """Run a task, then whatever arrived while it was running, one at a time, in the order it arrived."""
@@ -1000,7 +1021,7 @@ class Conversation:
         if held:
             self._journal.write("stop_requested", long_jobs=held)
             await chat.send(("Paused the long job." if held == 1 else f"Paused the {held} long jobs.") + " What was found so far is kept; ask me to carry on when you want.")
-            if (task is None or task.done()) and not self._jobs() and (reading is None or reading.done()):
+            if (task is None or task.done()) and not self._jobs() and (reading is None or reading.done()) and (self._signing is None or self._signing.done()):
                 return
         if reading is not None and not reading.done():
             # A document being read in the background is stopped too, and the links waiting behind it are dropped.
@@ -1008,7 +1029,7 @@ class Conversation:
             self._view_next.clear()
             self._viewing = False
             self._journal.write("stop_requested", reading=True)
-            if (task is None or task.done()) and not self._jobs():
+            if (task is None or task.done()) and not self._jobs() and (self._signing is None or self._signing.done()):
                 await chat.send("Stopped reading that document.")
                 return
         signing = self._signing
@@ -1200,12 +1221,20 @@ class Conversation:
             from .skills import SKILLS_NOTE
             self._shown_skills = self._skills.version
             out += f"SKILLS\n{SKILLS_NOTE}\n{self._skills.listing_for_model()}\nEND OF SKILLS\n\n"
+        if self.goals is not None and hasattr(self.goals, "context_block"):
+            gblock = self.goals.context_block()
+            if gblock and (blank or gblock != self._shown_goals):
+                self._shown_goals = gblock
+                out += f"{gblock}\nEND OF ACTIVE GOALS\n\n"
+            elif not gblock:
+                self._shown_goals = ""
         if blank and self.alone is not None and self.alone():
             out += ("Nobody else uses this assistant yet. times_find, colleague_ask and colleague_file reach only colleagues who do, so "
                     "do not offer them: for anyone else, the owner's own calendar and an email are the way.\n\n")
         if self._delivered:
             # So that "tell me more about that" makes sense after a reminder or a routine's message.
-            sent, self._delivered = self._delivered, []
+            sent = list(self._delivered)
+            self._delivered.clear()
             if self._gate is not None and getattr(self._gate, "taint", None) is not None:
                 self._gate.taint.saw("messages from scheduled jobs and watches")
             out += ("SENT TO THE OWNER BY SCHEDULED JOBS AND WATCHES SINCE THEIR LAST MESSAGE\n"
@@ -1592,14 +1621,17 @@ class Conversation:
                             detail=outcome.detail, seconds=round(time.monotonic() - started, 1), **({"background": True} if bg else {}))
         if trace is not None:
             # Scores computed by code, so that the tasks worth reading can be found: the ones that did not end as "done",
-            # cost the most or took the most steps.
-            traced.end(outcome.text, status=outcome.status, finished=outcome.status == "done", cost_usd=round(outcome.cost_usd + browser_cost, 4),
-                       steps=outcome.turns, seconds=round(time.monotonic() - started, 1))
-            trace.__exit__(None, None, None)
+            # cost the most or took the most steps. Never let a tracing error drop the user's reply.
+            try:
+                traced.end(outcome.text, status=outcome.status, finished=outcome.status == "done", cost_usd=round(outcome.cost_usd + browser_cost, 4),
+                           steps=outcome.turns, seconds=round(time.monotonic() - started, 1))
+                trace.__exit__(None, None, None)
+            except Exception as e:
+                self._journal.write("error", where="tracing.end", error=type(e).__name__)
 
         notes = {
             "stopped": "Stopped.",
-            "stuck": "I stopped this because " + progress_mod.WHY.get(getattr(self._runner, "stuck_why", ""), "it was not getting anywhere")
+            "stuck": "I stopped this because " + progress_mod.WHY.get(getattr(runner, "stuck_why", ""), "it was not getting anywhere")
                      + ". What I have so far is above. Tell me what to do differently and I will pick it up from there.",
             "budget": f"I ended this task because it reached ${self._s.task_usd * getattr(self._s, 'task_stretch', 1.0):.2f}, the most one task may cost. "
                       "What I have so far is above. Say \"carry on\" and I will continue from here.",
@@ -1616,7 +1648,7 @@ class Conversation:
         # it, gets a line under the reply written by code (claims.py), and is counted.
         try:
             from . import claims
-            missing = claims.unbacked(body, self._journal.read()[-800:], time.time()) if outcome.status == "done" and body else []
+            missing = claims.unbacked(body, self._journal.read_tail(800), time.time()) if outcome.status == "done" and body else []
         except Exception:
             missing = []
         if missing:

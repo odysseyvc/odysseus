@@ -186,9 +186,11 @@ class Mailbox:
 
     def __init__(self, backend: Any, state_file: Path, journal: Journal, owner_addresses: Callable[[], Awaitable[set[str]]],
                  run: Callable[[str], Awaitable[None]], offer: Callable[[str, str], Awaitable[None]], tell: Callable[[str], Awaitable[None]],
-                 now: Callable[[], datetime] = lambda: datetime.now(timezone.utc), label: str = ""):
+                 now: Callable[[], datetime] = lambda: datetime.now(timezone.utc), label: str = "",
+                 on_arrived: Callable[[dict[str, Any]], Awaitable[None]] | None = None):
         self._b, self._file, self._journal, self._owner_addresses = backend, Path(state_file), journal, owner_addresses
         self._run, self._offer, self._tell, self._now, self._label = run, offer, tell, now, label
+        self._on_arrived = on_arrived
 
     # --- state ---------------------------------------------------------------------------------------------------
     def pop_changes(self) -> list[str]:
@@ -277,6 +279,11 @@ class Mailbox:
                 continue            # not marked as seen: tried again at the next look
             seen.append(m["message_id"])
             self._journal.write("inbox", outcome="arrived", own=own_mail, attachments=len(files_in(m)), bytes=int(m.get("size") or 0))
+            if self._on_arrived is not None:
+                try:
+                    await self._on_arrived(m)
+                except Exception as e:
+                    self._journal.write("error", where="mailbox.on_arrived", error=type(e).__name__)
         # The service's `after` is a time. The last time seen less a minute is kept, and ids guard against a second telling.
         stamps = [str(m.get("timestamp") or "") for m in fresh if m.get("timestamp")]
         if stamps:
@@ -305,7 +312,10 @@ class Mailbox:
 
     # --- what the model may do with it -----------------------------------------------------------------------------
     def handlers(self, reader: Any, fetcher: Any, taint: Any = None, keep: Any = None) -> dict[str, Any]:
+        from .apps import hide_secrets
+
         def ok(text: str) -> dict[str, Any]:
+            text = hide_secrets(text)
             if taint is not None:
                 taint.saw(MATERIAL)
                 taint.add(text, MATERIAL)

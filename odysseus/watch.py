@@ -74,9 +74,13 @@ class Watch:
 
 class WatchStore:
     def __init__(self, path: Path, now: Callable[[], datetime] = datetime.now):
+        import threading
         path.parent.mkdir(parents=True, exist_ok=True)
         self._now = now
+        self._lock = threading.Lock()
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.execute("PRAGMA busy_timeout=5000")
         self._db.execute("create table if not exists watches (id text primary key, text text, about text, repeat text, created text)")
         # Messages a watch produced that have not reached the owner yet. A once-only watch is cancelled when it fires, so if
         # its message could not be sent and the program then restarted, nothing was left to say it had ever fired.
@@ -84,13 +88,16 @@ class WatchStore:
         self._pending: list[str] = []
 
     def hold(self, message: str) -> None:
-        self._db.execute("insert into unsent (text) values (?)", (message,))
+        with self._lock:
+            self._db.execute("insert into unsent (text) values (?)", (message,))
 
     def held(self) -> list[str]:
-        return [r[0] for r in self._db.execute("select text from unsent order by n")]
+        with self._lock:
+            return [r[0] for r in self._db.execute("select text from unsent order by n")]
 
     def release(self, message: str) -> None:
-        self._db.execute("delete from unsent where n = (select min(n) from unsent where text = ?)", (message,))
+        with self._lock:
+            self._db.execute("delete from unsent where n = (select min(n) from unsent where text = ?)", (message,))
 
     def add(self, text: str, about: str, repeat: str = "once") -> Watch:
         text = " ".join(str(text).split())
@@ -225,7 +232,8 @@ class Chat(Protocol):
 class Watcher:
     def __init__(self, store: WatchStore, backend: TriggerBackend | None, triage: Callable[[str], Awaitable[tuple[str, str, float]]],
                  chat: Chat, journal: Journal, ledger: Ledger, daily_usd: float, now: Callable[[], datetime] = datetime.now,
-                 on_delivered: Callable[[str], None] | None = None, on_read: Callable[[str], None] | None = None, urgent: Any = None):
+                 on_delivered: Callable[[str], None] | None = None, on_read: Callable[[str], None] | None = None, urgent: Any = None,
+                 on_event_hook: Callable[[str, str, str], Awaitable[None]] | None = None):
         self._store, self._backend, self._triage, self._chat = store, backend, triage, chat
         # Mail that needs the owner soon, noticed without a watch (urgent.py). With it, every arriving mail is weighed,
         # so the listening stays open whether or not anything is being watched.
@@ -233,6 +241,7 @@ class Watcher:
         self._journal, self._ledger, self._daily_usd, self._now = journal, ledger, daily_usd, now
         self._on_delivered = on_delivered or (lambda text: None)
         self._on_read = on_read or (lambda text: None)       # what an event carried is private content like any other mail
+        self._on_event_hook = on_event_hook                  # optional async hook (e.g. goals.notify_event)
         self._seen: deque[str] = deque(maxlen=500)
         self._runs: deque[datetime] = deque()
         self._lock = asyncio.Lock()         # one triage at a time: they share one agent
@@ -269,43 +278,48 @@ class Watcher:
         once, and told again when it works.
         """
         while rounds is None or rounds > 0:
-            # A connection that opened and then died for good looked exactly like a quiet one: nothing arrived, and
-            # nothing said so. The backend is asked each round; a dead one is closed here and opened again below.
-            alive = getattr(self._backend, "alive", None)
-            died = False
-            if self._stop is not None and alive is not None:
-                try:
-                    died = not await asyncio.to_thread(alive)
-                except Exception:
-                    died = True
-                if died:
-                    self._journal.write("error", where="watch.stream", error="died")
-                    self.stop()
-            if self._backend is not None and self._stop is None and (self._store.watches() or self._urgent is not None):
-                try:
-                    await asyncio.to_thread(self.activate)
-                    await asyncio.to_thread(self.start, loop)
-                    self._failures = 0
-                    if died and not self._told_down and (self._died_told is None or self._now() - self._died_told >= DIED_TOLD_EVERY):
-                        # Said at most once in a while: what arrived in the gap was not checked, and the owner should know.
-                        if await self._say("The connection that brings me new mail and calendar events dropped and I have opened it "
-                                           "again. Anything that arrived in the gap, up to a minute or so, was not checked against your watches."):
-                            self._died_told = self._now()
-                    if self._told_down:
-                        self._told_down = not await self._say("Watching is working again. Anything that arrived in the meantime was not checked.")
-                except Exception as e:
-                    self._failures += 1
-                    self._journal.write("error", where="watch.listen", error=type(e).__name__, message=str(e)[:200], failures=self._failures)
-                    if self._failures >= 3 and not self._told_down:
-                        self._told_down = await self._say("I can't watch your mail or calendar at the moment: the connection that brings me new events keeps "
-                                               "failing. Your watches are saved and I'll keep trying. Until I say it's working again, nothing "
-                                               "that arrives is being checked.")
-            for message in list(self._unsent):       # something matched a watch and the message did not leave: try again
-                if await self._say(message):
-                    self._unsent.remove(message)
-                    if hasattr(self._store, "release"):
-                        self._store.release(message)
-                    self._on_delivered(message)
+            try:
+                # A connection that opened and then died for good looked exactly like a quiet one: nothing arrived, and
+                # nothing said so. The backend is asked each round; a dead one is closed here and opened again below.
+                alive = getattr(self._backend, "alive", None)
+                died = False
+                if self._stop is not None and alive is not None:
+                    try:
+                        died = not await asyncio.to_thread(alive)
+                    except Exception:
+                        died = True
+                    if died:
+                        self._journal.write("error", where="watch.stream", error="died")
+                        self.stop()
+                if self._backend is not None and self._stop is None and (self._store.watches() or self._urgent is not None):
+                    try:
+                        await asyncio.to_thread(self.activate)
+                        await asyncio.to_thread(self.start, loop)
+                        self._failures = 0
+                        if died and not self._told_down and (self._died_told is None or self._now() - self._died_told >= DIED_TOLD_EVERY):
+                            # Said at most once in a while: what arrived in the gap was not checked, and the owner should know.
+                            if await self._say("The connection that brings me new mail and calendar events dropped and I have opened it "
+                                               "again. Anything that arrived in the gap, up to a minute or so, was not checked against your watches."):
+                                self._died_told = self._now()
+                        if self._told_down:
+                            self._told_down = not await self._say("Watching is working again. Anything that arrived in the meantime was not checked.")
+                    except Exception as e:
+                        self._failures += 1
+                        self._journal.write("error", where="watch.listen", error=type(e).__name__, message=str(e)[:200], failures=self._failures)
+                        if self._failures >= 3 and not self._told_down:
+                            self._told_down = await self._say("I can't watch your mail or calendar at the moment: the connection that brings me new events keeps "
+                                                   "failing. Your watches are saved and I'll keep trying. Until I say it's working again, nothing "
+                                                   "that arrives is being checked.")
+                for message in list(self._unsent):       # something matched a watch and the message did not leave: try again
+                    if await self._say(message):
+                        self._unsent.remove(message)
+                        if hasattr(self._store, "release"):
+                            self._store.release(message)
+                        self._on_delivered(message)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                self._journal.write("error", where="watch.loop", error=type(e).__name__, message=str(e)[:200])
             if rounds is not None:
                 rounds -= 1
                 if rounds <= 0:
@@ -362,61 +376,67 @@ class Watcher:
             self._seen.append(event_id)
         payload = event.get("payload") or {}
         described = describe_event(slug, payload)
-        watches = self._store.watches(described[0]) if described else []
-        # The one question asked of every mail (urgent.py), unless code can already see it is not worth a model's time.
-        weigh = False
-        if self._urgent is not None and described and described[0] == "mail":
-            skipped = await self._urgent.skip(payload)
-            weigh = not skipped
-            if skipped and not watches:
-                self._journal.write("event", trigger=slug, outcome="ignored", reason=skipped)
-                return "ignored"
-        if not watches and not weigh:
-            self._journal.write("event", trigger=slug, outcome="ignored")      # nothing is watching: no model, no cost
-            return "ignored"
-        about, text = described
-        self._on_read(text)
-        now = self._now()
-        while self._runs and now - self._runs[0] > timedelta(hours=1):
-            self._runs.popleft()
-        over_budget = self._ledger.spent_today() >= self._daily_usd
-        if len(self._runs) >= MAX_PER_HOUR or over_budget:
-            self._journal.write("event", trigger=slug, outcome="limited", reason="budget" if over_budget else "hourly")
-            # An event that is not checked is a watch that silently did not fire, so the owner is told, at most once an hour.
-            # With no watch set there is no promise to break: the mail is only not weighed, and that is in the log.
-            if watches and (self._limited_told is None or now - self._limited_told >= timedelta(hours=1)):
-                self._limited_told = now
-                await self._say((f"Today's budget of ${self._daily_usd:.2f} is used up" if over_budget else
-                                 f"New {about} is arriving faster than I check it (my limit is {MAX_PER_HOUR} checks an hour)")
-                                + ", so some of what arrives is not being checked against your watches for now.")
-            return "limited"
-        self._runs.append(now)
-        if watches:
-            question = TRIAGE.format(about=about, event=text, watches="\n".join(f"[{w.id}] {w.text}" for w in watches)) + (self._urgent.added() if weigh else "")
-        else:
-            question = self._urgent.prompt(text)
+        if described and self._on_event_hook is not None:
+            sender = str(payload.get("sender") or payload.get("from") or payload.get("organizer_email") or "")
+            try:
+                await self._on_event_hook(described[0], described[1], sender)
+            except Exception as e:
+                self._journal.write("error", where="watch.hook", error=type(e).__name__)
         async with self._lock:
+            watches = self._store.watches(described[0]) if described else []
+            # The one question asked of every mail (urgent.py), unless code can already see it is not worth a model's time.
+            weigh = False
+            if self._urgent is not None and described and described[0] == "mail":
+                skipped = await self._urgent.skip(payload)
+                weigh = not skipped
+                if skipped and not watches:
+                    self._journal.write("event", trigger=slug, outcome="ignored", reason=skipped)
+                    return "ignored"
+            if not watches and not weigh:
+                self._journal.write("event", trigger=slug, outcome="ignored")      # nothing is watching: no model, no cost
+                return "ignored"
+            about, text = described
+            self._on_read(text)
+            now = self._now()
+            while self._runs and now - self._runs[0] > timedelta(hours=1):
+                self._runs.popleft()
+            over_budget = self._ledger.spent_today() >= self._daily_usd
+            if len(self._runs) >= MAX_PER_HOUR or over_budget:
+                self._journal.write("event", trigger=slug, outcome="limited", reason="budget" if over_budget else "hourly")
+                # An event that is not checked is a watch that silently did not fire, so the owner is told, at most once an hour.
+                # With no watch set there is no promise to break: the mail is only not weighed, and that is in the log.
+                if watches and (self._limited_told is None or now - self._limited_told >= timedelta(hours=1)):
+                    self._limited_told = now
+                    await self._say((f"Today's budget of ${self._daily_usd:.2f} is used up" if over_budget else
+                                     f"New {about} is arriving faster than I check it (my limit is {MAX_PER_HOUR} checks an hour)")
+                                    + ", so some of what arrives is not being checked against your watches for now.")
+                return "limited"
+            self._runs.append(now)
+            if watches:
+                question = TRIAGE.format(about=about, event=text, watches="\n".join(f"[{w.id}] {w.text}" for w in watches)) + (self._urgent.added() if weigh else "")
+            else:
+                question = self._urgent.prompt(text)
             status, reply, cost = await self._triage(question)
-        told, unsent = [], 0
-        if status == "done" and reply.strip(" .\"'`").upper() != NO_REPLY:
-            by_id = {w.id: w for w in watches}
-            for line in reply.splitlines():
-                m = re.match(r"\s*\[([0-9a-f]{4})\]\s*(.+)", line)
-                if m and m.group(1) in by_id and m.group(1) not in told:
-                    watch = by_id[m.group(1)]
-                    # A link is never passed on: the words came from a model that had just read a stranger's message.
-                    said = re.sub(r"(?i)\b(?:https?://|www\.)\S+", "[link removed]", m.group(2).strip())[:900]
-                    message = f"{said}\n\n(Watch [{watch.id}]: {watch.text[:120]})"
-                    told.append(watch.id)
-                    if watch.repeat == "once":
-                        self._store.cancel(watch.id, by="fired")
-                    if await self._say(message):
-                        self._on_delivered(message)
-                    else:
-                        self._unsent.append(message)      # kept, and tried again every minute (keep_listening)
-                        if hasattr(self._store, "hold"):
-                            self._store.hold(message)
-                        unsent += 1
+            told, unsent = [], 0
+            if status == "done" and reply.strip(" .\"'`").upper() != NO_REPLY:
+                by_id = {w.id: w for w in watches}
+                for line in reply.splitlines():
+                    m = re.match(r"\s*\[([0-9a-f]{4})\]\s*(.+)", line)
+                    if m and m.group(1) in by_id and m.group(1) not in told:
+                        watch = by_id[m.group(1)]
+                        # A link is never passed on: the words came from a model that had just read a stranger's message.
+                        said = re.sub(r"(?i)\b(?:https?://|www\.)\S+", "[link removed]", m.group(2).strip())[:900]
+                        message = f"{said}\n\n(Watch [{watch.id}]: {watch.text[:120]})"
+                        told.append(watch.id)
+                        if watch.repeat == "once":
+                            self._store.cancel(watch.id, by="fired")
+                        if await self._say(message):
+                            self._on_delivered(message)
+                        else:
+                            self._unsent.append(message)      # kept, and tried again every minute (keep_listening)
+                            if hasattr(self._store, "hold"):
+                                self._store.hold(message)
+                            unsent += 1
         outcome = ("unsent" if unsent == len(told) else "told") if told else ("quiet" if status == "done" else "failed")
         noticed = ""
         if weigh and status == "done":

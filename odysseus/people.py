@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from .journal import Journal
+from .storage import atomic_write_json
 
 INVITE_DAYS = 7
 OPEN_INVITES = 20            # codes not yet used, at most
@@ -103,8 +104,7 @@ class People:
             pass
 
     def _save(self) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(json.dumps({"members": self.members, "invites": self.invites}, indent=1, ensure_ascii=False), encoding="utf-8")
+        atomic_write_json(self._path, {"members": self.members, "invites": self.invites}, indent=1)
 
     def _prune(self) -> None:
         cutoff = self._clock() - INVITE_DAYS * 86400
@@ -172,7 +172,7 @@ class House:
         try:
             saved = json.loads(group_file.read_text(encoding="utf-8")) if group_file is not None else {}
             if isinstance(saved, dict) and isinstance(saved.get("id"), int):
-                self._group = {"id": saved["id"], "attio": bool(saved.get("attio"))}
+                self._group = {"id": saved["id"], "attio": bool(saved.get("attio")), **({"guests": True} if saved.get("guests") else {})}
         except (OSError, ValueError):
             pass
         self._board = board                       # the one way between two people's assistants (peers.py), if there is one
@@ -181,6 +181,7 @@ class House:
         self._tries: dict[int, list[float]] = {}
         self._joining: set[int] = set()
         self._rebuilding: dict[int, Any] = {}     # people whose assistant is being built again (a new connection), and the task doing it
+        self._locks: dict[int, Any] = {}          # per-user lifecycle lock (rebuild / remove / park)
         self._heard: dict[int, float] = {}        # when each person last sent anything
         self.wa_link: Callable[[str], str] | None = None      # a code as a link that opens the WhatsApp number, if there is one
 
@@ -204,6 +205,13 @@ class House:
                 self._journal.write("member", outcome="parked", user_id=user_id, agents=n)
         return freed
 
+    def _lock_for(self, user_id: int) -> Any:
+        import asyncio
+        lock = self._locks.get(user_id)
+        if lock is None:
+            lock = self._locks[user_id] = asyncio.Lock()
+        return lock
+
     def rebuild_soon(self, user_id: int) -> None:
         """Build one person's assistant again, so that it has a service they have just connected. Nobody else is touched."""
         import asyncio
@@ -211,17 +219,34 @@ class House:
             self._rebuilding[user_id] = asyncio.get_running_loop().create_task(self._rebuild(user_id))
 
     async def _rebuild(self, user_id: int) -> None:
-        old = self._at.get(user_id)
-        try:
-            if old is not None:
-                await old.close()
-            self._at[user_id] = await self._assemble(user_id)
-            self._journal.write("member", outcome="rebuilt", user_id=user_id)
-        except Exception as e:
-            self._journal.write("error", where="people.rebuild", user_id=user_id, error=type(e).__name__, message=str(e)[:200])
-            await self._tell_host(f"The assistant of the person with id {user_id} could not be started again after they connected a service. A restart will fix it.")
-        finally:
-            self._rebuilding.pop(user_id, None)
+        import asyncio
+        async with self._lock_for(user_id):
+            old = self._at.get(user_id)
+            try:
+                if old is not None:
+                    await old.close()
+                if user_id != self._host and not self._people.has(user_id):
+                    self._at.pop(user_id, None)
+                    return
+                fresh = await self._assemble(user_id)
+                if user_id != self._host and not self._people.has(user_id):
+                    # Removed while rebuilding: tear down the freshly built assistant instead of resurrecting the user.
+                    if self._board is not None:
+                        self._board.remove(user_id)
+                    await fresh.close()
+                    self._at.pop(user_id, None)
+                    return
+                self._at[user_id] = fresh
+                self._journal.write("member", outcome="rebuilt", user_id=user_id)
+            except asyncio.CancelledError:
+                self._at.pop(user_id, None)
+                raise
+            except Exception as e:
+                self._at.pop(user_id, None)     # never leave a closed assistant live in self._at
+                self._journal.write("error", where="people.rebuild", user_id=user_id, error=type(e).__name__, message=str(e)[:200])
+                await self._tell_host(f"The assistant of the person with id {user_id} could not be started again after they connected a service. A restart will fix it.")
+            finally:
+                self._rebuilding.pop(user_id, None)
 
     # --- the host's own commands --------------------------------------------------------------------------------
     async def _hosting(self, text: str, chat: Any) -> bool:
@@ -271,19 +296,29 @@ class House:
             await chat.send(insight.digest(rows, days))
             return True
         if command == "/remove":
+            import asyncio
             uid = int(words[1]) if len(words) > 1 and words[1].isdigit() else 0
             if uid == self._host or not self._people.has(uid):
                 await chat.send("I need the id of the person to stop, from the list of who is here. You cannot remove yourself.")
                 return True
             self._people.remove(uid)
-            if self._board is not None:
-                self._board.remove(uid)             # no colleague's assistant can ask theirs anything from now on
-            gone = self._at.pop(uid, None)
-            if gone is not None:
+            rebuilding = self._rebuilding.get(uid)
+            if rebuilding is not None and not rebuilding.done():
+                rebuilding.cancel()
                 try:
-                    await gone.close()
-                except Exception as e:
-                    self._journal.write("error", where="people.remove", error=type(e).__name__)
+                    await rebuilding
+                except BaseException:
+                    pass
+            async with self._lock_for(uid):
+                if self._board is not None:
+                    self._board.remove(uid)             # no colleague's assistant can ask theirs anything from now on
+                gone = self._at.pop(uid, None)
+                if gone is not None:
+                    try:
+                        await gone.close()
+                    except Exception as e:
+                        self._journal.write("error", where="people.remove", error=type(e).__name__)
+            self._locks.pop(uid, None)
             self._journal.write("member", outcome="removed", user_id=uid)
             await chat.send(f"Removed. Nothing they send will be answered from now on. Their folder (people/{uid} in the data folder) "
                             "and their sign-ins with the connector are still there; delete those yourself if you want them gone.")
@@ -302,7 +337,10 @@ class House:
         if len(words) != 2 or words[0].lower() != "/start" or user_id in self._joining or user_id <= 0:
             self._journal.write("dropped", user_id=user_id)
             return
-        if not self._may_try(user_id) or len(self._at) >= self._most or not self._people.redeem(words[1], user_id, getattr(chat, "who", "")):
+        if not self._may_try(user_id):
+            self._journal.write("invite", outcome="refused", user_id=user_id)
+            return                                  # already throttled: do not inflate global ALL_TRIES or grow memory
+        if len(self._at) + len(self._joining) >= self._most or not self._people.redeem(words[1], user_id, getattr(chat, "who", "")):
             self._tries.setdefault(user_id, []).append(self._clock())
             self._journal.write("invite", outcome="refused", user_id=user_id)
             return                                  # no reply: a wrong code learns nothing, not even that this is such a bot
@@ -363,10 +401,12 @@ class House:
         if self._group_file is None:
             return
         try:
-            self._group_file.parent.mkdir(parents=True, exist_ok=True)
-            self._group_file.write_text(json.dumps(self._group), encoding="utf-8")
+            atomic_write_json(self._group_file, self._group)
         except OSError:
             pass
+
+    def group_allows_guests(self, chat_id: int) -> bool:
+        return bool(self._group and self._group.get("id") == chat_id and self._group.get("guests"))
 
     async def start_firm(self) -> bool:
         """At start-up: bring back the group assistant, if the host had switched one on."""
@@ -403,6 +443,24 @@ class House:
             self._journal.write("firm", outcome="off")
             await chat.send("Off. I will not answer here any more. What I had noted for this group is kept in its folder on the host's machine.")
             return
+        if what in ("guests on", "guests off"):
+            if not here:
+                await chat.send("Send /firm on here first.")
+                return
+            guests = (what == "guests on")
+            if guests:
+                self._group["guests"] = True
+            else:
+                self._group.pop("guests", None)
+            self._save_group()
+            self._journal.write("firm", outcome=what)
+            await chat.send(
+                "Guest mode is on in this group: non-members can address me here. They have no access to anyone's private "
+                "mail, calendar, memory, or approvals."
+                if guests
+                else "Guest mode is off: I now answer only listed members in this group."
+            )
+            return
         if what in ("on", "attio on", "attio off"):
             if self._group and not here:
                 await chat.send("I already serve another group. Send /firm off there first: there is one group assistant.")
@@ -411,8 +469,9 @@ class House:
                 await chat.send("Send /firm on here first.")
                 return
             attio = (what == "attio on") if what != "on" else bool(self._group.get("attio"))
+            guests = bool(self._group.get("guests")) if here else False
             await self._stop_firm()
-            self._group = {"id": chat_id, "attio": attio}
+            self._group = {"id": chat_id, "attio": attio, **({"guests": True} if guests else {})}
             self._save_group()
             if not await self.start_firm():
                 await chat.send("I could not start here. The details are in the log.")
@@ -420,9 +479,10 @@ class House:
             self._journal.write("firm", outcome=what)
             await chat.send(FIRM_ATTIO_ON if what == "attio on" else FIRM_ATTIO_OFF if what == "attio off" else FIRM_ON)
             return
-        await chat.send("Send /firm on, /firm off, /firm attio on or /firm attio off.")
+        await chat.send("Send /firm on, /firm off, /firm attio on, /firm attio off, /firm guests on or /firm guests off.")
 
-    async def handle_group(self, user_id: int, chat_id: int, text: str, chat: Any, addressed: bool = False) -> None:
+    async def handle_group(self, user_id: int, chat_id: int, text: str, chat: Any, addressed: bool = False, *,
+                           guest_name: str = "") -> None:
         stripped = (text or "").strip()
         words = stripped.split()
         command = words[0].lower().split("@")[0] if words and words[0].startswith("/") else ""
@@ -430,9 +490,33 @@ class House:
             if user_id == self._host:
                 await self._firm_command(chat_id, words[1:], chat)
             return                                  # anyone else typing it gets no reply
-        if not self._group or chat_id != self._group.get("id") or self._firm is None or user_id not in self._at or not stripped \
-                or not (addressed or command):
-            return                                  # not this group, not a member, or not said to the assistant: never heard
+        if not self._group or chat_id != self._group.get("id") or self._firm is None or not stripped:
+            return
+        is_member = user_id in self._at
+        if not is_member:
+            # Safe Open Group mode: guests are only heard when the host enabled `/firm guests on` and explicitly addressed.
+            if not self._group.get("guests") or not addressed or command:
+                return
+            now = self._clock()
+            hist = getattr(self, "_guest_hits", None)
+            if hist is None:
+                hist = self._guest_hits = {}
+            recent = [t for t in hist.get(user_id, []) if now - t < 3600]
+            if len(recent) >= 15:
+                self._journal.write("firm", outcome="guest_rate_limited", user_id=user_id)
+                return
+            recent.append(now)
+            hist[user_id] = recent
+            label = clean_name(guest_name) or "a guest"
+            self._journal.write("firm", outcome="guest_heard", user_id=user_id)
+            await self._firm.conversation.handle(
+                chat_id,
+                f"[In the group chat. Guest {label} (non-member; no private account access) says:]\n{stripped}",
+                chat,
+            )
+            return
+        if not (addressed or command):
+            return                                  # not said to the assistant: never heard
         if command and command not in GROUP_COMMANDS:
             await chat.send("Commands work only in a private chat with me. Here, ask me in words, or send /stop or /status.")
             return
@@ -505,6 +589,8 @@ class House:
         if a is None:
             self._journal.write("dropped", user_id=user_id)
             return
+        if user_id in self._rebuilding:
+            return
         self._heard[user_id] = self._clock()
         await a.conversation.handle_file(user_id, *args, **more)
 
@@ -513,11 +599,15 @@ class House:
         if a is None:
             self._journal.write("dropped", user_id=user_id)
             return
+        if user_id in self._rebuilding:
+            return
         self._heard[user_id] = self._clock()
         await a.conversation.handle_voice(user_id, *args, **more)
 
     async def handle_decision(self, user_id: int, *args: Any, **more: Any) -> str:
         a = self._at.get(user_id)
+        if user_id in self._rebuilding:
+            return ""
         if a is not None and self._board is not None and args:
             # A draft answer to a colleague's assistant, waiting for this person's tap (peers.py). Code sends it; no model.
             line = await self._board.decide(user_id, str(args[0]), bool(args[1]) if len(args) > 1 else bool(more.get("approved")))
@@ -527,9 +617,17 @@ class House:
 
     async def handle_choice(self, user_id: int, *args: Any, **more: Any) -> str:
         a = self._at.get(user_id)
+        if user_id in self._rebuilding:
+            return ""
         return await a.conversation.handle_choice(user_id, *args, **more) if a is not None else ""
 
     async def close(self) -> None:
+        import asyncio
+        tasks = [t for t in self._rebuilding.values() if not t.done()]
+        for t in tasks:
+            t.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         await self._stop_firm()
         for a in list(self._at.values()):
             await a.close()
