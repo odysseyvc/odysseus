@@ -235,3 +235,11 @@ async def test_what_was_sent_unasked_is_kept_apart_from_what_was_said_and_read_b
     assert none.startswith("Nothing sent unasked in the last 1 days is kept here.") and "have been kept since" in none
     assert (await recall({"query": "", "sent_days": "soon"})).get("is_error")
     assert "Lakeside" in (await make_memory_handlers(memory, journal, recent, taint)["recall"]({"query": "Lakeside Robotics company"}))["content"][0]["text"], "and it is found by its words too"
+
+
+def test_dates_shown_from_what_was_kept_are_in_the_owners_zone_not_the_servers():
+    from zoneinfo import ZoneInfo
+    from odysseus import history as history_mod
+    rows = [{"ts": 1796625540.0, "said": "", "reply": "Morning sweep.", "sent": True}]          # 06:39 UTC
+    assert "12:09] Sent to the owner unasked" in history_mod.show(rows, ZoneInfo("Asia/Kolkata"))
+    assert "06:39] Sent to the owner unasked" in history_mod.show(rows, ZoneInfo("UTC"))

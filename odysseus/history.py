@@ -35,8 +35,11 @@ _COMMON = frozenset("the and for with that this what when where who which did yo
 
 
 class History:
-    def __init__(self, path: Path, clock: Any = time.time):
+    def __init__(self, path: Path, clock: Any = time.time, zone: Any = None):
         self._path, self._clock = Path(path), clock
+        # The owner's time zone, for the dates shown to the model. Without it they were the server's: asked what it had
+        # of the morning, it told the owner it held nothing "before 06:39", which was nine minutes past twelve to them.
+        self.zone = zone
 
     def add_sent(self, text: str) -> None:
         """A message the program sent with nobody asking. Asked for "everything your routines sent me this week", the
@@ -101,8 +104,12 @@ class History:
         return [row for _, _, row in sorted(scored, key=lambda x: (x[0], x[1]), reverse=True)[:limit]]
 
 
-def show(rows: list[dict[str, Any]]) -> str:
+def when(ts: float, zone: Any = None, clock: bool = True) -> str:
+    return datetime.fromtimestamp(ts, zone).strftime("%d %b %Y, %H:%M" if clock else "%d %b %Y")
+
+
+def show(rows: list[dict[str, Any]], zone: Any = None) -> str:
     """Exchanges laid out for the model, each under its date."""
-    return "\n\n".join(f"[{datetime.fromtimestamp(r['ts']).strftime('%d %b %Y, %H:%M')}] Sent to the owner unasked:\n{r.get('reply', '')}" if r.get("sent") else
-                       f"[{datetime.fromtimestamp(r['ts']).strftime('%d %b %Y')}] The owner said: {r.get('said', '')}\nYou replied: {r.get('reply', '')}"
+    return "\n\n".join(f"[{when(r['ts'], zone)}] Sent to the owner unasked:\n{r.get('reply', '')}" if r.get("sent") else
+                       f"[{when(r['ts'], zone, clock=False)}] The owner said: {r.get('said', '')}\nYou replied: {r.get('reply', '')}"
                        for r in rows)

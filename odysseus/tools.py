@@ -455,11 +455,12 @@ def make_memory_handlers(memory: MemoryStore, journal: Journal, history: Any = N
             journal.write("tool", name="recall", ok=True, sent=len(rows), days=days)
             if taint is not None and rows:
                 taint.saw("what scheduled runs sent")
-            kept_from = (f" Messages sent unasked have been kept since {history_mod.datetime.fromtimestamp(every[0]['ts']).strftime('%d %b %Y, %H:%M')}; "
+            zone = getattr(history, "zone", None)
+            kept_from = (f" Messages sent unasked have been kept since {history_mod.when(every[0]['ts'], zone)}; "
                          "anything sent before that is in the owner's chat and not here.") if every else " None has been kept yet: keeping them began with this version."
             if not rows:
                 return _ok(f"Nothing sent unasked in the last {days} days is kept here.{kept_from} list_schedule shows when each job last ran.")
-            return _ok(history_mod.SENT_NOTE + kept_from + "\n\n" + history_mod.show(rows))
+            return _ok(history_mod.SENT_NOTE + kept_from + "\n\n" + history_mod.show(rows, zone))
         hits = memory.search(str(args.get("query", "")))
         # Earlier conversations are searched too, by plain word matching (history.py). What comes back from there is not
         # memory: replies may quote what other people wrote, so it is marked as such and recorded as outside material.
@@ -471,7 +472,7 @@ def make_memory_handlers(memory: MemoryStore, journal: Journal, history: Any = N
         if said:
             if taint is not None:
                 taint.saw("earlier conversations")
-            parts.append(history_mod.NOTE + "\n\n" + history_mod.show(said))
+            parts.append(history_mod.NOTE + "\n\n" + history_mod.show(said, getattr(history, "zone", None)))
         return _ok("\n\n".join(parts))
 
     return {"remember": remember, "forget": forget, "note": note, "recall": recall}

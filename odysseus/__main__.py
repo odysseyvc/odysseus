@@ -248,7 +248,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                      auto_small=not settings.ask_every_change,
                      escalate=None if settings.review_model.lower() == "off" else
                      make_escalator(journal, second_call, settings.review_model or settings.background_model))
-    history = History(settings.data_dir / "history.jsonl")
+    history = History(settings.data_dir / "history.jsonl", zone=__import__("zoneinfo").ZoneInfo(settings.tz) if settings.tz else None)
     decisions = Decisions(settings.data_dir / "decisions.jsonl")       # the owner's verdict beside each take on a deck
     checkins = Checkins(settings.data_dir / "checkins.json", today=lambda: now().date())      # people to keep in touch with
     from .skills import SkillStore
