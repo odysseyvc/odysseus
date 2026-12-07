@@ -81,8 +81,9 @@ class MemoryStore:
         return out
 
     def _write_profile(self, entries: list[Entry]) -> None:
+        from .storage import atomic_write_text
         body = "# What Odysseus remembers about its owner\n\n" + "".join(f"- [{e.id}] {e.text} ({e.date})\n" for e in entries)
-        self._profile_path.write_text(body, encoding="utf-8")
+        atomic_write_text(self._profile_path, body)
         self.version += 1
         self._reindex()
 
@@ -142,7 +143,8 @@ class MemoryStore:
 
     def _tidy_write(self, state: dict) -> None:
         try:
-            (self.root / "tidy.json").write_text(json.dumps(state), encoding="utf-8")
+            from .storage import atomic_write_json
+            atomic_write_json(self.root / "tidy.json", state)
         except OSError:
             pass
 
@@ -249,4 +251,12 @@ class MemoryStore:
     def history(self) -> list[dict]:
         if not self._changes_path.exists():
             return []
-        return [json.loads(line) for line in self._changes_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        out = []
+        for line in self._changes_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                out.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+        return out

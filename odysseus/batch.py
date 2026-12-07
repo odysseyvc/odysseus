@@ -33,8 +33,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from .gate import ALLOW, Gate
+from .gate import ALLOW, ASK, Gate
 from .journal import Journal
+from .storage import atomic_write_json
 
 MAX_ITEMS = 2000
 MAX_COLUMNS = 12
@@ -76,16 +77,18 @@ def _cell(text: str) -> str:
 
 def parse(said: str, columns: list[str]) -> dict[str, str] | None:
     """The one JSON object in an item's answer, cut to the columns asked for. None when there is none."""
-    found = re.search(r"\{.*\}", said or "", re.S)
-    if not found:
-        return None
-    try:
-        got = json.loads(found.group(0))
-    except ValueError:
-        return None
-    if not isinstance(got, dict):
-        return None
-    return {c: _clean(got.get(c, ""), MAX_VALUE_CHARS) for c in columns}
+    text = said or ""
+    decoder, at = json.JSONDecoder(), text.find("{")
+    while at != -1:
+        try:
+            got, end = decoder.raw_decode(text, at)
+        except ValueError:
+            at = text.find("{", at + 1)
+            continue
+        if isinstance(got, dict):
+            return {c: _clean(got.get(c, ""), MAX_VALUE_CHARS) for c in columns}
+        at = text.find("{", end)
+    return None
 
 
 def ceiling_of(args: dict[str, Any]) -> float:
@@ -107,20 +110,26 @@ class Batches:
                  send: Callable[[str], Awaitable[None]], now: Callable[[], datetime] = datetime.now,
                  send_file: Callable[[bytes, str], Awaitable[None]] | None = None,
                  append: Callable[[dict[str, Any], list[list[str]]], Awaitable[None]] | None = None,
-                 on_delivered: Callable[[str], None] | None = None, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep):
+                 on_delivered: Callable[[str], None] | None = None, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+                 ledger: Any = None, daily_usd: Any = None):
         self._folder, self._runners, self._journal, self._send, self._now = Path(folder), list(runners), journal, send, now
         self._send_file, self._append, self._on_delivered, self._sleep = send_file, append, on_delivered, sleep
+        self._ledger, self._daily_usd = ledger, daily_usd
         self._tasks: dict[str, asyncio.Task] = {}
         self._folder.mkdir(parents=True, exist_ok=True)
+
+    def _day_limit(self) -> float | None:
+        if self._daily_usd is None:
+            return None
+        val = float(self._daily_usd() if callable(self._daily_usd) else self._daily_usd)
+        return val if val > 0 else None
 
     # --- kept on disk -------------------------------------------------------------------
     def _path(self, job_id: str) -> Path:
         return self._folder / f"{job_id}.json"
 
     def _save(self, job: dict[str, Any]) -> None:
-        tmp = self._path(job["id"]).with_suffix(".tmp")
-        tmp.write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(self._path(job["id"]))
+        atomic_write_json(self._path(job["id"]), job)
 
     def jobs(self) -> list[dict[str, Any]]:
         found = []
@@ -256,19 +265,22 @@ class Batches:
             return
         ready = []
         for n, item in enumerate(job["items"]):
-            if n < job["written"]:
+            if item.get("written") or (n < job["written"] and item["status"] == "done"):
                 continue
             if item["status"] == "todo" and not final:
                 break
-            ready.append(item)
+            if item["status"] == "done":
+                ready.append(item)
         if not ready or (len(ready) < ROWS_AT_A_TIME and not final):
             return
-        rows = [[_cell(i["item"])] + [_cell(i["row"].get(c, "")) for c in job["columns"]] for i in ready if i["status"] == "done"]
+        rows = [[_cell(i["item"])] + [_cell(i["row"].get(c, "")) for c in job["columns"]] for i in ready]
         if job["written"] == 0:
             rows.insert(0, ["Item"] + job["columns"])
         try:
             if rows:
                 await self._append(job["sheet"], rows)
+            for item in ready:
+                item["written"] = True
             job["written"] += len(ready)
         except asyncio.CancelledError:
             raise
@@ -287,6 +299,10 @@ class Batches:
                 async with lock:
                     if job["ceiling"] and job["spent"] >= job["ceiling"]:
                         job["state"], job["why"] = "paused", "ceiling"
+                        return
+                    day_cap = self._day_limit()
+                    if self._ledger is not None and day_cap is not None and (self._ledger.spent_today() + self.spent_today()) >= day_cap:
+                        job["state"], job["why"] = "paused", "daily_budget"
                         return
                     if job["per_day"] and self._today(job) + sum(1 for i in job["items"] if i["status"] == "doing") >= job["per_day"]:
                         return
@@ -359,6 +375,7 @@ class Batches:
             except Exception as e:
                 self._journal.write("error", where="batch.file", error=type(e).__name__)
         head = (f"{job['title']}: finished." if job["state"] == "done"
+                else f"{job['title']}: paused at today's spending limit, with {left} still to do." if job["why"] == "daily_budget"
                 else f"{job['title']}: stopped at the ${job['ceiling']:.2f} set for it, with {left} still to do. Say so if you want it to carry on, and how much more it may spend.")
         sheet = ("" if job["sheet"] is None else
                  f" I could not write to the spreadsheet ({job['sheet_error']}); everything is in the file." if job["sheet_error"]
@@ -394,11 +411,19 @@ class Batches:
         def describe(a: dict[str, Any]) -> str:
             n = len([i for i in (a.get("items") or []) if str(i).strip()])
             count = f"{n} items" if n else "the items in a file"
+            sheet = a.get("sheet") if isinstance(a.get("sheet"), dict) and a.get("sheet", {}).get("id") else None
+            where = f"\nWrites rows to spreadsheet {sheet['id']}" + (f" (tab {sheet['tab']})" if sheet.get("tab") else "") if sheet else ""
             return (f"Start a long job?\n\n{' '.join(str(a.get('title') or 'Untitled').split())[:120]}\n"
-                    f"For each of {count}: {' '.join(str(a.get('instruction') or '').split())[:400]}")
+                    f"For each of {count}: {' '.join(str(a.get('instruction') or '').split())[:400]}{where}")
+
+        def describe_resume(a: dict[str, Any]) -> str:
+            more = _usd(a.get("add_usd"))
+            return f"Carry on long job {a.get('id') or ''} with ${more:.2f} more budget?"
 
         gate.rule(START, "ask", describe)
-        for tool in (LIST, STOP, RESUME):
+        gate.rule(RESUME, lambda a: ASK if (_usd(a.get("add_usd")) > 0 and getattr(gate, "taint", None) is not None and bool(gate.taint.sources)) else ALLOW,
+                  describe_resume, floor=lambda a: _usd(a.get("add_usd")) > 0)
+        for tool in (LIST, STOP):
             gate.rule(tool, ALLOW)
 
     shelf: Any = None       # the kept files, for a list of items given as a file; set where the tools are assembled

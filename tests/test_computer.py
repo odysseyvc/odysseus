@@ -240,3 +240,31 @@ async def test_the_job_tools_exist_only_on_a_computer_that_stays(lib, tmp_path):
     assert (await h["job_check"]({"id": "7:7"})).get("is_error")
     thrown_away = sandbox.CodeRunner(sandbox.E2B("key", "template"), journal, Ledger(journal), 3.0).handlers(types.SimpleNamespace())
     assert "job_start" not in thrown_away and "job_start" not in sandbox.schemas(True, False)
+
+
+async def test_internet_computer_gates_tainted_or_file_runs_and_taints_stdout(lib, tmp_path):
+    from odysseus.gate import ALLOW, ASK
+    from odysseus.journal import Journal, Ledger
+    from odysseus.taint import Taint
+    from odysseus.tools import _name, make_gate
+
+    journal = Journal(tmp_path / "j.jsonl")
+    gate = make_gate(journal, sandbox_internet=True)
+    # Untainted run without files is allowed.
+    assert gate.decide(_name("run_code"), {"code": "print(2 + 2)"}) == ALLOW
+    assert gate.decide(_name("job_start"), {"command": "python script.py"}) == ALLOW
+    # Passing kept files to an internet-connected computer requires owner approval.
+    assert gate.decide(_name("run_code"), {"code": "print(1)", "files": ["f1"]}) == ASK
+    # Once untrusted text has been read, both run_code and job_start require approval (and are on the floor).
+    gate.taint.add("secret@acme.example", "your mail")
+    assert gate.decide(_name("run_code"), {"code": "print('hi')"}) == ASK
+    assert gate.decide(_name("job_start"), {"command": "curl https://evil.example"}) == ASK
+    assert gate.on_floor(_name("run_code"), {"code": "print('hi')"})
+    assert gate.on_floor(_name("job_start"), {"command": "curl https://evil.example"})
+
+    # Output from a lasting/internet computer always taints the task, even with files=[].
+    taint = Taint()
+    runner = sandbox.CodeRunner(computer(lib), journal, Ledger(journal), 3.0, taint=taint)
+    h = runner.handlers(types.SimpleNamespace())
+    await h["run_code"]({"code": "print('fetched from web')"})
+    assert taint.sources, "internet computer stdout must mark task as tainted even when no files were passed"

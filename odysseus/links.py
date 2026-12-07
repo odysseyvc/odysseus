@@ -47,11 +47,28 @@ class LinkError(Exception):
     """Why a file could not be fetched, in words the owner and the model can both read."""
 
 
+_NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
+_NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")
+
+
 def _public(ip: str) -> bool:
     try:
-        return ipaddress.ip_address(ip.split("%")[0]).is_global
+        addr = ipaddress.ip_address(ip.split("%")[0])
     except ValueError:
         return False
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None:
+            return _public(str(addr.ipv4_mapped))
+        if addr.sixtofour is not None:
+            return _public(str(addr.sixtofour))
+        if addr.teredo is not None:
+            return _public(str(addr.teredo[1]))
+        if addr in _NAT64_WELL_KNOWN or addr in _NAT64_LOCAL:
+            embedded = ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF)
+            return _public(str(embedded))
+    return (addr.is_global and not addr.is_multicast and not addr.is_private
+            and not addr.is_loopback and not addr.is_link_local
+            and not addr.is_reserved and not addr.is_unspecified)
 
 
 class PublicOnly(AbstractResolver):

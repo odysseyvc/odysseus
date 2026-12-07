@@ -26,7 +26,7 @@ for r in rows:
         open_tasks, asked, queued = [], {}, {}      # a restart ended whatever was open
     elif k == "task_start":
         open_tasks.append(r["ts"])
-    elif k == "task_end" and not r.get("routine"):
+    elif k == "task_end" and not any(r.get(s) for s in ("routine", "brief", "leads")):
         if open_tasks:
             open_tasks.pop(0)
     elif k == "gate" and r.get("approval"):
@@ -56,7 +56,7 @@ for ts in queued.values():
     if now - ts < 1800:
         busy.append(f"message queued for {round(now - ts)}s")
 last = rows[-1]
-if now - last["ts"] < 20 and last.get("kind") not in ("tool", "people", "start"):
+if now - last["ts"] < 20 and last.get("kind") not in ("people", "start"):
     busy.append(f"something was written {round(now - last['ts'])}s ago ({last.get('kind')})")
 print(("BUSY: " + "; ".join(busy)) if busy else f"QUIET (last record {round(now - last['ts'])}s ago, kind {last.get('kind')})")
 sys.exit(1 if busy else 0)

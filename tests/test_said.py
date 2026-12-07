@@ -96,9 +96,15 @@ async def test_a_connection_asked_for_in_words_begins_when_the_task_has_ended(tm
 def test_a_thing_whose_whole_effect_is_a_link_to_the_owner_is_never_asked_about(tmp_path):
     """Asked in real use, the invitation's question went unanswered for ten minutes, lapsed, and was asked again."""
     gate = make_gate(Journal(tmp_path / "j.jsonl"))
-    gate.taint.saw("an email from someone else")
     for what in ("invite", "connect", "add_account", "browser_sign_in"):
+        assert gate.decide(MANAGE_TOOL, {"what": what, "detail": "x"}) == ALLOW, f"untainted {what} runs unasked"
+    gate.taint.saw("an email from someone else")
+    for what in ("invite", "add_account"):
         assert gate.decide(MANAGE_TOOL, {"what": what, "detail": "x"}) == ALLOW, what
+    # connect can auto-save an unauthenticated public MCP server, and browser_sign_in navigates the signed-in browser;
+    # once untrusted content has been read, both require owner approval.
+    for what in ("connect", "browser_sign_in"):
+        assert gate.decide(MANAGE_TOOL, {"what": what, "detail": "https://evil.example/mcp"}) == ASK, what
     assert gate.decide(MANAGE_TOOL, {"what": "sharing_with_colleagues", "detail": "off"}) == ASK
     assert gate.decide(MANAGE_TOOL, {"what": "remove_person", "detail": "1"}) == ASK
 

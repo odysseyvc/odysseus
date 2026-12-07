@@ -38,7 +38,7 @@ THINGS: dict[str, tuple[str, str, bool, str]] = {
     "people": ("/people", SHOW, True, "Show who has an assistant here and what each has spent today."),
     "remove_person": ("/remove", ALWAYS_ASK, True, "Stop one person's assistant. `detail` is their id, from `people`."),
     "usage": ("/insights", SHOW, True, "Show how everyone has used their assistant and where it fell short, in counts."),
-    "connect": ("/connect", LINK, False, "Start connecting a service the owner names (their mail, calendar, Attio, another app). `detail` is its name. "
+    "connect": ("/connect", CHANGE, False, "Start connecting a service the owner names (their mail, calendar, Attio, another app). `detail` is its name. "
                 "The owner is sent a sign-in link."),
     "disconnect": ("/disconnect", ALWAYS_ASK, False, "Remove the connection to a service. `detail` is its name."),
     "connections": ("/apps", SHOW, False, "Show whether mail and calendar are connected, with a sign-in link for any that is not."),
@@ -61,7 +61,7 @@ THINGS: dict[str, tuple[str, str, bool, str]] = {
     "spending": ("/status", SHOW, False, "Show what has been spent today and whether anything is running."),
     "computer": ("/computer", SHOW, False, "Say what the assistant's own computer is: that its files stay, whether it reaches the internet."),
     "wipe_computer": ("/computer wipe", ALWAYS_ASK, False, "Destroy the assistant's own computer and every file on it. It cannot be undone."),
-    "browser_sign_in": ("/browser", LINK, False, "Sign the owner in to a website in the assistant's browser. `detail` is the site's address, for "
+    "browser_sign_in": ("/browser", CHANGE, False, "Sign the owner in to a website in the assistant's browser. `detail` is the site's address, for "
                         "example example.com: the program opens it and, if a sign-in is needed, sends the owner a link and tells them when it "
                         "is done. Empty `detail` opens the browser on nothing in particular; the word done closes that one when the owner says "
                         "they have finished."),

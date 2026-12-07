@@ -14,7 +14,9 @@ from __future__ import annotations
 import gzip
 import json
 import os
+import threading
 import time
+from collections import deque
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -31,6 +33,9 @@ class Journal:
         self.path = path
         self._clock = clock
         self._echo = echo
+        self._lock = threading.Lock()
+        self._tail: deque[dict[str, Any]] = deque(maxlen=2000)
+        self._tail_loaded = False
         self.listeners: list[Callable[[dict[str, Any]], None]] = []     # told of every record as it is written (the ledger)
         path.parent.mkdir(parents=True, exist_ok=True)
         if keep_days:
@@ -49,37 +54,64 @@ class Journal:
         oldest = self._clock() - keep_days * 86400
         keep: list[str] = []
         months: dict[str, list[str]] = {}
-        with self.path.open(encoding="utf-8") as f:
-            for line in f:
-                try:
-                    ts = float(json.loads(line).get("ts"))
-                except (ValueError, TypeError, AttributeError):
-                    ts = None       # a half-written line: it stays where it is
-                if ts is None or ts >= oldest or keep:      # the log is in time order: once one line is kept, the rest are
-                    keep.append(line)
-                else:
-                    months.setdefault(datetime.fromtimestamp(ts).strftime("%Y-%m"), []).append(line)
-        moved = sum(len(v) for v in months.values())
-        if not moved:
-            return 0
-        for month, lines in months.items():
-            with gzip.open(self.path.with_name(f"{self.path.stem}-{month}.jsonl.gz"), "at", encoding="utf-8") as z:
-                z.writelines(lines)
-        tmp = self.path.with_suffix(".tmp")
-        with tmp.open("w", encoding="utf-8", newline="") as f:
-            f.writelines(keep)
-        os.replace(tmp, self.path)
+        seen_fresh = False
+        with self._lock:
+            with self.path.open(encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        ts = float(json.loads(line).get("ts"))
+                    except (ValueError, TypeError, AttributeError):
+                        ts = None       # a half-written line: keep it without blocking archiving of older valid lines
+                    if ts is None:
+                        keep.append(line)
+                    elif ts >= oldest or seen_fresh:      # the log is in time order: once one valid fresh line is seen, the rest are
+                        seen_fresh = True
+                        keep.append(line)
+                    else:
+                        months.setdefault(datetime.fromtimestamp(ts).strftime("%Y-%m"), []).append(line)
+            moved = sum(len(v) for v in months.values())
+            if not moved:
+                return 0
+            for month, lines in months.items():
+                with gzip.open(self.path.with_name(f"{self.path.stem}-{month}.jsonl.gz"), "at", encoding="utf-8") as z:
+                    z.writelines(lines)
+            tmp = self.path.with_suffix(".tmp")
+            with tmp.open("w", encoding="utf-8", newline="") as f:
+                f.writelines(keep)
+            os.replace(tmp, self.path)
+            self._tail_loaded = False
         return moved
 
     def write(self, kind: str, **fields: Any) -> None:
         record = {"ts": round(self._clock(), 3), "kind": kind, **fields}
-        with self.path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
-        for listener in self.listeners:
+        line = json.dumps(record, ensure_ascii=False, default=str) + "\n"
+        with self._lock:
+            with self.path.open("a", encoding="utf-8") as f:
+                f.write(line)
+            if self._tail_loaded:
+                self._tail.append(record)
+            listeners = list(self.listeners)
+        for listener in listeners:
             listener(record)
         if self._echo:
             shown = " ".join(f"{k}={fields[k]}" for k in self.ECHO_FIELDS if k in fields)
             print(f"odysseus {kind} {shown}".rstrip(), flush=True)
+
+    def read_tail(self, limit: int = 1000) -> list[dict[str, Any]]:
+        """Recent records from an in-memory ring buffer, avoiding repeated full-file scans on the event loop."""
+        with self._lock:
+            if not self._tail_loaded:
+                self._tail.clear()
+                if self.path.exists():
+                    for line in self.path.read_text(encoding="utf-8").splitlines():
+                        try:
+                            rec = json.loads(line)
+                            if isinstance(rec, dict):
+                                self._tail.append(rec)
+                        except json.JSONDecodeError:
+                            continue
+                self._tail_loaded = True
+            return list(self._tail)[-limit:] if limit > 0 else list(self._tail)
 
     def read(self) -> list[dict[str, Any]]:
         if not self.path.exists():
@@ -144,6 +176,7 @@ class Ledger:
             self._zone = ZoneInfo(tz)
         self._today = today or (lambda: datetime.now(self._zone).date())
         self._by_day: dict[str, float] = {}
+        self._lock = threading.Lock()
         # Money being spent right now by tasks that have not finished, each as a function giving its estimate so far.
         # A finished task has a record in the journal; a running one has none yet, and without this two tasks started
         # close together each saw the day's budget as untouched by the other.
@@ -154,17 +187,23 @@ class Ledger:
 
     def _count(self, rec: dict[str, Any]) -> None:
         usd = cost_of(rec)
-        if usd:
-            day = datetime.fromtimestamp(rec["ts"], self._zone).date().isoformat()
-            self._by_day[day] = self._by_day.get(day, 0.0) + usd
+        if usd and rec.get("ts") is not None:
+            try:
+                day = datetime.fromtimestamp(float(rec["ts"]), self._zone).date().isoformat()
+            except (TypeError, ValueError, OSError):
+                return
+            with self._lock:
+                self._by_day[day] = self._by_day.get(day, 0.0) + usd
 
     def add(self, usd: float) -> None:
         """Count money that has no journal record of its own. The program itself no longer calls this."""
         day = self._today().isoformat()
-        self._by_day[day] = self._by_day.get(day, 0.0) + usd
+        with self._lock:
+            self._by_day[day] = self._by_day.get(day, 0.0) + usd
 
     def recorded_today(self) -> float:
-        return self._by_day.get(self._today().isoformat(), 0.0)
+        with self._lock:
+            return self._by_day.get(self._today().isoformat(), 0.0)
 
     def spent_today(self) -> float:
         """What is recorded for today, and what the tasks running now are estimated to have spent so far."""

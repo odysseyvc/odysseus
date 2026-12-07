@@ -648,17 +648,35 @@ async def fetch_title(url: str) -> str:
     """The title a page gives itself (og:title, else <title>), or a title made from its address. The page is someone
     else's: what comes back is only ever used as a title, and is checked like any other field before it is written."""
     import html as html_mod
-    import httpx
+    from urllib.parse import urljoin, urlsplit
+    import aiohttp
+    from .links import PublicOnly
+
+    current = str(url or "").strip()
+    if urlsplit(current).scheme != "https":
+        return _title_from_address(url)
     try:
-        async with httpx.AsyncClient(timeout=10.0, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0 (odysseus-reading)"}) as client:
-            async with client.stream("GET", url) as r:
-                if r.status_code >= 400 or "html" not in r.headers.get("content-type", ""):
+        connector = aiohttp.TCPConnector(resolver=PublicOnly(), use_dns_cache=False)
+        timeout = aiohttp.ClientTimeout(total=10.0)
+        headers = {"User-Agent": "Mozilla/5.0 (odysseus-reading)"}
+        body = b""
+        async with aiohttp.ClientSession(connector=connector, timeout=timeout, headers=headers) as client:
+            for _ in range(5):
+                if urlsplit(current).scheme != "https":
                     return _title_from_address(url)
-                body = b""
-                async for chunk in r.aiter_bytes():
-                    body += chunk
-                    if len(body) > 512_000 or b"</head>" in body.lower():
-                        break
+                async with client.get(current, allow_redirects=False) as r:
+                    if r.status in (301, 302, 303, 307, 308) and r.headers.get("Location"):
+                        current = urljoin(current, r.headers["Location"])
+                        continue
+                    if r.status >= 400 or "html" not in r.headers.get("Content-Type", "").lower():
+                        return _title_from_address(url)
+                    async for chunk in r.content.iter_chunked(16_384):
+                        body += chunk
+                        if len(body) > 512_000 or b"</head>" in body.lower():
+                            break
+                    break
+            else:
+                return _title_from_address(url)
     except Exception:
         return _title_from_address(url)
     page = body.decode("utf-8", "replace")

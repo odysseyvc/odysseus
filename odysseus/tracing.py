@@ -32,11 +32,21 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from collections import deque
 from contextlib import contextmanager
 from typing import Any, Iterator
 
-_SHAPES = re.compile(r"sk-ant-[A-Za-z0-9_-]{8,}|\b(?:\d[ -]?){13,16}\b|\b\d{8,10}:[A-Za-z0-9_-]{30,}\b")
+_SHAPES = re.compile(
+    r"sk-ant-[A-Za-z0-9_-]{8,}"
+    r"|\bgh[pousr]_[A-Za-z0-9]{20,}\b"
+    r"|\bgithub_pat_[A-Za-z0-9_]{20,}\b"
+    r"|\bAKIA[0-9A-Z]{16}\b"
+    r"|(?i:\bBearer\s+[A-Za-z0-9._~+/=-]{12,})"
+    r"|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"
+    r"|\b(?:\d[ -]?){13,16}\b"
+    r"|\b\d{8,10}:[A-Za-z0-9_-]{30,}\b"
+)
 REDACTED = "[removed]"
 
 
@@ -73,8 +83,9 @@ class Tracing:
         self.on = False
         self._client = None
         self._full = full_content
-        self._private: deque[tuple[str, ...]] = deque(maxlen=400)     # recent texts read from the accounts, in each form they may appear
-        self._secrets = tuple(s for s in (*secrets, secret_key) if s and len(s) >= 6)
+        self._lock = threading.Lock()
+        self._private: deque[tuple[str, ...]] = deque(maxlen=800)     # recent texts read from the accounts, in each form they may appear
+        self._secrets = tuple(s for s in (*secrets, secret_key, public_key) if s and len(s) >= 6)
         if not (public_key and secret_key):
             return
         try:
@@ -95,11 +106,15 @@ class Tracing:
         once = json.dumps(text, ensure_ascii=False)[1:-1]            # as it appears inside a JSON string
         twice = json.dumps(once, ensure_ascii=False)[1:-1]           # and inside JSON that is itself inside a JSON string
         ascii_once = json.dumps(text)[1:-1]
-        self._private.append((f"[{len(text)} characters read from the owner's accounts; not recorded]",
-                              *dict.fromkeys((text, once, twice, ascii_once, json.dumps(ascii_once)[1:-1]))))
+        entry = (f"[{len(text)} characters read from the owner's accounts; not recorded]",
+                 *dict.fromkeys((text, once, twice, ascii_once, json.dumps(ascii_once)[1:-1])))
+        with self._lock:
+            self._private.append(entry)
 
     def clean(self, text: str) -> str:
-        for note, *forms in self._private:
+        with self._lock:
+            snapshot = tuple(self._private)
+        for note, *forms in snapshot:
             for form in forms:
                 if form in text:
                     text = text.replace(form, note)
@@ -136,11 +151,29 @@ class Tracing:
             from langfuse import propagate_attributes
             outer = self._client.start_as_current_observation(name="task", as_type="agent", input=self.clean(text)[:8000])
             attrs = propagate_attributes(user_id=user or "owner", session_id=session or None, tags=list(tags) or None, trace_name="task")
+            span = outer.__enter__()
+            try:
+                attrs.__enter__()
+            except Exception:
+                try:
+                    outer.__exit__(None, None, None)
+                except Exception:
+                    pass
+                raise
         except Exception:
             yield _Task()
             return
-        with outer as span, attrs:
+        try:
             yield _Task(self._client, span, self.clean)
+        finally:
+            try:
+                attrs.__exit__(None, None, None)
+            except Exception:
+                pass
+            try:
+                outer.__exit__(None, None, None)
+            except Exception:
+                pass
 
     def close(self) -> None:
         if self._client is not None:

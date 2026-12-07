@@ -161,7 +161,12 @@ async def is_server(url: str) -> bool:
                 if r.status != 200:
                     return False
                 kind = r.headers.get("Content-Type", "")
-                return "text/event-stream" in kind or ("application/json" in kind and "jsonrpc" in (await r.text())[:2000])
+                if "text/event-stream" in kind:
+                    return True
+                if "application/json" in kind:
+                    chunk = (await r.content.read(4096)).decode("utf-8", "replace")
+                    return "jsonrpc" in chunk[:2000]
+                return False
     except Exception:
         return False
 
@@ -265,6 +270,8 @@ class Connector:
                         break
             if len(found) != 1:
                 return self._not_found(site, found)
+            if not await self._public(found[0]):
+                return "That address does not lead to a public server, so I have not opened it."
             first, note = found[0], f"{u.hostname} is a website, not a server. The server that belongs to it is {found[0]}"
         slug = re.sub(r"[^a-z0-9]", "", words[1].lower())[:20] if len(words) > 1 else slug_for(first)
         if not slug or slug in RESERVED or slug in apps:

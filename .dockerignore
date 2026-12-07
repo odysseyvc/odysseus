@@ -8,6 +8,8 @@ var/
 .claude/
 site/
 tests/
+evals/
+private/
 scripts/
 __pycache__/
 *.pyc

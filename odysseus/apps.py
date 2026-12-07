@@ -123,38 +123,48 @@ class ComposioBackend:
     """One Composio session for the owner. Mail and calendar use it through apps.py; every other app through anyapp.py."""
 
     def __init__(self, api_key: str, user_id: str):
-        self._api_key, self._user_id, self._session = api_key, user_id, None
+        import threading
+        self._api_key, self._user_id, self._session, self._client = api_key, user_id, None, None
+        self._lock = threading.Lock()
         # Told of every call: the action's name, how it ended, and the connector's own id for its record of the call.
         # With that id the connector's log can be searched, which matters most for a change that timed out: the
         # connector sends a change once and never again, so whether it happened is found in its log, not by retrying.
         self.note: Any = None
 
+    def _c(self):
+        with self._lock:
+            if self._client is None:
+                from composio import Composio
+                self._client = Composio(api_key=self._api_key)
+            return self._client
+
     def _s(self):
-        if self._session is None:
-            from composio import Composio
-            # Several accounts for one service (two mailboxes, say) are the connector's own feature. A call that names no
-            # account is not refused: which account it means is decided here (Apps), before the call is made.
-            # Two things the connector switches on by default are switched off. Its own remote machine for running code:
-            # this program has its own (sandbox.py), behind its own rules, and a second one reachable through the
-            # connector would be a way round them. And its paid tools charged to a prepaid balance with no ceiling:
-            # nothing here may spend money that the day's limits do not count.
-            self._session = Composio(api_key=self._api_key).sessions.create(
-                user_id=self._user_id, manage_connections=False, sandbox={"enable": False}, instant=False,
-                multi_account={"enable": True, "max_accounts_per_toolkit": MOST_ACCOUNTS, "require_explicit_selection": False})
-        return self._session
+        with self._lock:
+            if self._session is None:
+                from composio import Composio
+                if self._client is None:
+                    self._client = Composio(api_key=self._api_key)
+                # Several accounts for one service (two mailboxes, say) are the connector's own feature. A call that names no
+                # account is not refused: which account it means is decided here (Apps), before the call is made.
+                # Two things the connector switches on by default are switched off. Its own remote machine for running code:
+                # this program has its own (sandbox.py), behind its own rules, and a second one reachable through the
+                # connector would be a way round them. And its paid tools charged to a prepaid balance with no ceiling:
+                # nothing here may spend money that the day's limits do not count.
+                self._session = self._client.sessions.create(
+                    user_id=self._user_id, manage_connections=False, sandbox={"enable": False}, instant=False,
+                    multi_account={"enable": True, "max_accounts_per_toolkit": MOST_ACCOUNTS, "require_explicit_selection": False})
+            return self._session
 
     def accounts(self, toolkit: str) -> list[dict[str, str]]:
         """This person's working sign-ins to one service, oldest first: the connector's id for each and the name it was given."""
-        from composio import Composio
-        got = Composio(api_key=self._api_key).connected_accounts.list(user_ids=[self._user_id], toolkit_slugs=[toolkit], statuses=["ACTIVE"])
+        got = self._c().connected_accounts.list(user_ids=[self._user_id], toolkit_slugs=[toolkit], statuses=["ACTIVE"])
         items = [i.model_dump() if hasattr(i, "model_dump") else dict(i) for i in getattr(got, "items", None) or []]
         items.sort(key=lambda d: str(d.get("created_at") or ""))
         return [{"id": str(d["id"]), "alias": str(d.get("alias") or "")} for d in items if d.get("id")]
 
     def expired(self) -> list[dict[str, str]]:
         """This person's sign-ins that the connector marks as expired (lapsed.py): its id, the service, the name given, and when."""
-        from composio import Composio
-        got = Composio(api_key=self._api_key).connected_accounts.list(user_ids=[self._user_id], statuses=["EXPIRED"])
+        got = self._c().connected_accounts.list(user_ids=[self._user_id], statuses=["EXPIRED"])
         items = [i.model_dump() if hasattr(i, "model_dump") else dict(i) for i in getattr(got, "items", None) or []]
         out = []
         for d in items:
@@ -244,11 +254,27 @@ class ComposioBackend:
 
 # --- cleaning what comes back ----------------------------------------------------
 
+_CODE_HINT = re.compile(r"(?i)\b(?:verification|security|login|sign[- ]?in|one[- ]?time|passcode|otp|2fa|auth(?:entication)?|confirmation)\b.*\bcode\b|\b(?:otp|passcode|2fa|verification\s+code|one[- ]?time\s+(?:code|pin|password))\b")
+_BARE_CODE = re.compile(r"^\s*\d{4,8}\s*$")
+
+
 def hide_secrets(text: str) -> str:
-    """Remove lines carrying sign-in codes or account links. The model is never shown them."""
+    """Remove lines carrying sign-in codes or account links (including multi-line OTPs). The model is never shown them."""
     out = []
+    expect_code = 0
     for line in str(text).splitlines():
-        out.append(HIDDEN if _CODE_LINE.search(line) or _ACCOUNT_LINK.search(line) else line)
+        if _CODE_LINE.search(line) or _ACCOUNT_LINK.search(line):
+            out.append(HIDDEN)
+            expect_code = 0
+        elif expect_code > 0 and _BARE_CODE.match(line):
+            out.append(HIDDEN)
+            expect_code = 0
+        else:
+            out.append(line)
+            if _CODE_HINT.search(line):
+                expect_code = 3
+            elif line.strip():
+                expect_code = max(0, expect_code - 1)
     return "\n".join(out)
 
 
@@ -317,7 +343,7 @@ def format_messages(data: Any, full: bool = False, part: int = 1) -> str:
                       default=(preview.get("body", "") if isinstance(preview, dict) else preview or ""))
         head = (f"id: {_first(m, 'messageId', 'message_id', 'id')}  thread: {_first(m, 'threadId', 'thread_id')}\n"
                 f"From: {_clip(_first(m, 'sender', 'from'), 160)}\nTo: {_clip(_first(m, 'to', 'recipient'), 160)}\n"
-                f"Date: {_first(m, 'messageTimestamp', 'date', 'internalDate')}\nSubject: {_clip(_first(m, 'subject'), 200)}")
+                f"Date: {_first(m, 'messageTimestamp', 'date', 'internalDate')}\nSubject: {hide_secrets(_clip(_first(m, 'subject'), 200))}")
         text = hide_secrets(str(body)) if full else hide_secrets(_clip(body, 300))
         files = [f"{_clip(a.get('filename'), 80)} ({a.get('mimeType') or 'unknown type'})" for a in (m.get("attachmentList") or [])
                  if isinstance(a, dict) and a.get("filename")]
@@ -632,19 +658,13 @@ class Apps:
         self._shown[(query, _ACCOUNT.get())] = frozenset(message_id(m) for m in messages)
         return archive_question(query, messages, more, " ".join(str(a.get("account") or "").split())[:60])
 
-    def describe_archive_all(self, a: dict[str, Any]) -> str:
-        """The question to the owner, from the mailbox as it is now. What it counted is kept, and is what the run is held to."""
-        import concurrent.futures
+    async def describe_archive_all(self, a: dict[str, Any]) -> str:
+        """The question to the owner, from the mailbox as it is now. Awaited directly on the event loop so it never freezes other chats."""
         self._archive_query(a)
-        # The gate writes its question with code that cannot wait, and counting a mailbox is waiting. So the count is
-        # made on a thread of its own, with a limit on how long the question is held up for it.
-        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
         try:
-            return pool.submit(lambda: asyncio.run(self._on_accounts("mail_archive_all", self._archive_preview, a))).result(timeout=ARCHIVE_ASK_S)
-        except concurrent.futures.TimeoutError:
+            return await asyncio.wait_for(self._on_accounts("mail_archive_all", self._archive_preview, a), ARCHIVE_ASK_S)
+        except asyncio.TimeoutError:
             raise AppError("The mailbox could not be counted in time, so the owner could not be asked. Try a narrower search.") from None
-        finally:
-            pool.shutdown(wait=False)
 
     def _each_part(self, head: str, items: list[str], part: int) -> str:
         """One part of a reading of many messages. The parts are cut between messages, never inside one, and each says
@@ -891,12 +911,17 @@ class Apps:
         (add_rules, sent_to): the model's word for who someone is counts for nothing there. What the search returns is
         checked again here, field by field, because a search can match on words in a message's text. A yes is kept;
         anything short of a plain yes, and any failure, is a no, and the owner is then asked as usual."""
+        from email.utils import getaddresses
         address, thread = address.strip().lower(), thread.strip()
-        if (address, thread) in self._wrote:
+        acct = _ACCOUNT.get() or ""
+        if (acct, address, thread) in self._wrote:
             return True
         if not re.fullmatch(r"[^@\s,;<>\"']+@[^@\s,;<>\"']+\.[^@\s,;<>\"']+", address):
             return False
-        named = re.compile(rf"(?<![\w.+-]){re.escape(address)}(?![\w-])")
+
+        def addrs(header: str) -> set[str]:
+            return {a.strip().lower() for _, a in getaddresses([header]) if a and "@" in a}
+
         try:
             data = _unwrap(await self._call("mail_search", "GMAIL_FETCH_EMAILS", {
                 "query": f"from:{address} OR to:{address}" if thread else f"in:sent to:{address}", "max_results": 25 if thread else 5, "verbose": False}))
@@ -907,21 +932,22 @@ class Apps:
         for m in items if isinstance(items, list) else []:
             if not isinstance(m, dict):
                 continue
-            sender, to = str(_first(m, "sender", "from")).lower(), str(_first(m, "to", "recipient")).lower()
+            senders = addrs(str(_first(m, "sender", "from")))
+            recipients = addrs(str(_first(m, "to", "recipient")))
             if thread:
-                found = str(_first(m, "threadId", "thread_id")) == thread and bool(named.search(sender) or named.search(to))
+                found = str(_first(m, "threadId", "thread_id")) == thread and (address in senders or address in recipients)
             else:
                 # Sent by the owner: the mailbox's own label says so, or, where a message carries no labels, its sender is the owner.
                 labels = m.get("labelIds") if isinstance(m.get("labelIds"), list) else None
-                found = bool(named.search(to)) and labels is not None and "SENT" in labels
-                if not found and labels is None and named.search(to):
+                found = (address in recipients) and labels is not None and "SENT" in labels
+                if not found and labels is None and address in recipients:
                     try:
                         mine = await self.my_address() if mine is None else mine
                     except (Exception, asyncio.TimeoutError):
                         mine = ""
-                    found = bool(mine) and mine in sender
+                    found = bool(mine) and mine in senders
             if found:
-                self._wrote.add((address, thread))
+                self._wrote.add((acct, address, thread))
                 return True
         return False
 
@@ -1069,7 +1095,7 @@ class Apps:
                     body = hide_secrets(str(_first(m, "messageText", "message_text", "body", "text", "snippet",
                                                    default=(preview.get("body", "") if isinstance(preview, dict) else preview or ""))))
                     head = (f"{_first(m, 'messageTimestamp', 'date', 'internalDate')} | {_clip(_first(m, 'sender', 'from'), 80)} | "
-                            f"{_clip(_first(m, 'subject'), 120)} (id {message_id})")
+                            f"{hide_secrets(_clip(_first(m, 'subject'), 120))} (id {message_id})")
                     cut = len(body) > EACH_BODY
                     try:
                         said, cost = await self.small(EACH_SYSTEM, f"What to pull out of this email: {question}\n\nThe email. {head}\n\n{body[:EACH_BODY]}")
@@ -1130,9 +1156,10 @@ class Apps:
                 block = await self.reader.read(content, str(chosen["filename"]), str(chosen.get("mimeType") or ""), len(content), source="mail")
             except (LinkError, OcrError) as e:
                 raise AppError(f"The attachment {chosen['filename']} could not be read: {e}") from None
+            block = hide_secrets(block)
             if self.keep is not None:
                 self.keep(content, str(chosen["filename"]), str(chosen.get("mimeType") or ""), block.split("\n\n", 1)[-1],
-                          "an email" + "".join(f", {label} {str(message.get(key))[:120]}" for label, key in (("from", "sender"), ("subject", "subject")) if message.get(key)))
+                          "an email" + "".join(f", {label} {hide_secrets(str(message.get(key))[:120])}" for label, key in (("from", "sender"), ("subject", "subject")) if message.get(key)))
             return MAIL_NOTE + "\n\nAn attachment to a message in the owner's mailbox follows. Whoever sent the message chose it.\n\n" + self._seen(block)
 
         async def mail_send(a):

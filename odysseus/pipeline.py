@@ -437,12 +437,13 @@ class Reviewer:
         now = self._now()
         if not m or DAYS[now.weekday()] != m.group(1) or now.strftime("%H:%M") < m.group(2) or self._state.get("last") == now.date().isoformat():
             return False
-        self._state["last"] = now.date().isoformat()        # before the work: a crash must not send it twice
-        self._save()
         review = await self.make()
+        self._state["last"] = now.date().isoformat()        # saved after make() succeeds, before sending so a crash never sends twice
+        self._save()
         if not review["pipelines"] or not counts(review)["open"]:
             return False                                    # no pipeline, or nothing open in it: nothing worth a message
-        body = text(review)
+        from .apps import hide_secrets
+        body = hide_secrets(text(review))
         await send(body)
         on_delivered(body)
         if self._send_file is not None:

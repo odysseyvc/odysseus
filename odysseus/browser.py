@@ -148,8 +148,8 @@ class BrowserUseBackend:
             if saved:
                 return saved
         profile = self._c().profiles.create(name=self._profile_name)
-        self._state_file.parent.mkdir(parents=True, exist_ok=True)
-        self._state_file.write_text(json.dumps({"profile_id": str(profile.id)}), encoding="utf-8")
+        from .storage import atomic_write_json
+        atomic_write_json(self._state_file, {"profile_id": str(profile.id)}, mode=0o600)
         return str(profile.id)
 
     @staticmethod

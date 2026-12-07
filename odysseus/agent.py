@@ -349,6 +349,7 @@ class AgentRunner:
         self._server = tool_server
         self._factory = client_factory
         self._client: Any = None
+        self._run_lock = asyncio.Lock()
         self._running = False
         self._stopped = False
         self._limit: str | None = None
@@ -457,8 +458,8 @@ class AgentRunner:
             return
         try:
             if self.session_id:
-                self._session_file.parent.mkdir(parents=True, exist_ok=True)
-                self._session_file.write_text(json.dumps({"session_id": self.session_id}), encoding="utf-8")
+                from .storage import atomic_write_json
+                atomic_write_json(self._session_file, {"session_id": self.session_id})
             elif self._session_file.exists():
                 self._session_file.unlink()
         except OSError as e:
@@ -572,6 +573,11 @@ class AgentRunner:
 
     async def run(self, prompt: str, on_text: OnText, preamble: Preamble | None = None,
                   images: list[tuple[str, bytes]] | None = None, on_step: Any = None, on_back: Any = None) -> Outcome:
+        async with self._run_lock:
+            return await self._run_locked(prompt, on_text, preamble=preamble, images=images, on_step=on_step, on_back=on_back)
+
+    async def _run_locked(self, prompt: str, on_text: OnText, preamble: Preamble | None = None,
+                          images: list[tuple[str, bytes]] | None = None, on_step: Any = None, on_back: Any = None) -> Outcome:
         # `on_step(name, inputs)`: a tool has been asked for. `on_back()`: a tool call has come back. Between the two the
         # conversation can tell the owner that a long call is still going (conversation.py).
         self._stopped = False
@@ -704,10 +710,11 @@ class AgentRunner:
                     refused = True          # the model declined to go on; nothing went wrong in the program
         except Exception as e:
             await self.reset()
+            spent = round(sum(calls.values()), 5)
             if self._stopped:
-                return Outcome("stopped", text=last or current, turns=len(calls))
+                return Outcome("stopped", text=last or current, cost_usd=spent, turns=len(calls))
             self._journal.write("error", where="agent.run", error=type(e).__name__, message=str(e)[:500])
-            return Outcome("error", text=last or current, turns=len(calls), detail=type(e).__name__)
+            return Outcome("error", text=last or current, cost_usd=spent, turns=len(calls), detail=type(e).__name__)
         finally:
             self._running = False
             for parent, key in list(open_calls.items()):      # a call cut short is still written down, with what it had reached
@@ -715,7 +722,7 @@ class AgentRunner:
 
         if result is None:
             await self.reset()
-            return Outcome("stopped" if self._stopped else "error", text=last or current, turns=len(calls), detail="no result")
+            return Outcome("stopped" if self._stopped else "error", text=last or current, cost_usd=round(sum(calls.values()), 5), turns=len(calls), detail="no result")
 
         await self._weigh(client)
         total = float(result.total_cost_usd or 0.0)

@@ -232,6 +232,11 @@ class Watcher:
         mine = {"generation": int(fence.get("generation", 0)) + 1, "machine": new, "at": round(self.now()), "by": "watcher", "previous": old_id}
         if self.bucket.write(FENCE, mine, if_match=tag) is None:
             self.host.call("DELETE", f"/machines/{new}?force=true")
+            if new_volume:
+                try:
+                    self.host.call("DELETE", f"/volumes/{new_volume}")
+                except (OSError, ValueError):
+                    pass
             say("Odysseus: the fence was changed by someone else while a new machine was being made. The new machine was removed and nothing was started.")
             return False
         self.start(new)

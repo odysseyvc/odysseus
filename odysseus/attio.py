@@ -33,21 +33,29 @@ class FileTokens:
     """The library's token storage, in one file. Written whole each time, readable only as far as the folder is."""
 
     def __init__(self, path: Path):
+        import threading
         self.path = Path(path)
+        self._lock = threading.Lock()
 
     def _read(self) -> dict[str, Any]:
-        try:
-            return json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
+        with self._lock:
+            try:
+                return json.loads(self.path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return {}
 
-    def _write(self, key: str, value: dict[str, Any]) -> None:
-        data = self._read()
-        data[key] = value
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data), encoding="utf-8")
-        tmp.replace(self.path)
+    def _write(self, key: str, value: Any) -> None:
+        self._write_many({key: value})
+
+    def _write_many(self, updates: dict[str, Any]) -> None:
+        from .storage import atomic_write_json
+        with self._lock:
+            try:
+                data = json.loads(self.path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                data = {}
+            data.update(updates)
+            atomic_write_json(self.path, data, mode=0o600)
 
     def signed_in(self) -> bool:
         return bool(self._read().get("tokens"))
@@ -58,8 +66,7 @@ class FileTokens:
         return OAuthToken.model_validate(raw) if raw else None
 
     async def set_tokens(self, tokens) -> None:
-        self._write("tokens", tokens.model_dump(mode="json", exclude_none=True))
-        self._write("saved_at", time.time())        # when they were issued: without it nothing can tell that they have run out
+        self._write_many({"tokens": tokens.model_dump(mode="json", exclude_none=True), "saved_at": time.time()})
 
     def expires_at(self) -> float | None:
         """When the saved access token runs out, a minute early. None if the service gave it no lifetime.
@@ -439,7 +446,11 @@ class McpBackend:
                     except asyncio.TimeoutError:
                         return
                     try:
-                        result = await fn(s)
+                        result = await asyncio.wait_for(fn(s), CALL_TIMEOUT_S)
+                    except asyncio.TimeoutError as e:
+                        if not fut.done():
+                            fut.set_exception(e)
+                        return                                  # hung stream: tear down session so the next call opens a fresh one
                     except Exception as e:
                         if not fut.done():
                             fut.set_exception(e)
@@ -475,6 +486,10 @@ class McpBackend:
     async def close(self) -> None:
         if self._task is not None and not self._task.done():
             self._task.cancel()
+            try:
+                await self._task
+            except (asyncio.CancelledError, Exception):
+                pass
 
     async def list_tools(self) -> list[dict[str, Any]]:
         tools = (await self._do(lambda s: s.list_tools())).tools

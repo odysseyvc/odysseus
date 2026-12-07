@@ -64,9 +64,14 @@ Worth asking: up to three questions that follow from the above.
 Say in a few words where each fact came from (database, notes of a meeting on a date, mail, the web). Report what people said as what they said. Do not guess, and do not pad: a short brief of things that are true is the whole job. If you found nothing at all about any of them anywhere, reply with exactly NO_REPLY."""
 
 
-def _local(value: Any) -> datetime | None:
+def _local(value: Any, zone: Any = None) -> datetime | None:
     try:
-        return datetime.fromisoformat(str(value)).replace(tzinfo=None) if value else None
+        if not value:
+            return None
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if dt.tzinfo is not None and zone is not None:
+            dt = dt.astimezone(zone)
+        return dt.replace(tzinfo=None)
     except ValueError:
         return None
 
@@ -75,11 +80,11 @@ def _domain(email: str) -> str:
     return email.rsplit("@", 1)[-1].strip().lower() if "@" in email else ""
 
 
-def meetings(events: list[dict[str, Any]], now: datetime, lead: timedelta = LEAD) -> list[dict[str, Any]]:
+def meetings(events: list[dict[str, Any]], now: datetime, lead: timedelta = LEAD, zone: Any = None) -> list[dict[str, Any]]:
     """The events worth a brief: starting within `lead`, timed, live, accepted or unanswered, with an outside guest."""
     out = []
     for e in events:
-        start = _local((e.get("start") or {}).get("dateTime") if isinstance(e.get("start"), dict) else None)
+        start = _local((e.get("start") or {}).get("dateTime") if isinstance(e.get("start"), dict) else None, zone)
         if not e.get("id") or start is None or not now < start <= now + lead:
             continue                                    # no id, an all-day event, already begun, or not yet close
         if str(e.get("status", "")).lower() == "cancelled":
@@ -116,10 +121,10 @@ class Briefer:
                  ledger: Ledger, daily_usd: float, now: Callable[[], datetime] = datetime.now, state_file: Path | None = None,
                  search: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None, taint: Any = None,
                  on_delivered: Callable[[str], None] | None = None, lead: timedelta = LEAD,
-                 suggest: Callable[[str, str], Awaitable[list[dict[str, str]]]] | None = None):
+                 suggest: Callable[[str, str], Awaitable[list[dict[str, str]]]] | None = None, zone: Any = None):
         self._events, self._run, self._send, self._journal, self._ledger = events_between, run, send, journal, ledger
         self._daily_usd, self._now, self._file, self._search, self._taint = daily_usd, now, state_file, search, taint
-        self._on_delivered, self._lead = on_delivered or (lambda text: None), lead
+        self._on_delivered, self._lead, self._zone = on_delivered or (lambda text: None), lead, zone
         self._suggest = suggest
         self._done: dict[str, str] = {}
         if state_file is not None:
@@ -134,8 +139,8 @@ class Briefer:
         self._done = {k: v for k, v in self._done.items() if now - (_local(v) or now) < timedelta(days=3)}
         if self._file is not None:
             try:
-                self._file.parent.mkdir(parents=True, exist_ok=True)
-                self._file.write_text(json.dumps(self._done), encoding="utf-8")
+                from .storage import atomic_write_json
+                atomic_write_json(self._file, self._done)
             except OSError as e:
                 self._journal.write("error", where="brief.state", error=type(e).__name__)
 
@@ -153,7 +158,7 @@ class Briefer:
     async def tick(self) -> int:
         """Brief every meeting that is close and has not been briefed. Returns how many briefs were sent."""
         now = self._now()
-        due = [m for m in meetings(await self._events(now, now + self._lead), now, self._lead) if f"{m['id']}@{m['start'].isoformat()}" not in self._done]
+        due = [m for m in meetings(await self._events(now, now + self._lead), now, self._lead, zone=self._zone) if f"{m['id']}@{m['start'].isoformat()}" not in self._done]
         sent = 0
         for m in due:
             key = f"{m['id']}@{m['start'].isoformat()}"

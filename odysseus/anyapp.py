@@ -234,6 +234,7 @@ class AnyApp:
         slug = slug.upper()
         words = set(slug.split("_")[1:])
         return (toolkit_of(slug) in self.own_apps and self.kind(slug) == "change" and bool(words & CHANGES)
+                and not (words & {"BATCH", "BULK"})
                 and DESTROY_LABEL not in self._labels.get(slug, frozenset()))
 
     def kind(self, slug: str) -> str:
@@ -479,8 +480,17 @@ class AnyApp:
         self.describe({"tool": args.get("tool"), "arguments": {}})      # the same checks on the name
         slug = str(args["tool"]).strip().upper()
         each = self._each(args)
+        words = set(slug.split("_")[1:])
+        destructive = {"DELETE", "REMOVE", "CLEAR", "PURGE", "RESET", "OVERWRITE", "DESTROY", "DROP", "TRASH", "REVOKE"}
+        if len(each) > SHOWN_AT_ONCE and (self.reaches(args) or bool(words & destructive)):
+            raise AppError(f"That is {len(each)} at once; sensitive or destructive actions can show at most {SHOWN_AT_ONCE} at a time so nothing is approved unseen. Split it.")
         lines = [self._one_named(n, e) for n, e in enumerate(each[:SHOWN_AT_ONCE], 1)]
         more = f"\n… and {len(each) - SHOWN_AT_ONCE} more of the same kind." if len(each) > SHOWN_AT_ONCE else ""
+        if self.kind(slug) == "read":
+            found = self.taint.leaked(json.dumps(each, ensure_ascii=False, default=str)) if self.taint is not None else []
+            leak_line = f"\n\nDetails recognised from your accounts: {', '.join(found)}" if found else ""
+            return (f"Send details in {len(each)} calls to {self.name(toolkit_of(slug))}?{leak_line}\n\n{plain.action(slug)}\n\n"
+                    + "\n".join(lines) + more + "\n\nThe names are the assistant's own words for each one. Internal ids are not shown.")
         return (f"Do this {len(each)} times in {self.name(toolkit_of(slug))}?\n\n{plain.action(slug)}\n\n" + "\n".join(lines) + more +
                 "\n\nThe names are the assistant's own words for each one. Internal ids are not shown.")
 

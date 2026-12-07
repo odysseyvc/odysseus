@@ -106,8 +106,8 @@ class Shelf:
             entry["id"] = secrets.token_hex(3)
         if data and sum(int(e.get("size") or 0) for e in entries if e.get("kept")) + len(data) <= self._max:
             try:
-                self._dir.mkdir(parents=True, exist_ok=True)
-                self._path(entry).write_bytes(data)
+                from .storage import atomic_write_bytes
+                atomic_write_bytes(self._path(entry), data)
                 entry["kept"] = True
             except OSError:
                 entry["kept"] = False
@@ -115,7 +115,15 @@ class Shelf:
             return None
         if source == "docsend" and origin.startswith("https://"):
             entry["link"], entry["origin"] = origin.split()[0], "a DocSend link the owner sent"
-        self._write((entries + [entry])[-MAX_ENTRIES:])
+        combined = entries + [entry]
+        evicted = combined[:-MAX_ENTRIES] if len(combined) > MAX_ENTRIES else []
+        for old_e in evicted:
+            if old_e.get("kept"):
+                try:
+                    self._path(old_e).unlink(missing_ok=True)
+                except OSError:
+                    pass
+        self._write(combined[-MAX_ENTRIES:])
         return entry
 
     def data(self, entry: dict[str, Any]) -> bytes | None:

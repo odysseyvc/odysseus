@@ -36,6 +36,7 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import time
 from collections import deque
 from datetime import datetime, timezone
@@ -110,6 +111,26 @@ class LinqChat:
             self._linq.typed.asked(approval_id, thread, text)
 
 
+_PHONE_CHARS = re.compile(r"^[0-9+\s().-]+$")
+_EMAIL_SHAPE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+
+
+def _handle_key(raw: str) -> tuple[str, str]:
+    """Normalise an iMessage handle as ('email', addr) or ('phone', digits), or ('', '') if malformed.
+
+    Never collapses an email address to its embedded digits: '14155551234@evil.com' must never match '+14155551234'.
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return "", ""
+    if "@" in text:
+        return ("email", text.lower()) if _EMAIL_SHAPE.fullmatch(text) else ("", "")
+    if not _PHONE_CHARS.fullmatch(text):
+        return "", ""
+    d = digits(text)
+    return ("phone", d) if 7 <= len(d) <= 15 else ("", "")
+
+
 class Linq:
     """Receives what Linq delivers, checks it, and hands the owner's messages to the conversation."""
 
@@ -118,6 +139,9 @@ class Linq:
                  clock: Callable[[], float] = time.time):
         self._conv, self._journal, self.http, self.clock = conversation, journal, http, clock
         self._number, self._owner, self._secret, self._owner_id = digits(number), digits(owner_number), secret, owner_id
+        self._number_key = _handle_key(number)
+        self._owner_key = _handle_key(owner_number)
+        self._owner_target = self._owner_key[1] if self._owner_key[0] == "email" else ("+" + self._owner_key[1] if self._owner_key[0] == "phone" else "+" + self._owner)
         self._fetch, self.typed = fetch, TypedAnswers(clock)      # answers in words, for a question a poll could not carry
         self._unsigned, self._unsigned_logged, self._late_told = 0, 0.0, 0.0
         self._seen: deque[str] = deque(maxlen=1000)
@@ -149,7 +173,7 @@ class Linq:
             await self._call("POST", f"{API}/chats/{self.chat_id}/messages", message, "linq.send")
             return
         # No chat is known yet: open the one between this line and the owner. Linq returns the existing chat if there is one.
-        made = await self._call("POST", f"{API}/chats", {"from": "+" + self._number, "to": ["+" + self._owner], **message}, "linq.send")
+        made = await self._call("POST", f"{API}/chats", {"from": "+" + self._number, "to": [self._owner_target], **message}, "linq.send")
         self._remember(str(((made or {}).get("chat") or {}).get("id") or "") if isinstance(made, dict) else "")
 
     async def post_poll(self, approval_id: str, thread: bool) -> None:
@@ -210,9 +234,12 @@ class Linq:
 
     def _from_owner(self, d: dict[str, Any]) -> bool:
         sender, chat = d.get("sender_handle") or {}, d.get("chat") or {}
-        ours = digits((chat.get("owner_handle") or {}).get("handle", ""))
+        if not self._owner_key[0]:
+            return False
+        ours_raw = str((chat.get("owner_handle") or {}).get("handle") or "").strip()
+        ours_ok = (not ours_raw) or (_handle_key(ours_raw) == self._number_key)
         return (d.get("direction") == "inbound" and sender.get("is_me") is not True and chat.get("is_group") is not True
-                and digits(sender.get("handle", "")) == self._owner and ours in ("", self._number))
+                and _handle_key(str(sender.get("handle") or "")) == self._owner_key and ours_ok)
 
     async def _handle(self, event: dict[str, Any]) -> None:
         try:
@@ -277,23 +304,29 @@ class Linq:
 
 
 def make_fetch() -> tuple[Fetch, Callable[[], Awaitable[None]]]:
-    """Fetches a file a delivery points at: https only, no token sent, and no more than `most` bytes read."""
-    import httpx
-    client = httpx.AsyncClient(timeout=60, follow_redirects=False)
+    """Fetches a file a delivery points at: https only, public IPs only (PublicOnly), no token sent, capped bytes."""
+    import aiohttp
+    from .links import PublicOnly
+
+    connector = aiohttp.TCPConnector(resolver=PublicOnly(), use_dns_cache=False)
+    client = aiohttp.ClientSession(connector=connector, timeout=aiohttp.ClientTimeout(total=60))
 
     async def fetch(url: str, most: int) -> bytes | None:
         if not url.startswith("https://"):
             return None
         got = bytearray()
-        async with client.stream("GET", url) as r:
-            if r.status_code != 200:
-                return None
-            async for piece in r.aiter_bytes():
-                got += piece
-                if len(got) > most:
+        try:
+            async with client.get(url, allow_redirects=False) as r:
+                if r.status != 200:
                     return None
+                async for piece in r.content.iter_chunked(65_536):
+                    got += piece
+                    if len(got) > most:
+                        return None
+        except Exception:
+            return None
         return bytes(got)
-    return fetch, client.aclose
+    return fetch, client.close
 
 
 def attach(linq: Linq, door: Any) -> Callable[[], None]:

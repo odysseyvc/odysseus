@@ -294,8 +294,8 @@ class UpdateLoop:
         self._state["seen"] = {k: v for k, v in self._state["seen"].items() if v > cut}
         if self._file is not None:
             try:
-                self._file.parent.mkdir(parents=True, exist_ok=True)
-                self._file.write_text(json.dumps(self._state), encoding="utf-8")
+                from .storage import atomic_write_json
+                atomic_write_json(self._file, self._state)
             except OSError as e:
                 self._journal.write("error", where="portfolio.state", error=type(e).__name__)
 

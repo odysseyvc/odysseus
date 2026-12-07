@@ -49,6 +49,8 @@ class Door:
     # --- sign-ins -----------------------------------------------------------------------------------------
     def expect(self, state: str) -> asyncio.Future:
         """The (code, state, issuer) a browser will bring back for the sign-in that began with this mark."""
+        if not state or state in self._waiting:
+            raise RuntimeError("missing or duplicate sign-in state")
         if len(self._waiting) >= MOST_WAITING:
             raise RuntimeError("too many sign-ins are waiting")
         waiting = self._waiting[state] = asyncio.get_running_loop().create_future()

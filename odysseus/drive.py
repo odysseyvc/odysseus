@@ -162,17 +162,14 @@ class DriveFiles:
     def decide(self, args: dict[str, Any]) -> str:
         return ALLOW if self.auto else ASK
 
-    def describe(self, args: dict[str, Any]) -> str:
+    async def describe(self, args: dict[str, Any]) -> str:
         entry, folder, name = self._wanted(args)
         # The folder is shown by the name Drive gives it, not by anything the model said about it: an id alone tells the
-        # owner nothing, and a name from the model could be the wrong folder's.
-        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        # owner nothing, and a name from the model could be the wrong folder's. Run off-loop via asyncio.to_thread.
         try:
-            folder_name, _ = pool.submit(self._look, folder, str(args.get("account") or "")).result(timeout=ASK_LOOK_S)
-        except concurrent.futures.TimeoutError:
+            folder_name, _ = await asyncio.wait_for(asyncio.to_thread(self._look, folder, str(args.get("account") or "")), ASK_LOOK_S)
+        except asyncio.TimeoutError:
             raise AppError("Google Drive did not name the folder in time, so the owner could not be asked. Try once more.") from None
-        finally:
-            pool.shutdown(wait=False)
         where = " ".join(str(entry.get("origin") or "").split())[:200] or SOURCES.get(str(entry.get("source") or "chat"), str(entry.get("source")))
         kept_as = f"\nSaved there as: {name}" if name != entry.get("name") else ""
         account = f"\nAccount: {' '.join(str(args.get('account')).split())[:60]}" if args.get("account") else ""

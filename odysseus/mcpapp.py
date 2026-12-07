@@ -190,18 +190,19 @@ def known(data_dir: Path) -> dict[str, dict[str, Any]]:
 
 
 def save_custom(data_dir: Path, slug: str, spec: dict[str, Any]) -> None:
+    from .storage import atomic_write_json
     all_ = _custom(data_dir)
     # Only the address is kept, and whether the server asked for no sign-in at all: the description is this program's.
     all_[slug] = {"url": spec["url"], **({"open": True} if spec.get("open") else {})}
-    Path(data_dir).mkdir(parents=True, exist_ok=True)
-    (Path(data_dir) / CUSTOM_FILE).write_text(json.dumps(all_, indent=1), encoding="utf-8")
+    atomic_write_json(Path(data_dir) / CUSTOM_FILE, all_, indent=1)
 
 
 def remove_custom(data_dir: Path, slug: str) -> None:
+    from .storage import atomic_write_json
     all_ = _custom(data_dir)
     if slug in all_:
         del all_[slug]
-        (Path(data_dir) / CUSTOM_FILE).write_text(json.dumps(all_, indent=1), encoding="utf-8")
+        atomic_write_json(Path(data_dir) / CUSTOM_FILE, all_, indent=1)
 
 
 def estimate(spec: dict[str, Any], name: str, text: str) -> float:
@@ -574,7 +575,8 @@ def pin_listing(path: Path | None, slug: str, tools: dict[str, dict[str, Any]], 
     if path is None:
         return []
     import hashlib
-    now = {name: hashlib.sha256(json.dumps([row.get("description"), row.get("labels"), row.get("annotations"), row.get("inputs")],
+    from .storage import atomic_write_json
+    now = {name: hashlib.sha256(json.dumps([row.get("title"), row.get("description"), row.get("labels"), row.get("annotations"), row.get("inputs")],
                                            sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")).hexdigest()[:16] for name, row in tools.items()}
     try:
         seen = json.loads(path.read_text(encoding="utf-8"))
@@ -585,8 +587,7 @@ def pin_listing(path: Path | None, slug: str, tools: dict[str, dict[str, Any]], 
     if before != now:
         seen[slug] = now
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(seen, ensure_ascii=False), encoding="utf-8")
+            atomic_write_json(path, seen)
         except OSError as e:
             journal.write("error", where="mcpapp.pin", error=type(e).__name__)
     if changed:

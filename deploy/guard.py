@@ -48,6 +48,19 @@ KEEP = ["--keep-within", "2d", "--keep-hourly", "168", "--keep-daily", "30"]
 
 
 PROGRAM = ["python", "-W", "ignore", "-m", "odysseus"]
+GUARD_SECRET_KEYS = frozenset({
+    "BUCKET_NAME", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_ENDPOINT_URL_S3",
+    "AWS_REGION", "AWS_DEFAULT_REGION", "RESTIC_PASSWORD", "FLY_API_TOKEN",
+})
+
+
+def _child_env(env: dict[str, str], extra: dict[str, str] | None = None) -> dict[str, str]:
+    """Environment for the unprivileged program: strip backup/S3/Fly secrets and bypass supervise()."""
+    clean = {k: v for k, v in env.items() if k not in GUARD_SECRET_KEYS and not k.startswith("GUARD_")}
+    clean["ODYSSEUS_CHILD"] = "1"
+    if extra:
+        clean.update(extra)
+    return clean
 
 
 def as_app() -> dict[str, Any]:
@@ -57,7 +70,7 @@ def as_app() -> dict[str, Any]:
     import pwd
     u = pwd.getpwnam("app")
     return {"user": u.pw_uid, "group": u.pw_gid, "extra_groups": os.getgrouplist("app", u.pw_gid),
-            "env": {**os.environ, "HOME": u.pw_dir, "USER": "app", "LOGNAME": "app", "SHELL": u.pw_shell}}
+            "env": _child_env(dict(os.environ), {"HOME": u.pw_dir, "USER": "app", "LOGNAME": "app", "SHELL": u.pw_shell})}
 
 
 def named(env: dict[str, str]) -> str:
@@ -107,12 +120,32 @@ def claim(bucket: Any, me: str, now: Callable[[], float] = time.time) -> dict | 
 # ---- the databases ---------------------------------------------------------------------------------------------------
 
 def stage_databases(data: Path) -> list[str]:
-    """Copy each database in the data folder into the staging folder through SQLite's backup call. Returns the names."""
+    """Copy every SQLite database under the data folder (host + invited users) through SQLite's backup call."""
+    done, _ = _stage_databases_checked(data)
+    return done
+
+
+def _stage_databases_checked(data: Path) -> tuple[list[str], int]:
     stage = data / STAGE
+    if stage.is_symlink():
+        log("refusing to follow symlink at", stage)
+        return [], 1
     stage.mkdir(exist_ok=True)
-    done = []
-    for db in sorted(data.glob("*.db")):
-        tmp = stage / (db.name + ".part")
+    done: list[str] = []
+    failed = 0
+    for db in sorted(data.rglob("*.db")):
+        if STAGE in db.relative_to(data).parts or db.is_symlink():
+            continue
+        rel = db.relative_to(data)
+        target = stage / rel
+        if any((stage / Path(*rel.parts[:i + 1])).is_symlink() for i in range(len(rel.parts))):
+            log("refusing to follow symlink in stage path for", rel.as_posix())
+            failed += 1
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(target.name + ".part")
+        if tmp.is_symlink():
+            tmp.unlink(missing_ok=True)
         tmp.unlink(missing_ok=True)
         try:
             src = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10)
@@ -124,24 +157,38 @@ def stage_databases(data: Path) -> list[str]:
                     dst.close()
             finally:
                 src.close()
-            os.replace(tmp, stage / db.name)
-            done.append(db.name)
+            os.replace(tmp, target)
+            done.append(rel.as_posix())
         except sqlite3.Error as e:
-            log("could not copy", db.name, type(e).__name__)
+            log("could not copy", rel.as_posix(), type(e).__name__)
+            failed += 1
             tmp.unlink(missing_ok=True)
-    return done
+    return done, failed
 
 
 def unstage_databases(data: Path) -> list[str]:
-    """After a restore: put each database's copy where the program looks for it."""
-    done = []
-    for db in sorted((data / STAGE).glob("*.db")) if (data / STAGE).is_dir() else []:
-        shutil.copy2(db, data / db.name)
-        done.append(db.name)
+    """After a restore: put each database's copy back where the program looks for it."""
+    done: list[str] = []
+    stage = data / STAGE
+    if not stage.is_dir() or stage.is_symlink():
+        return done
+    for db in sorted(stage.rglob("*.db")):
+        if db.is_symlink():
+            continue
+        rel = db.relative_to(stage)
+        dest = data / rel
+        if dest.is_symlink():
+            log("refusing to overwrite symlink at", rel.as_posix())
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(db, dest)
+        done.append(rel.as_posix())
     return done
 
 
 def is_empty(data: Path, marker: str) -> bool:
+    if (data / ".restoring").exists():
+        return True          # an earlier restore was cut short: never boot on a half-restored disk
     return not (data / marker).exists()
 
 
@@ -178,17 +225,28 @@ class Restic:
         return json.loads(out or "[]")
 
     def backup(self, data: Path, generation: int) -> bool:
-        stage_databases(data)
+        _, failed = _stage_databases_checked(data)
         code, _ = self("backup", str(data), "--host", HOST, "--tag", f"gen-{generation}", "--exclude", str(data / "*.db"),
-                       "--exclude", str(data / "*.db-wal"), "--exclude", str(data / "*.db-shm"), "--exclude", str(data / "lost+found"),
-                       "--exclude", str(data / ".fence"), "--quiet")
-        return code in (0, 3)       # 3: some file could not be read; the rest is saved
+                       "--exclude", str(data / "*.db-wal"), "--exclude", str(data / "*.db-shm"),
+                       "--exclude", str(data / "people/*/*.db"), "--exclude", str(data / "people/*/*.db-wal"),
+                       "--exclude", str(data / "people/*/*.db-shm"), "--exclude", str(data / "lost+found"),
+                       "--exclude", str(data / ".fence"), "--exclude", str(data / ".restoring"), "--quiet")
+        return failed == 0 and code == 0
 
     def restore(self, data: Path) -> bool:
+        sentinel = data / ".restoring"
+        try:
+            sentinel.write_text("1", encoding="utf-8")
+        except OSError:
+            pass
         code, _ = self("restore", "latest", "--host", HOST, "--target", "/", "--path", str(data), timeout=1800)
         if code:
             return False
         unstage_databases(data)
+        try:
+            sentinel.unlink(missing_ok=True)
+        except OSError:
+            pass
         return True
 
     def forget(self) -> bool:
@@ -241,8 +299,16 @@ class Guard:
         return False
 
     def remember(self, fence: dict | None) -> None:
+        path = self.data / ".fence"
+        if path.is_symlink():
+            log("refusing to write fence through symlink")
+            return
         try:
-            (self.data / ".fence").write_text(json.dumps(fence or {}), encoding="utf-8")
+            tmp = self.data / ".fence.tmp"
+            if tmp.is_symlink():
+                tmp.unlink(missing_ok=True)
+            tmp.write_text(json.dumps(fence or {}), encoding="utf-8")
+            os.replace(tmp, path)
         except OSError:
             pass
 
@@ -329,9 +395,11 @@ class Guard:
             log("status not written:", e)
 
     def beside(self) -> None:
-        """Runs in its own thread while the program runs."""
+        """Runs in its own thread while the program runs. Heavy backup/prune work runs on a separate worker thread
+        so a 15-30 minute restic call can never stall fence polling."""
         next_backup = self.now() + min(60, self.backup_every)
         next_forget = self.now() + 3600
+        job: threading.Thread | None = None
         while not self.stopping.wait(self.fence_every):
             if self.child.poll() is not None:
                 return
@@ -340,16 +408,21 @@ class Guard:
                 self.fenced = True
                 self.say(f"Odysseus: machine {self.me} found another machine named as the one that may run, and stopped its own copy.")
                 self.stop_program()
+                if job is not None and job.is_alive():
+                    job.join(30)
                 # One last backup, of a disk nothing writes to any more: what the machine now named restores from, so
                 # that handing over loses nothing. After it this copy takes no more.
                 self.back_up(last=True)
                 return
-            if self.now() >= next_backup:
-                self.back_up()
-                next_backup = self.now() + self.backup_every
-            if self.now() >= next_forget:
-                self.restic.forget()
-                next_forget = self.now() + 86400
+            if job is None or not job.is_alive():
+                if self.now() >= next_backup:
+                    job = threading.Thread(target=self.back_up, daemon=True)
+                    job.start()
+                    next_backup = self.now() + self.backup_every
+                elif self.now() >= next_forget:
+                    job = threading.Thread(target=self.restic.forget, daemon=True)
+                    job.start()
+                    next_forget = self.now() + 86400
 
     def stand_down(self, why: str) -> None:
         """Not allowed to run: stay up and do nothing, looking again each minute in case a person names this machine.
@@ -396,7 +469,7 @@ class Guard:
 def main(argv: list[str]) -> int:
     env = dict(os.environ)
     if argv[1:2] == ["claim"]:      # "claim" names this machine; "claim <name>" names another, to hand over to it
-        mine = claim(Bucket(env), sys.argv[2] if len(sys.argv) > 2 else named(env))
+        mine = claim(Bucket(env), argv[2] if len(argv) > 2 else named(env))
         print("claimed" if mine else "refused: someone else wrote first", json.dumps(mine or {}))
         return 0 if mine else 1
     if any(not env.get(k) for k in NEEDED):
@@ -408,7 +481,8 @@ def main(argv: list[str]) -> int:
             os.setgroups(how["extra_groups"])
             os.setgid(how["group"])
             os.setuid(how["user"])
-            os.environ.update({k: how["env"][k] for k in ("HOME", "USER", "LOGNAME", "SHELL")})
+            os.environ.clear()
+            os.environ.update(how["env"])
         os.execvp(cmd[0], cmd)
     return Guard(env).run()
 

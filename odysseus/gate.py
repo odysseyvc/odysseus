@@ -234,6 +234,7 @@ class Gate:
         self._described: dict[str, str] = {}                # a call's question, written once for the judge and used again if the owner is asked
         self._cover_of: Callable[[str, dict[str, Any]], str] | None = None     # what an approval covers for the rest of its task (covered)
         self._second_note: dict[str, str] = {}              # what the second reader said of a message that was about to go unasked
+        self._askers: dict[str, Asker | None] = {}          # per-task askers so background jobs never hijack main's channel
 
     # --- set-up ----------------------------------------------------------------
 
@@ -301,7 +302,17 @@ class Gate:
         except Exception:
             return ""
 
-    def covered(self, tool: str, args: dict[str, Any]) -> bool:
+    async def _render(self, rule: Rule, args: dict[str, Any], fallback: str = "") -> str:
+        """Render a rule's description, supporting both sync and async describe callables."""
+        import inspect
+        if rule.describe is None:
+            return fallback
+        got = rule.describe(args)
+        if inspect.isawaitable(got):
+            got = await got
+        return str(got)
+
+    async def covered(self, tool: str, args: dict[str, Any]) -> bool:
         """Whether the owner already approved, in this task, a step of the same tool and the same action. One approval
         covers the task: the owner was asked three times in one job for steps of what they had asked for. Such a step
         runs with no further question and is listed under the reply as having run on that approval. It is bound as an
@@ -311,7 +322,7 @@ class Gate:
             return False
         rule = self._rules[tool]
         try:
-            text = rule.describe(copy.deepcopy(args)) if rule.describe else ""
+            text = await self._render(rule, copy.deepcopy(args), "")
         except Exception:
             return False        # a call that cannot be put into words is put to the owner, where it is refused in words
         key = _key(tool, args)
@@ -351,10 +362,10 @@ class Gate:
                 return False
         began = time.monotonic()
         try:
-            text = rule.describe(copy.deepcopy(args))
+            text = await self._render(rule, copy.deepcopy(args), "")
             if not text or len(text) > MAX_QUESTION:
                 return False
-            self._described = {_key(tool, args): text}      # so that the question, if one follows, is not written a second time
+            self._described[_key(tool, args)] = text      # so that the question, if one follows, is not written a second time
             rules = [str(r) for r in (self._standing_rules() if self._standing_rules is not None else [])]
             # No record of what was read is treated as "something was": the stricter of the two.
             read = bool(self.taint.sources) if self.taint is not None else True
@@ -369,11 +380,23 @@ class Gate:
                 # For a message one answer counts and no other: not that it is part of the task, not a rule, not an undo.
                 why = WHY_DICTATED if isinstance(verdict, dict) and verdict.get("dictated") == "yes" else ""
                 if why:
-                    # What reaches other people is still read once more. A reader with something to say puts it to the owner.
-                    note = await self._second_reading(tool, copy.deepcopy(args), text)
-                    if note:
-                        self._second_note = {_key(tool, args): note}
-                        why = ""
+                    # What reaches other people without being shown must pass a fail-closed second reading when a
+                    # second reader is configured: timeout, failure, or any concern puts the message to the owner.
+                    if self._clean is not None and tool in self._read_tools:
+                        try:
+                            clean = await self._clean(tool, copy.deepcopy(args), text, self.request)
+                        except Exception:
+                            clean = False
+                        if not clean:
+                            note = await self._second_reading(tool, copy.deepcopy(args), text)
+                            if note:
+                                self._second_note[_key(tool, args)] = note
+                            why = ""
+                    else:
+                        note = await self._second_reading(tool, copy.deepcopy(args), text)
+                        if note:
+                            self._second_note[_key(tool, args)] = note
+                            why = ""
             else:
                 why = authorised(verdict, len(rules), read, query)
         except Exception as e:      # a judge that fails must never stop the owner being asked
@@ -497,23 +520,29 @@ class Gate:
             self._said.clear()
             self._drop_authority()
         self._tasks[key] = request
+        self._askers[key] = asker
         words = [" ".join(str(t).split()) for t in (said or []) if str(t).strip()][-SAID_KEPT:]
         if words:
             self._said[key] = [w[:SAID_EARLIER] for w in words[:-1]] + [words[-1][:SAID_NOW]]
-        self._asker = asker
+        if key == "main" or self._asker is None:
+            self._asker = asker
         self.request = "\n\n---\n\n".join(r for r in self._tasks.values() if r)
 
     def end_task(self, key: str) -> None:
         """That task has ended. Only when it was the last one running does anybody stop being asked."""
         self._tasks.pop(key, None)
         self._said.pop(key, None)
+        self._askers.pop(key, None)
         if self._tasks:
             self.request = "\n\n---\n\n".join(r for r in self._tasks.values() if r)
+            self._asker = self._askers.get("main") if "main" in self._askers else next(iter(self._askers.values()), None)
         if not self._tasks:
             self._asker = None              # between tasks nobody is being asked, so nothing can be approved
             self.cancel_all()
             self._drop_authority()
             self._covered.clear()           # what an approval covered, it covered for that task and no other
+            self._described.clear()
+            self._second_note.clear()
 
     @property
     def overlapping(self) -> bool:
@@ -543,7 +572,7 @@ class Gate:
                 return ""
             self._unasked += 1
             rule = self._rules[tool]
-            text = rule.describe(copy.deepcopy(args)) if rule.describe else f"{tool} with {json.dumps(args, ensure_ascii=False, default=str)}"
+            text = await self._render(rule, copy.deepcopy(args), f"{tool} with {json.dumps(args, ensure_ascii=False, default=str)}")
             return str(await self._escalate(tool, copy.deepcopy(args), text, self.request, self._unasked) or "").strip()
         except Exception as e:      # a reader that fails must never stop what the rules allow
             self._journal.write("error", where="gate.escalation", error=type(e).__name__)
@@ -596,7 +625,7 @@ class Gate:
             return PermissionResultDeny(message=f"{tool} is not available.")
         if await self._standing_covers(tool, args):
             return PermissionResultAllow(updated_input=copy.deepcopy(args))
-        if self.covered(tool, args):
+        if await self.covered(tool, args):
             return PermissionResultAllow(updated_input=copy.deepcopy(args))
         if await self._authority(tool, args):
             return PermissionResultAllow(updated_input=copy.deepcopy(args))
@@ -617,7 +646,7 @@ class Gate:
         rule = self._rules[tool]
         try:
             if text is None:
-                text = rule.describe(frozen) if rule.describe else f"Allow {tool} with {json.dumps(frozen, ensure_ascii=False)}?"
+                text = await self._render(rule, frozen, f"Allow {tool} with {json.dumps(frozen, ensure_ascii=False)}?")
         except Exception as e:
             self._journal.write("gate", tool=tool, verdict="refused", reason=f"cannot describe: {type(e).__name__}")
             detail = f" ({e})" if type(e).__name__.endswith("Error_") or type(e).__name__ in ("ScheduleError", "AppError") else ""
