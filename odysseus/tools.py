@@ -564,7 +564,8 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
                      skills: Any = None, portfolio: Any = None, reviewer: Any = None, manage: Any = None, web: Any = None,
                      batches: Any = None, owed: Any = None, own_files: Any = None, drive: Any = None, pages_out: Any = None,
                      rules: Any = None, vouch: Any = None, goals: Any = None, toolsmith: Any = None, models: Any = None,
-                     imagine: Any = None, phone: Any = None, finance: Any = None, companion: Any = None):
+                     imagine: Any = None, phone: Any = None, finance: Any = None, companion: Any = None,
+                     pack_bundles: tuple[Any, ...] = (), include_round_maths: bool = True):
     """The full server for conversations, or (read_only) the small one for unattended routines.
 
     `vouch` (read_only only): for the agent that runs the owner's routines, what may let a lookup that carries details
@@ -877,8 +878,9 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
         rh = rules.handlers()
         rh = {**rh, "rule_keep": gate.guarded(rules_mod.RULE_KEEP, rh["rule_keep"])}      # lock 2: only the sentence that passed the gate
         tools += [tool(n, rules_mod.SCHEMAS[n][0], rules_mod.SCHEMAS[n][1])(rh[n]) for n in rules_mod.SCHEMAS]
-    from . import rounds as rounds_mod
-    tools.append(tool("round_maths", rounds_mod.SCHEMA[0], rounds_mod.SCHEMA[1])(rounds_mod.handler(journal)))
+    if include_round_maths:
+        from . import rounds as rounds_mod
+        tools.append(tool("round_maths", rounds_mod.SCHEMA[0], rounds_mod.SCHEMA[1])(rounds_mod.handler(journal)))
     if portfolio is not None:
         from . import portfolio as portfolio_mod
         ph = portfolio.handlers(journal, getattr(gate, "taint", None))
@@ -996,48 +998,20 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
         research = gate.guarded(web_mod.RESEARCH_TOOL, web.research) if gate is not None else web.research
         tools += [tool("web_read", web_mod.SCHEMAS["web_read"][0], web_mod.SCHEMAS["web_read"][1])(read),
                   tool("research", web_mod.SCHEMAS["research"][0], web_mod.SCHEMAS["research"][1])(research)]
-    if goals is not None and not read_only:
-        from . import goals as goals_mod
-        gh = goals.handlers()
-        if gate is not None:
-            gh = {**gh, **{n: gate.guarded(full, gh[n]) for n, full in goals_mod.GUARDED.items() if n in gh}}
-        tools += [tool(n, goals_mod.SCHEMAS[n][0], goals_mod.SCHEMAS[n][1])(gh[n]) for n in goals_mod.SCHEMAS]
-    if toolsmith is not None and not read_only:
-        from . import toolsmith as toolsmith_mod
-        th = toolsmith.handlers()
-        if gate is not None:
-            th = {**th, **{n: gate.guarded(full, th[n]) for n, full in toolsmith_mod.GUARDED.items() if n in th}}
-        tools += [tool(n, toolsmith_mod.SCHEMAS[n][0], toolsmith_mod.SCHEMAS[n][1])(th[n]) for n in toolsmith_mod.SCHEMAS]
-    if models is not None and models.offered and not read_only:
-        from . import models as models_mod
-        mh, mschemas = models.handlers(), models.schemas()
-        if gate is not None:
-            mh = {**mh, **{n: gate.guarded(full, mh[n]) for n, full in models_mod.GUARDED.items() if n in mh}}
-        tools += [tool(n, mschemas[n][0], mschemas[n][1])(mh[n]) for n in mschemas if n in mh]
-    if imagine is not None and imagine.offered and not read_only:
-        from . import imagine as imagine_mod
-        ih, ischemas = imagine.handlers(), imagine.schemas()
-        if gate is not None:
-            ih = {**ih, **{n: gate.guarded(full, ih[n]) for n, full in imagine_mod.GUARDED.items() if n in ih}}
-        tools += [tool(n, ischemas[n][0], ischemas[n][1])(ih[n]) for n in ischemas if n in ih]
-    if phone is not None and phone.offered and not read_only:
-        from . import phone as phone_mod
-        ph, pschemas = phone.handlers(), phone.schemas()
-        if gate is not None:
-            ph = {**ph, **{n: gate.guarded(full, ph[n]) for n, full in phone_mod.GUARDED.items() if n in ph}}
-        tools += [tool(n, pschemas[n][0], pschemas[n][1])(ph[n]) for n in pschemas if n in ph]
-    if finance is not None and finance.offered and not read_only:
-        from . import finance as finance_mod
-        fh, fschemas = finance.handlers(), finance.schemas()
-        if gate is not None:
-            fh = {**fh, **{n: gate.guarded(full, fh[n]) for n, full in finance_mod.GUARDED.items() if n in fh}}
-        tools += [tool(n, fschemas[n][0], fschemas[n][1])(fh[n]) for n in fschemas if n in fh]
-    if companion is not None and companion.offered and not read_only:
-        from . import companion as companion_mod
-        ch_dev, cschemas = companion.handlers(), companion.schemas()
-        if gate is not None:
-            ch_dev = {**ch_dev, **{n: gate.guarded(full, ch_dev[n]) for n, full in companion_mod.GUARDED.items() if n in ch_dev}}
-        tools += [tool(n, cschemas[n][0], cschemas[n][1])(ch_dev[n]) for n in cschemas if n in ch_dev]
+    if not read_only and any(x is not None for x in (goals, toolsmith, models, imagine, phone, finance, companion)):
+        # Declarative Two-Lock Security Kernel binding (odysseus/kernel/core_capabilities.py):
+        # audits invariants and applies Lock 2 + readOnlyHint automatically for every SOTA capability.
+        from .kernel.core_capabilities import build_sota_registry
+        taint_ref = getattr(gate, "taint", None) if gate is not None else None
+        sota_reg = build_sota_registry(
+            goals=goals, toolsmith=toolsmith, models=models, imagine=imagine,
+            phone=phone, finance=finance, companion=companion,
+            tainted_fn=(lambda txt: _after_reading(taint_ref, txt)) if taint_ref is not None else None,
+        )
+        tools += sota_reg.bind(gate, register_rules=False)
+    for bundle in pack_bundles:
+        if not read_only and getattr(bundle, "registry", None) is not None:
+            tools += bundle.registry.bind(gate, register_rules=False)
     if manage is not None and not read_only:
         # The things the program does itself, asked for in the owner's own words (said.py). Never in an unattended run.
         do, (about, shape) = manage

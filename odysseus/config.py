@@ -161,6 +161,8 @@ class Settings:
     plaid_access_token: str = ""
     plaid_env: str = "production"
     companion_token: str = ""
+    # Opt-in vertical packs (e.g. "vc", "reading"). Empty by default: pure horizontal personal AI OS.
+    packs: tuple[str, ...] = ()
 
 
 def imessage_on(s: Settings) -> bool:
@@ -338,4 +340,5 @@ def load(env: Mapping[str, str] | None = None, env_file: Path = Path(".env")) ->
         plaid_access_token=merged.get("PLAID_ACCESS_TOKEN", "").strip(),
         plaid_env=merged.get("PLAID_ENV", "production").strip().lower() or "production",
         companion_token=merged.get("ODYSSEUS_COMPANION_TOKEN", "").strip(),
+        packs=tuple(p.strip().lower() for p in merged.get("ODYSSEUS_PACKS", "").split(",") if p.strip()),
     )

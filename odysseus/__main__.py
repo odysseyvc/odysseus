@@ -256,9 +256,16 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     # in a file of their own (used.py): `settings.data_dir` is this person's folder, so one person's list is never another's.
     from .used import Used
     anyapp = AnyApp(connector, journal, used=Used(settings.data_dir / "used.json", now=now)) if connector else None
-    # Attio, the firm's customer database, through Attio's own server. It exists once the owner has signed in (scripts/connect_attio.py).
-    attio_tokens = FileTokens(settings.attio_file or settings.data_dir / "attio.json")
-    attio = Attio(McpBackend(attio_tokens), journal) if attio_tokens.signed_in() else None
+    from .packs.reading import reading_enabled
+    from .packs.vc import vc_enabled
+    vc_on = vc_enabled(settings)
+    reading_on = reading_enabled(settings)
+
+    # Attio (VC pack or explicitly shared group database). Never loaded in pure horizontal OS mode unless opted in.
+    attio = None
+    if vc_on or settings.attio_file is not None:
+        attio_tokens = FileTokens(settings.attio_file or settings.data_dir / "attio.json")
+        attio = Attio(McpBackend(attio_tokens), journal) if attio_tokens.signed_in() else None
     services = connected_services(settings.data_dir, journal)       # other services with a server of their own, once signed in to
     mark("services")
     browser = Browser(BrowserUseBackend(settings.browser_use_api_key, settings.data_dir / "browser.json", proxy_country=settings.browser_proxy_country),
@@ -290,13 +297,19 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                      escalate=None if settings.review_model.lower() == "off" else
                      make_escalator(journal, second_call, settings.review_model or settings.background_model))
     history = History(settings.data_dir / "history.jsonl", zone=__import__("zoneinfo").ZoneInfo(settings.tz) if settings.tz else None)
-    decisions = Decisions(settings.data_dir / "decisions.jsonl")       # the owner's verdict beside each take on a deck
-    checkins = Checkins(settings.data_dir / "checkins.json", today=lambda: now().date())      # people to keep in touch with
+    decisions = Decisions(settings.data_dir / "decisions.jsonl") if vc_on else None
+    checkins = Checkins(settings.data_dir / "checkins.json", today=lambda: now().date()) if vc_on else None
     from .skills import CONCIERGE_PLAYBOOKS, PLAYBOOKS, SkillStore
-    skills = SkillStore(settings.data_dir / "skills", now=now, builtin=PLAYBOOKS,
-                        extra_builtins=(CONCIERGE_PLAYBOOKS,) if not firm else ())       # ways of doing a task: the owner's, and those that come with the program (skills.py)
-    from .portfolio import Portfolio
-    portfolio = Portfolio(settings.data_dir / "portfolio.json", today=lambda: now().date())       # figures the firm's companies report (portfolio.py)
+    skills = SkillStore(
+        settings.data_dir / "skills",
+        now=now,
+        builtin=(CONCIERGE_PLAYBOOKS if not firm else None),
+        extra_builtins=(PLAYBOOKS,) if vc_on else (),
+    )
+    portfolio = None
+    if vc_on:
+        from .portfolio import Portfolio
+        portfolio = Portfolio(settings.data_dir / "portfolio.json", today=lambda: now().date())
     shelf = Shelf(settings.data_dir / "files", now=now)       # what the owner sends is kept, to be handed back when asked for (files.py)
     # This person's own chat: where a kept file, a reminder and a report go, and nowhere else. A person who joined on
     # WhatsApp has no Telegram chat; theirs is their thread on the host's WhatsApp number.
@@ -341,9 +354,9 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                                        with_files=ocr is not None, with_anyapp=anyapp is not None,
                                        with_watches=watches is not None, with_attio=attio is not None) + "".join(s.prompt() for s in services)
 
-    # Who to ask a contact about (leads.py): an agent of its own that can search the web and read nothing of the owner's.
+    # Who to ask a contact about (leads.py): part of the opt-in VC pack (`ODYSSEUS_PACKS=vc`).
     leads = leads_runner = None
-    if settings.suggest_people:
+    if vc_on and settings.suggest_people:
         async def already_known(name: str) -> bool:
             if attio is None:
                 return False
@@ -434,9 +447,9 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
         peer_tools = board.handlers(settings.owner_id, now, settings.tz)
         me.closers.append(drafter.runner.close)
 
-    # The weekly look at the pipeline (pipeline.py): code over the firm's database and the owner's mail. Also a tool.
+    # The weekly look at the pipeline (pipeline.py): opt-in VC pack (`ODYSSEUS_PACKS=vc`).
     reviewer = None
-    if attio is not None:
+    if vc_on and attio is not None:
         from zoneinfo import ZoneInfo
         from .pipeline import Reviewer
         printer = None
@@ -548,7 +561,6 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                 f"{m.get('subject', '')} {m.get('preview', '')} {m.get('text', '')}",
                 sender=str(m.get("from") or ""),
             )
-        goals.add_rules(gate, lambda text: _after_reading(gate.taint, text))
         instructions += "\n\n" + goals_mod.PROMPT
 
         from . import toolsmith as toolsmith_mod
@@ -560,7 +572,6 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
             taint=gate.taint,
             now=now,
         )
-        toolsmith.add_rules(gate)
         instructions += "\n\n" + toolsmith_mod.PROMPT
 
         # Sprint 2: Multi-Model Frontier Specialist Router (models.py) & Multimodal Creation Studio (imagine.py).
@@ -579,7 +590,6 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
             room=room_fn,
         )
         if model_router.offered:
-            model_router.add_rules(gate)
             instructions += "\n\n" + models_mod.PROMPT
 
         from . import imagine as imagine_mod
@@ -594,7 +604,6 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
             room=room_fn,
         )
         if studio.offered:
-            studio.add_rules(gate)
             instructions += "\n\n" + imagine_mod.PROMPT
 
         # Sprint 3: Phone Concierge (phone.py), Scoped Virtual Cards & Plaid (finance.py), Local Companion (companion.py).
@@ -618,7 +627,6 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                 now=now,
             )
             if phone_concierge.offered:
-                phone_concierge.add_rules(gate)
                 if getattr(getattr(shared, "door", None), "listening", False):
                     me.closers.append(phone_concierge.attach(shared.door))
                 instructions += "\n\n" + phone_mod.PROMPT
@@ -639,7 +647,6 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                 now=now,
             )
             if finance_desk.offered:
-                finance_desk.add_rules(gate)
                 instructions += "\n\n" + finance_mod.PROMPT
 
             from . import companion as companion_mod
@@ -650,10 +657,18 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                 taint=gate.taint,
             )
             if companion_bridge.offered:
-                companion_bridge.add_rules(gate)
                 if getattr(getattr(shared, "door", None), "listening", False):
                     me.closers.append(companion_bridge.attach(shared.door))
                 instructions += "\n\n" + companion_mod.PROMPT
+
+        # Bind Lock 1 rules declaratively via the v2 Two-Lock Security Kernel (audited at startup).
+        from .kernel.core_capabilities import build_sota_registry
+        sota_registry = build_sota_registry(
+            goals=goals, toolsmith=toolsmith, models=model_router, imagine=studio,
+            phone=phone_concierge, finance=finance_desk, companion=companion_bridge,
+            tainted_fn=lambda text: _after_reading(gate.taint, text),
+        )
+        sota_registry.bind(gate, register_rules=True)
 
     def research_for(who: dict):
         # For an owner who has set a figure for a day, a research run is refused when what is left of the day cannot
@@ -670,7 +685,8 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                                 web=research_for(who) if getattr(shared, "exa", None) is not None else None,
                                 batches=batches, owed=owed, drive=drive, pages_out=published, rules=rules,
                                 goals=goals, toolsmith=toolsmith, models=model_router, imagine=studio,
-                                phone=phone_concierge, finance=finance_desk, companion=companion_bridge)
+                                phone=phone_concierge, finance=finance_desk, companion=companion_bridge,
+                                include_round_maths=vc_on)
 
     def agent_for_a_conversation(**more):
         who: dict = {}
@@ -696,12 +712,12 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                                 pages=pages, links=Fetcher() if ocr is not None else None, history=history, decisions=decisions, worker=workers, checkins=checkins,
                                 closer=make_closer(journal, second_call, settings.background_model), files=shelf, skills=skills,
                                 deckview=DeckViewer(browser._b, apps.messages_for_code, viewer_address, journal, max(settings.task_usd, 1.0))
-                                if browser is not None and apps is not None else None)
+                                if vc_on and browser is not None and apps is not None else None)
     late["c"] = conversation
     conversation.can_raise_day = host
     conversation.computer = locals().get("machine")        # this person's own computer, if there is one: shown and wiped by their word
-    # Reading notes, filed by code into the owner's website repository (booknotes.py). The host's alone.
-    if host and settings.reading_repo and settings.reading_token:
+    # Reading notes, filed by code into the owner's website repository (opt-in `ODYSSEUS_PACKS=reading`).
+    if reading_on and host and settings.reading_repo and settings.reading_token:
         from . import booknotes
         conversation.reading = booknotes.Desk(booknotes.Shelf(booknotes.GitHubFiles(settings.reading_repo, settings.reading_token, settings.reading_branch),
                                                               journal, state=settings.data_dir / "reading.json"), gate, journal)
@@ -787,7 +803,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
         me.closers += [attach_linq(imessage, shared.door), close_linq, close_fetch]
 
     # Routines run on their own agent, which can only read. In a private chat the chat id is the user's id.
-    reads_too = (("pipeline_review",) if reviewer is not None else ()) + ("portfolio_show",)
+    reads_too = (("pipeline_review",) if reviewer is not None else ()) + (("portfolio_show",) if portfolio is not None else ())
     # The owner's own sheets, documents and files, to read and never to change (anyapp.Unattended). Each agent has its own
     # count of reads.
     routine_files = anyapp.unattended() if anyapp is not None else None
@@ -903,22 +919,22 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                                                    own_chat.send).run_forever()))
     if briefer is not None:
         me.tasks.append(asyncio.create_task(briefer.run_forever()))
-    # Each morning: three of the owner's own past notes from their site, and the questions still open (resurface.py).
-    # Code only, reads only, the host's alone. Telegram, for the links and the italics.
-    if host and settings.reading_repo and settings.reading_token and re.fullmatch(r"\d\d:\d\d", settings.review_at):
+    # Each morning: three of the owner's own past notes from their site (opt-in `ODYSSEUS_PACKS=reading`).
+    if reading_on and host and settings.reading_repo and settings.reading_token and re.fullmatch(r"\d\d:\d\d", settings.review_at):
         from .booknotes import GitHubFiles
         from .resurface import Review
         review = Review(GitHubFiles(settings.reading_repo, settings.reading_token, settings.reading_branch), telegram.send_html, journal,
                         state_file=settings.data_dir / "review.json", at=settings.review_at, studio=settings.reading_studio,
                         on_delivered=conversation.record_delivery)
         me.tasks.append(asyncio.create_task(review.run_forever()))
-    # Once a week: has anything happened to the companies the owner passed on (decisions.py). A read-only run on the small model.
-    watch_runner = make_routine_runner(settings, journal, make_tool_server(search, journal, memory, read_only=True), memory, now, program_tasks=True)
-    passwatch = PassWatch(decisions, watch_runner, notify.send, journal, ledger, settings.daily_usd, now=now,
-                          state_file=settings.data_dir / "passwatch.json", on_delivered=conversation.record_delivery)
-    me.tasks.append(asyncio.create_task(passwatch.run_forever()))
-    # Each working day: the check-ins that are due (checkins.py). Code only. The buttons need Telegram.
-    if re.fullmatch(r"\d\d:\d\d", settings.checkins_at):
+    # Opt-in VC pack background loops (`ODYSSEUS_PACKS=vc`): passwatch, checkins, capture, pipeline, portfolio updates.
+    watch_runner = None
+    if vc_on and decisions is not None:
+        watch_runner = make_routine_runner(settings, journal, make_tool_server(search, journal, memory, read_only=True, include_round_maths=False), memory, now, program_tasks=True)
+        passwatch = PassWatch(decisions, watch_runner, notify.send, journal, ledger, settings.daily_usd, now=now,
+                              state_file=settings.data_dir / "passwatch.json", on_delivered=conversation.record_delivery)
+        me.tasks.append(asyncio.create_task(passwatch.run_forever()))
+    if vc_on and checkins is not None and re.fullmatch(r"\d\d:\d\d", settings.checkins_at):
         async def note_on_person(item: dict, text: str) -> bool:
             if attio is None or not item.get("email"):
                 return False
@@ -937,8 +953,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                                                    send_mail=apps.send_for_code if apps is not None else None,
                                                    messages=apps.messages_for_code if apps is not None else None, note=note_on_person,
                                                    on_delivered=conversation.record_delivery).run_forever()))
-    # Each morning: who the owner met or heard from that is not in the firm's database (capture.py). Code only, reads only.
-    if apps is not None and attio is not None and re.fullmatch(r"\d\d:\d\d", settings.capture_at):
+    if vc_on and apps is not None and attio is not None and re.fullmatch(r"\d\d:\d\d", settings.capture_at):
         async def in_database(email: str) -> bool:
             return (await attio.intake._existing("people", {"email_addresses": [email]}))[0] is not None
 
@@ -948,11 +963,9 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
         capture = Capture(apps.events_between, apps.messages_for_code, apps.my_address, in_database, propose, journal, now=now,
                           state_file=settings.data_dir / "captured.json", at=settings.capture_at, zone=ZoneInfo(settings.tz) if settings.tz else None)
         me.tasks.append(asyncio.create_task(capture.run_forever()))
-    # Once a week: the pipeline review, by code (pipeline.py). Each morning: updates from the firm's companies, found by
-    # code and handed to the assistant one by one to read and record (portfolio.py).
-    if reviewer is not None and settings.pipeline_review_at != "off":
+    if vc_on and reviewer is not None and settings.pipeline_review_at != "off":
         me.tasks.append(asyncio.create_task(reviewer.run_forever(notify.send, conversation.record_delivery)))
-    if apps is not None and re.fullmatch(r"\d\d:\d\d", settings.updates_at):
+    if vc_on and portfolio is not None and apps is not None and re.fullmatch(r"\d\d:\d\d", settings.updates_at):
         from zoneinfo import ZoneInfo
         from .portfolio import MATERIAL as UPDATE_MATERIAL
         from .portfolio import UpdateLoop, portfolio_domains
@@ -964,20 +977,19 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                              journal, now=now, state_file=settings.data_dir / "updates.json", at=settings.updates_at,
                              zone=ZoneInfo(settings.tz) if settings.tz else None)
         me.tasks.append(asyncio.create_task(updates.run_forever()))
-    # Connecting a service from the chat (connect.py). Afterwards only this person's assistant is built again, so
-    # nobody else notices. Where the sign-in comes back to: a page of this program's own if it has a public address;
-    # otherwise this machine for the host, and for an invited person, whose browser cannot reach this machine, the
-    # address their browser ended on, sent back through the chat.
-    conversation._connector = Connector(settings.data_dir, journal, also=("Attio",), restart=lambda: shared.rebuild(settings.owner_id),
+    # Connecting a service from the chat (connect.py).
+    conversation._connector = Connector(settings.data_dir, journal, also=(("Attio",) if vc_on else ()), restart=lambda: shared.rebuild(settings.owner_id),
                                         remote=not host, public_url=settings.public_url if shared.door.listening else "", door=shared.door)
     if brief_runner is not None:
         me.closers.append(brief_runner.runner.close)
     if leads_runner is not None:
         me.closers.append(leads_runner.runner.close)
-    me.closers += [watch_runner.runner.close, runner.close, *(w.close for w in workers), run_routine.runner.close]
+    if watch_runner is not None:
+        me.closers.append(watch_runner.runner.close)
+    me.closers += [runner.close, *(w.close for w in workers), run_routine.runner.close]
     me.gate = gate
-    me.agents = [runner, *workers, run_routine.runner, watch_runner.runner, *(r.runner for r in item_readers),
-                 *(r.runner for r in (brief_runner, leads_runner, triage, drafter) if r is not None)]
+    me.agents = [runner, *workers, run_routine.runner, *(r.runner for r in item_readers),
+                 *(r.runner for r in (watch_runner, brief_runner, leads_runner, triage, drafter) if r is not None)]
     # All of this is for an owner who has set a figure for a day (config.py); with none set, nothing is held to anything.
     # Every agent this person has, attended or not, is held to the day's budget while it works and is counted by the
     # others while it runs: a routine, a brief or a draft for a colleague can no longer take the day past its limit.
