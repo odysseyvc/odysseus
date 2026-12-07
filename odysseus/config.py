@@ -167,6 +167,8 @@ class Settings:
     runtime: str = "sdk"
     # Native Web Chat / PWA channel (/app, /app/ws). Disabled when unset.
     web_token: str = ""
+    # Intent-scoped dynamic tool routing for StatelessAgentRunner (reduces prompt bloat & improves tool accuracy).
+    tool_routing: bool = True
 
 
 def imessage_on(s: Settings) -> bool:
@@ -350,4 +352,5 @@ def load(env: Mapping[str, str] | None = None, env_file: Path = Path(".env")) ->
         packs=tuple(p.strip().lower() for p in merged.get("ODYSSEUS_PACKS", "").split(",") if p.strip()),
         runtime=(lambda r: r if r in ("sdk", "stateless") else "sdk")(merged.get("ODYSSEUS_RUNTIME", "sdk").strip().lower()),
         web_token=merged.get("ODYSSEUS_WEB_TOKEN", "").strip(),
+        tool_routing=merged.get("ODYSSEUS_TOOL_ROUTING", "on").strip().lower() not in ("0", "false", "no", "off"),
     )

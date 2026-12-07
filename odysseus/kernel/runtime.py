@@ -30,6 +30,7 @@ from ..progress import Progress
 from ..search import SERVER
 from ..tools import only_reads
 from .db import UnifiedDB
+from .router import FIND_CAPABILITY_NAME, IntentToolRouter, RouteDecision
 
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 OPENAI_URL = "https://api.openai.com/v1/chat/completions"
@@ -209,6 +210,12 @@ class AnthropicProvider:
                             await on_delta(full_text)
                     elif dtype == "input_json_delta":
                         tool_json_buf[idx] = tool_json_buf.get(idx, "") + str(delta.get("partial_json") or "")
+                    elif dtype == "thinking_delta":
+                        b = blocks.setdefault(idx, {"type": "thinking"})
+                        b["thinking"] = str(b.get("thinking") or "") + str(delta.get("thinking") or "")
+                    elif dtype == "signature_delta":
+                        b = blocks.setdefault(idx, {"type": "thinking"})
+                        b["signature"] = str(b.get("signature") or "") + str(delta.get("signature") or "")
                 elif etype == "message_delta":
                     d = ev.get("delta") or {}
                     if d.get("stop_reason"):
@@ -228,6 +235,13 @@ class AnthropicProvider:
                     parsed = {}
                 b["input"] = parsed if isinstance(parsed, dict) else {}
                 calls.append(ToolCall(id=str(b.get("id") or ""), name=str(b.get("name") or ""), arguments=b["input"]))
+            elif b.get("type") == "thinking":
+                # A thinking block goes back to the API exactly as it came, with its text and its signature. Without them
+                # the next request of the conversation was refused: "each thinking block must contain thinking". Seen live
+                # on the second message of the first conversation this runtime ever had.
+                b.setdefault("thinking", "")
+                if not b.get("signature"):
+                    continue        # a block that cannot be verified is left out; the API accepts a turn without it
             raw_content.append(b)
         return 200, LLMResponse(
             text=full_text.strip(),
@@ -467,6 +481,7 @@ class StatelessAgentRunner:
         provider: LLMProvider | None = None,
         tenant_id: str | None = None,
         allowed_tools: frozenset[str] | None = None,
+        router: IntentToolRouter | None = None,
         **_ignored: Any,
     ):
         self._s = settings
@@ -481,6 +496,7 @@ class StatelessAgentRunner:
         self._owns_db = db is None
         self._provider = provider or select_provider(settings, self._model)
         self._allowed = allowed_tools
+        self._router = router if router is not None else (IntentToolRouter() if getattr(settings, "tool_routing", True) else None)
         self._run_lock = asyncio.Lock()
 
         # AgentRunner-compatible public attributes
@@ -489,6 +505,7 @@ class StatelessAgentRunner:
         self.lost_session: bool = False
         self.compacted: bool = False
         self.stuck_why: str = ""
+        self.last_route: RouteDecision | None = None
         self.day_room: Callable[[], float] | None = None
         self._resumed: bool = False
         self._blank: bool = True
@@ -605,7 +622,31 @@ class StatelessAgentRunner:
         self._stopped = True
         return True
 
-    async def _execute_one_tool(self, tc: ToolCall, on_step: Any, on_back: Any) -> dict[str, Any]:
+    async def _execute_one_tool(
+        self,
+        tc: ToolCall,
+        on_step: Any,
+        on_back: Any,
+        *,
+        unlocked: set[str] | None = None,
+    ) -> dict[str, Any]:
+        # Pure read-only dynamic capability discovery meta-tool (promotes tools into next turn's schema list;
+        # every unlocked tool still passes full Lock 1 Gate + Lock 2 Guarded checks when invoked).
+        if tc.name == FIND_CAPABILITY_NAME and self._router is not None:
+            q = str(tc.arguments.get("query") or "")
+            dom = str(tc.arguments.get("domain") or "")
+            matches = self._router.find_capabilities(q, self._tool_schemas, domain=dom, limit=8)
+            names = [str(m["name"]) for m in matches]
+            if unlocked is not None:
+                unlocked.update(names)
+            self._journal.write("capability_unlock", query=q[:120], domain=dom[:40], unlocked=names)
+            if not matches:
+                msg = f"No additional capabilities matched {q!r}."
+            else:
+                lines = [f"- {m['name']}: {str(m.get('description', ''))[:140]}" for m in matches]
+                msg = "Unlocked capabilities (now callable on your next step):\n" + "\n".join(lines)
+            return {"type": "tool_result", "tool_use_id": tc.id, "content": msg}
+
         full_name = f"mcp__{SERVER}__{tc.name}"
         self._journal.write("tool_request", name=full_name, input=tc.arguments)
         if on_step is not None:
@@ -682,9 +723,13 @@ class StatelessAgentRunner:
             self._blank = True
             self._save_session()
 
+        raw_prompt = prompt
         if preamble is not None:
             prompt = preamble(self._blank) + prompt
             self._blank = False
+
+        unlocked: set[str] = set()
+        self.last_route = None
 
         if images:
             user_content: Any = [
@@ -722,6 +767,20 @@ class StatelessAgentRunner:
                     streamed_any = True
                     await on_text(partial)
 
+                active_tools = self._tool_schemas
+                if self._router is not None:
+                    active_tools, route_dec = self._router.route(raw_prompt, self._tool_schemas, unlocked=unlocked)
+                    self.last_route = route_dec
+                    if turn == 1 and route_dec.routed:
+                        self._journal.write(
+                            "tool_route",
+                            domains=route_dec.domains,
+                            selected=len(route_dec.selected_names),
+                            total=route_dec.total_available,
+                            saved=route_dec.saved_tools,
+                            est_tokens_saved=route_dec.estimated_tokens_saved,
+                        )
+
                 import inspect
                 sig = inspect.signature(self._provider.complete)
                 extra_kw = {"on_delta": _on_stream_delta} if "on_delta" in sig.parameters else {}
@@ -729,7 +788,7 @@ class StatelessAgentRunner:
                     model=self._model,
                     system=self._system_prompt,
                     messages=messages,
-                    tools=self._tool_schemas,
+                    tools=active_tools,
                     **extra_kw,
                 )
                 call_cost = estimate_usd(resp.model if resp.model in PRICES else self._model, resp.usage)
@@ -781,15 +840,17 @@ class StatelessAgentRunner:
                     progress.asked(f"mcp__{SERVER}__{tc.name}", tc.arguments)
 
                 # Execute pure read-only batches concurrently; run mutating/gated calls sequentially
-                all_reads = len(resp.tool_calls) > 1 and all(only_reads(tc.name) for tc in resp.tool_calls)
+                all_reads = len(resp.tool_calls) > 1 and all(
+                    tc.name == FIND_CAPABILITY_NAME or only_reads(tc.name) for tc in resp.tool_calls
+                )
                 if all_reads:
-                    results = await asyncio.gather(*(self._execute_one_tool(tc, on_step, on_back) for tc in resp.tool_calls))
+                    results = await asyncio.gather(*(self._execute_one_tool(tc, on_step, on_back, unlocked=unlocked) for tc in resp.tool_calls))
                 else:
                     results = []
                     for tc in resp.tool_calls:
                         if self._stopped:
                             break
-                        results.append(await self._execute_one_tool(tc, on_step, on_back))
+                        results.append(await self._execute_one_tool(tc, on_step, on_back, unlocked=unlocked))
 
                 for r in results:
                     progress.came_back(bool(r.get("is_error")))

@@ -1,0 +1,300 @@
+"""Intent-Scoped Tool Router & Dynamic Capability Expansion.
+
+Exposing 50-70+ tools on every model turn wastes prompt tokens, increases TTFT, and
+degrades first-try tool selection accuracy. `IntentToolRouter` classifies each incoming
+user turn into sharp capability domains and scopes the model's active tool schema list
+to the ~8-16 tools actually relevant to the turn, while providing a lightweight read-only
+`find_capability` meta-tool so the agent can dynamically promote additional tools mid-run
+without weakening Two-Lock Gate security.
+
+It also resolves overlapping legacy/v2 tool surfaces (preferring canonical v2 engines
+like native Playwright `browser_*` over legacy `browse` unless explicitly requested).
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+FIND_CAPABILITY_NAME = "find_capability"
+
+FIND_CAPABILITY_SCHEMA: dict[str, Any] = {
+    "name": FIND_CAPABILITY_NAME,
+    "description": (
+        "Discover and unlock additional capabilities not currently in your active toolset "
+        "(e.g. 'phone call', 'virtual card', 'browser', 'mail', 'calendar', 'swarm', 'a2a', 'canvas'). "
+        "Matched tools become immediately callable on the next turn."
+    ),
+    "schema": {
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "Short keyword description of the capability you need (e.g. 'send email', 'make phone call', 'create virtual card').",
+            },
+            "domain": {
+                "type": "string",
+                "description": "Optional domain hint (mail, calendar, browser, phone, finance, device, media, swarm, bundles, a2a, files, commitments, memory, crm).",
+            },
+        },
+        "required": ["query"],
+    },
+}
+
+# Always-included compact core tools (if present in the full toolset).
+CORE_ALWAYS_ON: tuple[str, ...] = (
+    "web_search",
+    "recall",
+    "remember",
+    "note",
+    "schedule",
+    "bundle_propose",
+    "bundle_execute",
+    "canvas_render",
+)
+
+# Domain -> (tool-name prefixes or exact names, intent regex patterns)
+DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
+    "mail": (
+        ("mail_", "inbox_", "mailbox_"),
+        re.compile(r"\b(email|emails|mail|gmail|inbox|reply|draft|thread|unread|cc|bcc|newsletter|sender|subject|forward)\b", re.I),
+    ),
+    "calendar": (
+        ("calendar_", "cal_", "meet_"),
+        re.compile(r"\b(calendar|meeting|meetings|schedule|reschedule|slot|availability|free|busy|invite|zoom|gmeet|clash|conflict|tomorrow|agenda|lunch|dinner|coffee)\b", re.I),
+    ),
+    "browser": (
+        ("browser_", "web_read", "browse"),
+        re.compile(r"\b(browse|browser|website|webpage|site|portal|login|sign\s*in|checkout|book|booking|reserve|reservation|ticket|flight|hotel|restaurant|form|click|fill|scrape|open\s+https?://|https?://)\b", re.I),
+    ),
+    "phone": (
+        ("phone_",),
+        re.compile(r"\b(call|phone|ring|dial|voicemail|receptionist|hold\s+music|negotiate|cancel\s+by\s+phone|speak\s+to|talk\s+to|call\s+me)\b", re.I),
+    ),
+    "finance": (
+        ("card_", "finance_", "plaid_"),
+        re.compile(r"\b(card|virtual\s+card|pay|payment|spend|budget|bill|bills|subscription|subscriptions|charge|charges|invoice|bank|balance|transaction|transactions|refund|expense|money|\$|usd|inr)\b", re.I),
+    ),
+    "commitments": (
+        ("goal_", "workflow_", "owed_", "schedule", "routine"),
+        re.compile(r"\b(goal|goals|project|track|remind|reminder|routine|follow\s*up|follow-up|open\s+loop|owed|promised|deadline|multi-day|plan|workflow|watch)\b", re.I),
+    ),
+    "memory": (
+        ("kg_", "remember", "recall", "note", "forget", "record_trajectory", "skill_"),
+        re.compile(r"\b(remember|recall|forgot|forget|memory|know\s+about|relationship|who\s+is|prefer|preference|fact|history|graph|learned|habit)\b", re.I),
+    ),
+    "swarm": (
+        ("spawn_agents", "ask_grok", "ask_specialist", "web_search", "web_read"),
+        re.compile(r"\b(research|deep\s+dive|compare|comparison|investigate|analyze|analysis|pros\s+and\s+cons|twitter|x\.com|grok|trending|breaking|news|sentiment|market|competitor|swarm|parallel)\b", re.I),
+    ),
+    "bundles": (
+        ("bundle_", "anticipat", "evolve_"),
+        re.compile(r"\b(bundle|rollback|undo|revert|approve|proactive|anticipate|quiet\s+hours|trust|autonomy|evolve|upgrade|mistake|correction)\b", re.I),
+    ),
+    "a2a": (
+        ("a2a_", "peer_"),
+        re.compile(r"\b(a2a|agent-to-agent|other\s+agent|their\s+assistant|negotiate\s+with|agent\s+card|well-known)\b", re.I),
+    ),
+    "device": (
+        ("device_", "companion_"),
+        re.compile(r"\b(mac|laptop|desktop|computer|screen|screenshot|clipboard|local\s+file|terminal|window|my\s+pc|device|companion)\b", re.I),
+    ),
+    "media": (
+        ("image_", "video_", "analyze_media", "canvas_", "page_"),
+        re.compile(r"\b(image|picture|photo|generate\s+an?\s+image|edit\s+image|video|clip|poster|slide|deck|pdf|diagram|chart|dashboard|visual|canvas|itinerary|shareable|page)\b", re.I),
+    ),
+    "files": (
+        ("files_", "drive_", "sandbox_", "custom_tool_", "ocr_"),
+        re.compile(r"\b(file|files|folder|drive|doc|document|spreadsheet|csv|excel|pdf|code|script|python|calculate|custom\s+tool|sandbox|upload|attachment)\b", re.I),
+    ),
+    "crm": (
+        ("attio_", "portfolio_", "round_maths", "deal_", "pipeline_"),
+        re.compile(r"\b(attio|crm|deal|pipeline|founder|portfolio|investor|round|valuation|cap\s+table|dilution|memo|term\s+sheet|data\s+room)\b", re.I),
+    ),
+}
+
+# Canonical dedup: if the preferred tool is present, suppress the overlapping legacy tool
+# unless the user's message explicitly asks for the legacy name.
+CANONICAL_PREFERENCES: dict[str, str] = {
+    "browse": "browser_open",
+}
+
+_WORD_RE = re.compile(r"[a-z0-9_]{2,}")
+
+
+@dataclass
+class RouteDecision:
+    domains: list[str]
+    selected_names: list[str]
+    total_available: int
+    routed: bool
+    saved_tools: int = 0
+    estimated_tokens_saved: int = 0
+    suppressed_duplicates: list[str] = field(default_factory=list)
+
+
+def _matches_prefix(tool_name: str, prefixes: tuple[str, ...]) -> bool:
+    return any(tool_name == p or tool_name.startswith(p) for p in prefixes)
+
+
+class IntentToolRouter:
+    """Routes each user turn to a tight, high-signal tool subset with dynamic mid-run expansion."""
+
+    def __init__(self, *, threshold: int = 16, max_tools: int = 16):
+        self.threshold = max(4, int(threshold))
+        self.max_tools = max(8, int(max_tools))
+
+    def classify_domains(self, prompt: str) -> list[str]:
+        text = str(prompt or "")
+        matched: list[str] = []
+        for domain, (_prefixes, pattern) in DOMAIN_SPECS.items():
+            if pattern.search(text):
+                matched.append(domain)
+        return matched
+
+    def route(
+        self,
+        prompt: str,
+        all_schemas: list[dict[str, Any]],
+        *,
+        unlocked: set[str] | None = None,
+    ) -> tuple[list[dict[str, Any]], RouteDecision]:
+        """Return `(scoped_schemas, RouteDecision)` for the given turn prompt."""
+        total = len(all_schemas)
+        by_name: dict[str, dict[str, Any]] = {
+            str(s.get("name") or ""): s for s in all_schemas if isinstance(s, dict) and s.get("name")
+        }
+
+        # Small toolsets don't need routing overhead — preserve exact existing behavior.
+        if total <= self.threshold:
+            names = list(by_name.keys())
+            return list(all_schemas), RouteDecision(
+                domains=["all"],
+                selected_names=names,
+                total_available=total,
+                routed=False,
+                saved_tools=0,
+                estimated_tokens_saved=0,
+            )
+
+        prompt_lower = (prompt or "").lower()
+        domains = self.classify_domains(prompt)
+
+        # Suppress redundant legacy tools when canonical v2 replacement exists (unless explicitly named).
+        suppressed: list[str] = []
+        for legacy, canonical in CANONICAL_PREFERENCES.items():
+            if legacy in by_name and canonical in by_name and legacy not in prompt_lower:
+                suppressed.append(legacy)
+        suppressed_set = set(suppressed)
+
+        chosen_names: list[str] = []
+        seen: set[str] = set()
+
+        def _add(name: str) -> None:
+            if name in by_name and name not in seen and name not in suppressed_set:
+                seen.add(name)
+                chosen_names.append(name)
+
+        # 1. Dynamically unlocked tools from mid-run `find_capability` always stay active
+        for name in sorted(unlocked or ()):
+            if name in by_name and name not in seen:
+                seen.add(name)
+                chosen_names.append(name)
+
+        # 2. Domain-matched tools (highest precision for the user's actual request)
+        for domain in domains:
+            prefixes, _pat = DOMAIN_SPECS[domain]
+            for name in by_name:
+                if _matches_prefix(name, prefixes):
+                    _add(name)
+
+        # 3. Direct lexical hits against tool names & descriptions (handles custom tools / packs)
+        q_tokens = {w for w in _WORD_RE.findall(prompt_lower) if len(w) >= 3}
+        if q_tokens:
+            scored: list[tuple[int, str]] = []
+            for name, schema in by_name.items():
+                if name in seen or name in suppressed_set:
+                    continue
+                hay = f"{name.replace('_', ' ')} {schema.get('description', '')}".lower()
+                hits = sum(1 for tok in q_tokens if tok in hay)
+                if hits >= 2 or name in prompt_lower:
+                    scored.append((hits + (3 if name in prompt_lower else 0), name))
+            scored.sort(key=lambda pair: (-pair[0], pair[1]))
+            for _sc, name in scored[:6]:
+                _add(name)
+
+        # 4. Compact Always-On Core tools
+        for name in CORE_ALWAYS_ON:
+            _add(name)
+
+        # Cap to max_tools (while preserving all explicitly unlocked tools)
+        unlocked_set = set(unlocked or ())
+        if len(chosen_names) > self.max_tools:
+            kept: list[str] = [n for n in chosen_names if n in unlocked_set]
+            for n in chosen_names:
+                if n not in kept and len(kept) < self.max_tools:
+                    kept.append(n)
+            chosen_names = kept
+
+        scoped = [by_name[n] for n in chosen_names]
+        if FIND_CAPABILITY_NAME not in by_name:
+            scoped.append(FIND_CAPABILITY_SCHEMA)
+
+        saved = max(0, total - len(chosen_names))
+        # Rough average ~140 tokens per JSON tool schema
+        est_tokens = saved * 140
+        decision = RouteDecision(
+            domains=domains or ["core"],
+            selected_names=chosen_names,
+            total_available=total,
+            routed=True,
+            saved_tools=saved,
+            estimated_tokens_saved=est_tokens,
+            suppressed_duplicates=suppressed,
+        )
+        return scoped, decision
+
+    def find_capabilities(
+        self,
+        query: str,
+        all_schemas: list[dict[str, Any]],
+        *,
+        domain: str = "",
+        limit: int = 8,
+    ) -> list[dict[str, Any]]:
+        """Search the full tool catalog by domain and keywords to dynamically unlock tools mid-run."""
+        q = (query or "").strip().lower()
+        dom = (domain or "").strip().lower()
+        tokens = set(_WORD_RE.findall(q))
+        scored: list[tuple[float, dict[str, Any]]] = []
+
+        domain_prefixes: tuple[str, ...] = ()
+        if dom in DOMAIN_SPECS:
+            domain_prefixes = DOMAIN_SPECS[dom][0]
+        else:
+            inferred = self.classify_domains(q)
+            pref_list: list[str] = []
+            for d in inferred:
+                pref_list.extend(DOMAIN_SPECS[d][0])
+            domain_prefixes = tuple(pref_list)
+
+        for spec in all_schemas:
+            name = str(spec.get("name") or "")
+            if not name or name == FIND_CAPABILITY_NAME:
+                continue
+            desc = str(spec.get("description") or "")
+            score = 0.0
+            if domain_prefixes and _matches_prefix(name, domain_prefixes):
+                score += 4.0
+            hay_name = name.lower().replace("_", " ")
+            hay_desc = desc.lower()
+            for tok in tokens:
+                if tok in hay_name:
+                    score += 3.0
+                elif tok in hay_desc:
+                    score += 1.0
+            if score > 0:
+                scored.append((score, spec))
+
+        scored.sort(key=lambda pair: (-pair[0], str(pair[1].get("name") or "")))
+        return [spec for _sc, spec in scored[:limit]]

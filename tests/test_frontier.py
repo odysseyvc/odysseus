@@ -263,3 +263,52 @@ def test_build_sota_registry_includes_all_frontier_tools(tmp_path: Path):
     assert {"web_session_open", "web_session_snapshot", "web_session_act", "web_session_close",
             "spawn_agents", "kg_assert", "kg_query", "canvas_render"} <= names
     db.close()
+
+
+def test_a_thinking_block_is_replayed_with_its_text_and_signature_on_the_next_message(tmp_path: Path):
+    sse_lines = [
+        'data: {"type":"message_start","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":10}}}',
+        'data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking"}}',
+        'data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Let me "}}',
+        'data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"see."}}',
+        'data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-abc"}}',
+        'data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}',
+        'data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Hi."}}',
+        'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}',
+    ]
+    sent: list[dict] = []
+
+    class FakeStreamResp:
+        status_code = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def aiter_lines(self):
+            for ln in sse_lines:
+                yield ln
+
+    class FakeHttp:
+        def stream(self, method: str, url: str, headers: dict, json: dict):
+            sent.append(json)
+            return FakeStreamResp()
+
+    prov = AnthropicProvider("sk-test", http_client=FakeHttp())
+    s = load(env={"TELEGRAM_BOT_TOKEN": "t", "OWNER_TELEGRAM_ID": "1", "ANTHROPIC_API_KEY": "k", "EXA_API_KEY": "e", "ODYSSEUS_DATA_DIR": str(tmp_path)})
+    db = UnifiedDB(tmp_path / "db.sqlite")
+    runner = StatelessAgentRunner(s, Journal(tmp_path / "j.jsonl"), None, db=db, provider=prov)
+
+    async def on_text(partial: str) -> None:
+        return None
+
+    async def two() -> None:
+        assert (await runner.run("first", on_text)).status == "done"
+        assert (await runner.run("second", on_text)).status == "done"
+    asyncio.run(two())
+    earlier = [m for m in sent[1]["messages"] if m["role"] == "assistant"][0]["content"]
+    assert earlier[0] == {"type": "thinking", "thinking": "Let me see.", "signature": "sig-abc"}, "replayed whole, or the API refuses the next request"
+    assert earlier[1] == {"type": "text", "text": "Hi."}
+    db.close()
