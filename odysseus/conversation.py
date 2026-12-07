@@ -232,6 +232,7 @@ class Conversation:
         self.batches: Any = None        # long jobs over a list (batch.py); set by the program
         self.owed: Any = None           # what the owner said they would do or is waiting for (owed.py); set by the program
         self.goals: Any = None          # persistent multi-day goals (goals.py); set by the program
+        self.onboarding: Any = None     # Life Sweep, Trust Ladder & /meet/<handle> (onboarding.py); set by the program
         self._shown_goals: str = ""
         self.reading: Any = None        # reading notes for the owner's website (booknotes.py); set by the program when configured
 
@@ -605,6 +606,53 @@ class Conversation:
             await chat.send(f"{state.capitalize()}."
                             + (f" Today I did {spared} thing{'s' if spared != 1 else ''} without asking first, because you had named "
                                f"{'them' if spared != 1 else 'it'} or have a rule for {'them' if spared != 1 else 'it'}." if spared else ""))
+            return
+        if command == "/sweep":
+            if self.onboarding is None:
+                await chat.send("Life Sweep is not set up here yet.")
+                return
+            report = await self.onboarding.run_life_sweep_async()
+            await chat.send(report.format_chat())
+            return
+        if command == "/trust" or command.startswith("/trust "):
+            if self.onboarding is None:
+                await chat.send("Trust Ladder is not set up here yet.")
+                return
+            arg = text[len("/trust"):].strip()
+            if arg:
+                try:
+                    state = self.onboarding.update_profile(trust_tier=int(arg))
+                except ValueError as e:
+                    await chat.send(str(e))
+                    return
+                t = state["trust"]
+                await chat.send(f"Trust Ladder updated to **Tier {t['tier']} — {t['name']}**.\n{t['tagline']}\nHard floors remain enforced on money, phone calls, new recipients, and untrusted data egress.")
+                return
+            t = self.onboarding.get_state()["trust"]
+            await chat.send(f"**Trust Ladder:** Tier {t['tier']} — {t['name']}\n{t['tagline']}\nReply `/trust 1`, `/trust 2`, or `/trust 3` to change tier. Hard floors always apply.")
+            return
+        if command == "/meet" or command.startswith("/meet "):
+            if self.onboarding is None:
+                await chat.send("Personal scheduling links are not set up here yet.")
+                return
+            arg = text[len("/meet"):].strip().lstrip("@")
+            if arg:
+                try:
+                    state = self.onboarding.update_profile(handle=arg)
+                except ValueError as e:
+                    await chat.send(str(e))
+                    return
+                await chat.send(f"Your personal scheduling link is live: {state.get('meet_url') or ('/meet/' + arg)}")
+                return
+            state = self.onboarding.get_state()
+            reqs = [r for r in self.onboarding.list_meet_requests(limit=5) if r.get("status") == "pending"]
+            msg = (f"**Your scheduling link:** {state['meet_url']}" if state.get("meet_url")
+                   else "Set your handle first with `/meet yourname`.")
+            if reqs:
+                msg += f"\n\n**Pending requests ({len(reqs)}):**\n" + "\n".join(
+                    f"- {r['requester_name']} ({r['proposed_slot']}): {r.get('topic') or 'Meeting'}" for r in reqs
+                )
+            await chat.send(msg)
             return
 
         # A new conversation, with nothing carried over. Memory, reminders and connections are untouched.
@@ -1357,6 +1405,11 @@ class Conversation:
         key = f"background-{slot}" if bg else "main"
         alone = self._running == 0
         self._running += 1
+        if not bg and callable(getattr(chat, "mark_typing", None)):
+            try:
+                asyncio.create_task(chat.mark_typing())
+            except Exception:
+                pass
         kept = (not bg and material is None and not images and self.in_flight is not None
                 and resume.keep(self.in_flight, prompt, via_of(chat), again=prompt == self.picked_up))
         try:

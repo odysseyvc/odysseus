@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Protocol
@@ -578,6 +579,32 @@ class OpenAICompatProvider:
         )
 
 
+_DEEP_INTENT_RE = re.compile(
+    r"\b(research|analy[sz]e|compare|rank|report|deck|pdf|excel|spreadsheet|workbook|"
+    r"memo|audit|build|write\s+a|python|code|script|plan\s+a|negotiate|book|download|"
+    r"stitch|summarize\s+all|go\s+through\s+all)\b",
+    re.I,
+)
+
+
+def select_turn_model(
+    prompt: str,
+    *,
+    default_model: str,
+    fast_model: str = "",
+    has_images: bool = False,
+    turn: int = 1,
+) -> tuple[str, str]:
+    """Choose `(model, tier)` for a turn: `fast` on short quick turns, `deep` on complex/multi-step/vision turns."""
+    fm = (fast_model or "").strip()
+    if not fm or fm == default_model:
+        return default_model, "deep"
+    txt = (prompt or "").strip()
+    if has_images or turn > 1 or len(txt) > 160 or _DEEP_INTENT_RE.search(txt):
+        return default_model, "deep"
+    return fm, "fast"
+
+
 def select_provider(settings: Settings, model: str) -> LLMProvider:
     """Choose the direct async LLM provider by model family prefix."""
     m = (model or settings.model).strip().lower()
@@ -1045,6 +1072,13 @@ class StatelessAgentRunner:
                             est_tokens_saved=route_dec.estimated_tokens_saved,
                         )
 
+                turn_model, model_tier = select_turn_model(
+                    raw_prompt,
+                    default_model=self._model,
+                    fast_model=getattr(self._s, "fast_model", ""),
+                    has_images=bool(images),
+                    turn=turn,
+                )
                 import inspect
                 sig = inspect.signature(self._provider.complete)
                 extra_kw = {"on_delta": _on_stream_delta} if "on_delta" in sig.parameters else {}
@@ -1053,7 +1087,7 @@ class StatelessAgentRunner:
                 # The call is a task of its own so that "stop" can abandon it at once. Nothing has been added to the
                 # conversation for it yet, so abandoning it leaves the conversation as it was.
                 self._call_task = asyncio.ensure_future(self._provider.complete(
-                    model=self._model,
+                    model=turn_model,
                     system=self._system_prompt,
                     messages=messages,
                     tools=active_tools,
@@ -1096,7 +1130,8 @@ class StatelessAgentRunner:
                     "model_call",
                     n=turn,
                     first=(turn == 1),
-                    model=resp.model or self._model,
+                    model=resp.model or turn_model,
+                    tier=model_tier,
                     estimated_usd=round(call_cost, 6),
                     **{k: int(resp.usage.get(orig) or 0) for k, orig in (
                         ("tokens_in", "input_tokens"),

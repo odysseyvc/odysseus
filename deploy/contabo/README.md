@@ -31,7 +31,10 @@ EXA_API_KEY=...
 # Odysseus v2 Product & Runtime Settings
 ODYSSEUS_RUNTIME=stateless          # zero-subprocess async multi-model runtime (1,000+ tenants)
 ODYSSEUS_TOOL_ROUTING=on            # intent-scoped tool routing + dynamic find_capability
-ODYSSEUS_WEB_TOKEN=...              # enables native PWA at /app (Live Voice, Canvas, Life Sweep, Trust Ladder)
+ODYSSEUS_FAST_MODEL=claude-sonnet-5-5  # optional fast model for short chat/follow-ups (<3s); auto-escalates to main model on Turn 2+ / deep work
+ODYSSEUS_NOTIFY_ON=whatsapp         # WhatsApp-first proactive briefs & alerts (falls back to Telegram if 24h window closed)
+ODYSSEUS_WA_TEMPLATE=assistant_update  # approved Meta template to re-open closed 24h WhatsApp windows
+# ODYSSEUS_WEB_TOKEN=...            # leave unset for pure WhatsApp/Telegram-first mode (web app disabled)
 ODYSSEUS_MODE=selfhost              # selfhost (BYOK sovereign) or managed (multi-tenant SaaS + Stripe metering)
 # STRIPE_SECRET_KEY=...             # optional (managed mode billing)
 # STRIPE_WEBHOOK_SECRET=...         # optional (verified /webhooks/stripe credit top-ups)

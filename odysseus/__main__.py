@@ -723,7 +723,9 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
         evolution_engine = evo_mod.EvolutionEngine(unified_db, str(settings.owner_id), journal, skill_store=skills, now=now)
         action_bundles = bnd_mod.ActionBundleEngine(unified_db, str(settings.owner_id), journal, now=now)
         onboarding_concierge = onb_mod.OnboardingConcierge(
-            unified_db, journal, tenant_id=str(settings.owner_id), bundles=action_bundles, public_url=settings.public_url, now=now,
+            unified_db, journal, tenant_id=str(settings.owner_id), bundles=action_bundles,
+            async_signal_collector=lambda _tid: onb_mod.collect_live_signals(apps, finance_desk, now=now),
+            public_url=settings.public_url, now=now,
         )
         saas_control = saas_mod.SaaSControlPlane(
             unified_db,
@@ -854,6 +856,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     conversation.batches = batches
     conversation.owed = owed
     conversation.goals = goals
+    conversation.onboarding = onboarding_concierge
     conversation.rules = rules
 
     async def small_pick(system: str, text: str) -> tuple[str, float]:
@@ -921,6 +924,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                             app_secret=settings.whatsapp_app_secret, verify_token=settings.whatsapp_verify_token, owner_id=settings.owner_id,
                             ids_file=settings.data_dir / "whatsapp.json", groups=lambda: getattr(shared, "groups", None),
                             people=lambda: getattr(shared, "house", None))
+        whatsapp.template, whatsapp.template_lang = settings.wa_template, settings.wa_template_lang
     # Reminders and routines go to one place: Telegram, unless the owner chose WhatsApp and it is set up. A person who
     # joined on WhatsApp is reached there, since they have nowhere else.
     telegram = own_chat if on_wa else TelegramChat(bot, settings.owner_id)

@@ -170,6 +170,9 @@ class Vobiz(WhatsApp):
                 except Exception as e:
                     self._journal.write("error", where="vobiz.answer", error=type(e).__name__, message=str(e)[:300])
                 return
+            hint = self._typed_by[number].pending_hint(body) if number in self._typed_by else None
+            if hint:
+                await self.chat(number).send(hint)
         await super()._handle(m)
 
     def _late(self, m: dict[str, Any]) -> bool:

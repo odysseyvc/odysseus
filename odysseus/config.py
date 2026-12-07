@@ -107,6 +107,7 @@ class Settings:
     langfuse_base_url: str = ""     # the Langfuse region or your own server; empty means Langfuse's default
     langfuse_full_content: bool = False   # also record what mail, calendar and app tools returned (off: only its length)
     model: str = "claude-opus-5-5"
+    fast_model: str = ""                         # optional fast model (e.g. claude-sonnet-5-5) for quick chat/follow-ups; empty uses `model` for every turn
     background_model: str = "claude-opus-5-5"    # runs scheduled routines and the small readings. The same model as conversations since the owner asked for it on every task (7 December 2026); a smaller one here is the cheaper setting
     fallback_model: str = "claude-sonnet-5-5"      # answers when the main model is overloaded or fails on its maker's side; "" for none (agent.py)
     helper: bool = False         # the conversation may hand reading to a helper on the small model, in a conversation of its own (agent.py)
@@ -301,6 +302,7 @@ def load(env: Mapping[str, str] | None = None, env_file: Path = Path(".env")) ->
         authority=merged.get("ODYSSEUS_AUTHORITY", "").strip().lower() not in ("0", "false", "no", "off"),
         judge_model=merged.get("ODYSSEUS_JUDGE_MODEL", "").strip(),
         model=merged.get("ODYSSEUS_MODEL", "claude-opus-5-5"),
+        fast_model=merged.get("ODYSSEUS_FAST_MODEL", "").strip(),
         background_model=merged.get("ODYSSEUS_BACKGROUND_MODEL", "claude-opus-5-5"),
         fallback_model=merged.get("ODYSSEUS_FALLBACK_MODEL", "claude-sonnet-5-5").strip(),
         helper=merged.get("ODYSSEUS_HELPER", "").strip().lower() in ("on", "1", "yes", "true"),

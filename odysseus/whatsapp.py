@@ -111,12 +111,32 @@ def signature_ok(app_secret: str, raw: bytes, header: str) -> bool:
 class WhatsAppChat:
     """The owner's WhatsApp thread, as conversation.py sees it."""
 
-    def __init__(self, http: Http, phone_id: str, to: str, journal: Journal):
+    def __init__(self, http: Http, phone_id: str, to: str, journal: Journal, *, template: str = "", template_lang: str = "en"):
         self._http, self._url, self._to, self._journal = http, f"{GRAPH}/{phone_id}/messages", to, journal
         self.who = ""       # the sender's name as WhatsApp gives it; used only when someone joins (people.py)
         self.channel = "whatsapp"
         self.route = "whatsapp"     # which of the two ways to WhatsApp this is, for the record of what came and went
         self.heard_id = ""          # the id of the message this chat object was made for, so that it can be reacted to
+        self.template = template    # optional approved Meta template name to re-open a closed 24h window
+        self.template_lang = template_lang or "en"
+
+    async def mark_typing(self) -> None:
+        """Send Meta's native read receipt + typing indicator so the owner gets instant tactile feedback."""
+        if not self.heard_id:
+            return
+        try:
+            await self._http(
+                "POST",
+                self._url,
+                {
+                    "messaging_product": "whatsapp",
+                    "status": "read",
+                    "message_id": self.heard_id,
+                    "typing_indicator": {"type": "text"},
+                },
+            )
+        except Exception:
+            pass
 
     async def react(self, emoji: str) -> bool:
         """Put a reaction on the message that was just received (react.py). The other route to WhatsApp, through the
@@ -126,15 +146,84 @@ class WhatsAppChat:
         await self._post({"type": "reaction", "reaction": {"message_id": self.heard_id, "emoji": emoji}})
         return True
 
-    async def _post(self, body: dict[str, Any]) -> None:
+    async def _post(self, body: dict[str, Any], again: bool = True) -> None:
         status, data = await self._http("POST", self._url, {"messaging_product": "whatsapp", "recipient_type": "individual", "to": self._to, **body})
         if status < 300:
             self._journal.write("wa_out", route=self.route, type=str(body.get("type", ""))[:20], chars=size_of(body), id=sent_id(data))
-        if status >= 300:
-            # Most often: the 24-hour window has closed. Raised so that the caller records the reply as not delivered.
-            detail = json.dumps(data)[:300] if not isinstance(data, (bytes, str)) else str(data)[:300]
-            self._journal.write("error", where="whatsapp.send", status=status, message=detail)
-            raise RuntimeError(f"WhatsApp refused the message ({status})")
+            return
+        detail = json.dumps(data)[:300] if not isinstance(data, (bytes, str)) else str(data)[:300]
+        low = detail.lower()
+        window_closed = any(tok in low for tok in ("131047", "re-engagement", "24 hour", "outside the allowed window"))
+        if again and self.template and body.get("type") != "template" and window_closed:
+            raw_preview = str(
+                (body.get("text") or {}).get("body")
+                or ((body.get("interactive") or {}).get("body") or {}).get("text")
+                or (body.get("document") or {}).get("caption")
+                or (body.get("image") or {}).get("caption")
+                or "an update"
+            )
+            preview = " ".join(raw_preview.split())[:120] or "an update"
+            opened, _ = await self._http(
+                "POST",
+                self._url,
+                {
+                    "messaging_product": "whatsapp",
+                    "recipient_type": "individual",
+                    "to": self._to,
+                    "type": "template",
+                    "template": {
+                        "name": self.template,
+                        "language": {"code": self.template_lang},
+                        "components": [{"type": "body", "parameters": [{"type": "text", "text": preview}]}],
+                    },
+                },
+            )
+            self._journal.write("wa_out", route=self.route, type="template", ok=opened < 300)
+            if opened < 300:
+                await self._post(body, again=False)
+                return
+        # Most often: the 24-hour window has closed. Raised so that the caller records the reply as not delivered.
+        self._journal.write("error", where="whatsapp.send", status=status, message=detail)
+        raise RuntimeError(f"WhatsApp refused the message ({status})")
+
+    async def choose(self, prompt: str, options: list[tuple[str, str]], button_label: str = "Choose") -> None:
+        """Send native WhatsApp Reply Buttons (<=3) or an Interactive List Menu (4..10) for 1-tap selection."""
+        clean = [(str(oid)[:64], " ".join(str(lbl).split())) for oid, lbl in (options or []) if oid and lbl][:10]
+        if not clean:
+            await self.send(prompt)
+            return
+        body_text = (fmt.whatsapp(prompt) or prompt)[:BUTTON_BODY_LIMIT]
+        if len(clean) <= 3:
+            await self._post({
+                "type": "interactive",
+                "interactive": {
+                    "type": "button",
+                    "body": {"text": body_text},
+                    "action": {
+                        "buttons": [
+                            {"type": "reply", "reply": {"id": oid, "title": lbl[:20]}}
+                            for oid, lbl in clean
+                        ]
+                    },
+                },
+            })
+            return
+        await self._post({
+            "type": "interactive",
+            "interactive": {
+                "type": "list",
+                "body": {"text": body_text},
+                "action": {
+                    "button": button_label[:20] or "Choose",
+                    "sections": [
+                        {
+                            "title": "Options",
+                            "rows": [{"id": oid, "title": lbl[:24]} for oid, lbl in clean],
+                        }
+                    ],
+                },
+            },
+        })
 
     async def send(self, text: str) -> None:
         for part in split_message(text, TEXT_LIMIT):
@@ -197,6 +286,8 @@ class WhatsApp:
         self._unsigned, self._unsigned_logged = 0, 0.0      # unsigned posts since the last log line, and when that was
         self._late_told = 0.0
         self._phone_id, self._owner, self._secret, self._verify, self._owner_id = phone_id, digits(owner_number), app_secret, verify_token, owner_id
+        self.template: str = ""
+        self.template_lang: str = "en"
         self._seen: deque[str] = deque(maxlen=500)      # Meta retries for 36 hours, so the same message can arrive twice
         self._tasks: set[asyncio.Task] = set()
         self._ids_file, self._owner_user = ids_file, ""       # the id Meta gives the owner, learned from a delivery that also had the number
@@ -222,7 +313,10 @@ class WhatsApp:
         return bool(user) and user == self._owner_user
 
     def chat(self, to: str = "") -> WhatsAppChat:
-        return WhatsAppChat(self._http, self._phone_id, to or self._owner, self._journal)
+        return WhatsAppChat(
+            self._http, self._phone_id, to or self._owner, self._journal,
+            template=self.template, template_lang=self.template_lang,
+        )
 
     def _person(self, m: dict[str, Any]) -> tuple[int, str, Any] | None:
         """Who sent this, if they may be heard: their id, their number, and what hears them. The number comes from the
@@ -342,13 +436,21 @@ class WhatsApp:
                 chat.heard_id = str(m.get("id") or "")
                 await conv.handle(who, (m.get("text") or {}).get("body", ""), chat)
             elif kind == "interactive":
-                reply = ((m.get("interactive") or {}).get("button_reply") or {}).get("id", "")
+                inter = m.get("interactive") or {}
+                btn = inter.get("button_reply") or {}
+                lst = inter.get("list_reply") or {}
+                reply = str(btn.get("id") or lst.get("id") or "")
+                reply_title = str(btn.get("title") or lst.get("title") or "")
                 if reply.startswith("ap:") and reply.count(":") == 2:
                     _, approval_id, answer = reply.split(":")
                     line = (await conv.handle_decision(who, approval_id, True, thread=True) if answer == "t"
                             else await conv.handle_decision(who, approval_id, answer == "y"))
                     if line == "This request is no longer waiting.":
                         await chat.send(line)
+                elif reply.startswith("opt:"):
+                    chosen = reply_title or reply[4:]
+                    if chosen:
+                        await conv.handle(who, chosen, chat)
             elif kind in ("image", "document"):
                 item = m.get(kind) or {}
                 name = item.get("filename") or ("photo.jpg" if kind == "image" else "file")

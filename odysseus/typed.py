@@ -53,3 +53,14 @@ class TypedAnswers:
             return None
         self._waiting.pop()
         return approval_id, ("y" if word in YES else "n" if word in NO else "t"), first
+
+    def pending_hint(self, text: str) -> str | None:
+        """If an approval is waiting and the owner sent extra words like 'Yes for Aaryaman', clarify without approving."""
+        self._waiting = [w for w in self._waiting if self._clock() - w[3] < WAIT_S]
+        if not self._waiting:
+            return None
+        low = " ".join((text or "").lower().split())
+        if any(low.startswith(p) for p in ("yes ", "yes,", "no ", "no,", "approve ", "decline ")):
+            _aid, _th, first, _ts = self._waiting[-1]
+            return f'Still waiting for approval on: "{first}". Reply with just YES or NO.'
+        return None

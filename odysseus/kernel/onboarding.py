@@ -22,8 +22,9 @@ import re
 import secrets
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
-from typing import Any, Callable
+from datetime import datetime, timedelta
+from email.utils import parsedate_to_datetime
+from typing import Any, Awaitable, Callable
 
 from ..journal import Journal
 from .db import UnifiedDB
@@ -96,6 +97,7 @@ TRUST_TIERS: dict[int, dict[str, Any]] = {
 class LifeSweepReport:
     dropped_balls: list[dict[str, Any]] = field(default_factory=list)
     calendar_clashes: list[dict[str, Any]] = field(default_factory=list)
+    unanswered_invites: list[dict[str, Any]] = field(default_factory=list)
     subscription_alerts: list[dict[str, Any]] = field(default_factory=list)
     proposed_bundle: dict[str, Any] | None = None
     generated_at: str = ""
@@ -104,12 +106,14 @@ class LifeSweepReport:
         return {
             "dropped_balls": self.dropped_balls,
             "calendar_clashes": self.calendar_clashes,
+            "unanswered_invites": self.unanswered_invites,
             "subscription_alerts": self.subscription_alerts,
             "proposed_bundle": self.proposed_bundle,
             "generated_at": self.generated_at,
             "summary_counts": {
                 "dropped_balls": len(self.dropped_balls),
                 "calendar_clashes": len(self.calendar_clashes),
+                "unanswered_invites": len(self.unanswered_invites),
                 "subscription_alerts": len(self.subscription_alerts),
             },
         }
@@ -125,15 +129,120 @@ class LifeSweepReport:
             lines.append(f"\n**Calendar clashes ({len(self.calendar_clashes)})**")
             for c in self.calendar_clashes[:2]:
                 lines.append(f"- {c['event_a']} overlaps {c['event_b']} at {c['when']}")
+        if self.unanswered_invites:
+            lines.append(f"\n**Unanswered invites ({len(self.unanswered_invites)})**")
+            for inv in self.unanswered_invites[:3]:
+                lines.append(f"- {inv['title']} ({inv['start']}) from {inv.get('organizer') or 'organizer'}")
         if self.subscription_alerts:
             lines.append(f"\n**Recurring charges to check ({len(self.subscription_alerts)})**")
             for s in self.subscription_alerts[:2]:
                 lines.append(f"- {s['merchant']}: ${s['amount_usd']:.2f} ({s['reason']})")
-        if not (self.dropped_balls or self.calendar_clashes or self.subscription_alerts):
-            lines.append("\nAll clear — no urgent dropped balls, calendar clashes, or charge spikes found.")
+        if not (self.dropped_balls or self.calendar_clashes or self.unanswered_invites or self.subscription_alerts):
+            lines.append("\nAll clear — no urgent dropped balls, calendar clashes, unanswered invites, or charge spikes found.")
         if self.proposed_bundle:
             lines.append(f"\n**Ready 1-Tap Bundle:** {self.proposed_bundle.get('title', 'Quick cleanup')} ({len(self.proposed_bundle.get('steps', []))} step(s))")
         return "\n".join(lines)
+
+
+_AUTO_SENDER_RE = re.compile(r"(no-?reply|notifications?@|mailer-daemon|donotreply)", re.I)
+
+
+def _message_age_hours(m: dict[str, Any], now_dt: datetime) -> int:
+    raw_ms = m.get("internalDate")
+    if raw_ms is not None and str(raw_ms).isdigit():
+        ts_dt = datetime.fromtimestamp(int(raw_ms) / 1000.0)
+        return max(0, int((now_dt - ts_dt).total_seconds() // 3600))
+    raw_dt = str(m.get("messageTimestamp") or m.get("date") or "").strip()
+    if raw_dt:
+        try:
+            dt = datetime.fromisoformat(raw_dt.replace("Z", "+00:00")).replace(tzinfo=None)
+            return max(0, int((now_dt - dt).total_seconds() // 3600))
+        except ValueError:
+            pass
+        try:
+            dt = parsedate_to_datetime(raw_dt).replace(tzinfo=None)
+            return max(0, int((now_dt - dt).total_seconds() // 3600))
+        except Exception:
+            pass
+    return 0
+
+
+async def collect_live_signals(
+    apps: Any,
+    finance: Any = None,
+    *,
+    now: Callable[[], datetime] = datetime.now,
+) -> dict[str, Any]:
+    """Strictly read-only live signal collector across Gmail, Google Calendar, and Finance."""
+    now_dt = now()
+    threads: list[dict[str, Any]] = []
+    events: list[dict[str, Any]] = []
+    unanswered_invites: list[dict[str, Any]] = []
+    subscriptions: list[dict[str, Any]] = []
+
+    if apps is not None:
+        # 1. Unread primary inbox threads (skip automated noreply mailers)
+        try:
+            msgs = await apps.messages_for_code("in:inbox is:unread -category:promotions -category:social", limit=15)
+            for m in msgs or []:
+                if not isinstance(m, dict):
+                    continue
+                sender = _clean(m.get("sender") or m.get("from") or "", 120)
+                if not sender or _AUTO_SENDER_RE.search(sender):
+                    continue
+                threads.append({
+                    "id": str(m.get("threadId") or m.get("thread_id") or m.get("messageId") or m.get("id") or ""),
+                    "from": sender,
+                    "subject": _clean(m.get("subject") or "Unread thread", 120),
+                    "age_hours": _message_age_hours(m, now_dt),
+                    "needs_reply": True,
+                })
+        except Exception:
+            pass
+
+        # 2. Next 7 days calendar events (clashes + unanswered RSVPs)
+        try:
+            raw_events = await apps.events_between(now_dt, now_dt + timedelta(days=7))
+            for ev in raw_events or []:
+                if not isinstance(ev, dict):
+                    continue
+                st = (ev.get("start") or {}).get("dateTime") or (ev.get("start") or {}).get("date") or ""
+                en = (ev.get("end") or {}).get("dateTime") or (ev.get("end") or {}).get("date") or ""
+                if not (st and en):
+                    continue
+                title = _clean(ev.get("summary") or "Untitled event", 80)
+                events.append({"title": title, "start": str(st), "end": str(en)})
+                rsvp = next(
+                    (str(a.get("responseStatus") or "") for a in (ev.get("attendees") or [])
+                     if isinstance(a, dict) and a.get("self")),
+                    "",
+                )
+                if rsvp == "needsAction":
+                    org = ev.get("organizer") or {}
+                    unanswered_invites.append({
+                        "id": str(ev.get("id") or ""),
+                        "title": title,
+                        "start": str(st)[:16].replace("T", " "),
+                        "organizer": _clean(org.get("displayName") or org.get("email") or "", 80),
+                    })
+        except Exception:
+            pass
+
+    if finance is not None and hasattr(finance, "subscriptions_summary"):
+        try:
+            sub_fn = finance.subscriptions_summary
+            found = await sub_fn() if hasattr(sub_fn, "__call__") and hasattr(sub_fn, "__await__") else sub_fn()
+            if isinstance(found, list):
+                subscriptions.extend(found[:10])
+        except Exception:
+            pass
+
+    return {
+        "threads": threads,
+        "events": events,
+        "unanswered_invites": unanswered_invites,
+        "subscriptions": subscriptions,
+    }
 
 
 def _clean(val: Any, limit: int = 200) -> str:
@@ -151,6 +260,7 @@ class OnboardingConcierge:
         tenant_id: str = "owner",
         bundles: Any = None,
         signal_collector: Callable[[str], dict[str, Any]] | None = None,
+        async_signal_collector: Callable[[str], Awaitable[dict[str, Any]]] | None = None,
         public_url: str = "",
         now: Callable[[], datetime] = datetime.now,
     ):
@@ -159,6 +269,7 @@ class OnboardingConcierge:
         self._default_tenant = str(tenant_id)
         self._bundles = bundles
         self._signal_collector = signal_collector
+        self._async_signal_collector = async_signal_collector
         self._public_url = str(public_url or "").rstrip("/")
         self._now = now
         self._meet_hits: dict[str, list[float]] = {}   # per-handle rate limit window
@@ -268,6 +379,19 @@ class OnboardingConcierge:
 
     # --- 60-Second Read-Only Life Sweep ----------------------------------------------------------
 
+    async def run_life_sweep_async(
+        self,
+        *,
+        tenant_id: str | None = None,
+        signals: dict[str, Any] | None = None,
+    ) -> LifeSweepReport:
+        """Async entry point used by Telegram/WhatsApp `/sweep` to collect live read-only Gmail/Calendar signals."""
+        tid = str(tenant_id or self._default_tenant)
+        data = signals
+        if data is None and self._async_signal_collector is not None:
+            data = await self._async_signal_collector(tid)
+        return self.run_life_sweep(tenant_id=tid, signals=data)
+
     def run_life_sweep(
         self,
         *,
@@ -310,6 +434,18 @@ class OnboardingConcierge:
                 })
         clashes = clashes[:3]
 
+        # 2b. Unanswered calendar invitations (RSVP needsAction)
+        unanswered_invites = [
+            {
+                "id": _clean(inv.get("id") or "", 64),
+                "title": _clean(inv.get("title") or "Meeting", 80),
+                "start": _clean(inv.get("start") or "", 40),
+                "organizer": _clean(inv.get("organizer") or "", 80),
+            }
+            for inv in (data.get("unanswered_invites") or [])
+            if isinstance(inv, dict) and inv.get("title")
+        ][:3]
+
         # 3. Recurring charge / subscription spikes (>= 15% increase or flagged unused)
         sub_alerts: list[dict[str, Any]] = []
         for sub in (data.get("subscriptions") or []):
@@ -350,6 +486,14 @@ class OnboardingConcierge:
                 "summary": f"Propose clean slot to resolve overlap ({c0['event_a']} / {c0['event_b']})",
                 "description": f"Propose clean slot to resolve overlap between {c0['event_a']} and {c0['event_b']}",
             })
+        if unanswered_invites and len(steps) < 4:
+            inv0 = unanswered_invites[0]
+            steps.append({
+                "tool": "goal_create",
+                "arguments": {"title": f"RSVP to {inv0['title']}", "objective": f"Confirm attendance for {inv0['title']} ({inv0['start']})"},
+                "summary": f"Review and RSVP to '{inv0['title']}' ({inv0['start']})",
+                "description": f"Review and RSVP to '{inv0['title']}' ({inv0['start']})",
+            })
         if sub_alerts:
             s0 = sub_alerts[0]
             steps.append({
@@ -373,6 +517,7 @@ class OnboardingConcierge:
         report = LifeSweepReport(
             dropped_balls=dropped,
             calendar_clashes=clashes,
+            unanswered_invites=unanswered_invites,
             subscription_alerts=sub_alerts,
             proposed_bundle=proposed_bundle,
             generated_at=self._stamp(),
