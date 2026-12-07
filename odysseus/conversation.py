@@ -1154,7 +1154,9 @@ class Conversation:
         lines = "\n\n".join(f"The owner said: {said}\nYou replied: {reply}" for said, reply in self._recent)
         return ("EARLIER IN THIS CONVERSATION\nAfter a pause the program began a new conversation to keep it short. These are the last "
                 "exchanges of the old one, cut where long. Anything older is gone unless it was saved to memory; if the owner refers to "
-                "something you cannot see here, say so and ask, or look it up again.\n\n" + lines + "\nEND\n\n")
+                "something you cannot see here, say so and ask, or look it up again. Every one of them has been answered already, by the "
+                "reply shown under it: they are here so that what the owner says next makes sense. Do not answer any of them again. "
+                "Answer the owner's new message, and only that.\n\n" + lines + "\nEND\n\n")
 
     @staticmethod
     def _words(prompt: str) -> str:

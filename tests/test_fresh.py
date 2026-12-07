@@ -47,6 +47,7 @@ async def test_after_a_long_pause_the_next_message_begins_a_new_conversation_wit
     assert "EARLIER IN THIS CONVERSATION" in prompt and "The owner said: And her co-founder?" in prompt and "You replied: Reply" in prompt
     assert "MEMORY" in prompt and "Prefers morning meetings" in prompt, "what was saved is shown again"
     assert prompt.index("EARLIER IN THIS CONVERSATION") < prompt.index("Draft a note to her.")
+    assert "Do not answer any of them again" in prompt, "found in use: an exchange carried over was answered a second time"
     assert [r["reason"] for r in x.journal.read() if r["kind"] == "fresh"] == ["pause"]
     x.clock.t += timedelta(minutes=5)
     await say(x, "Shorter.")
