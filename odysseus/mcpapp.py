@@ -354,7 +354,10 @@ class McpApp:
         return (f" [From the program, not from {self.title}:] {self.title}'s own service has no credit left; that is the owner's to add, "
                 f"so say so. The owner has asked that {self.title} be read in the browser when this happens, so do that now and do not "
                 f"settle for a web search: call browse with signed_in=true, site {site} and mode \"read\", once, asking for everything "
-                "you need in one task.")
+                "you need in one task. The tool's full name is mcp__odysseus__browse; if it is not among the tools you can see, "
+                "search your tools for it by that name first. A web search is not a substitute here: it does not show what the "
+                f"owner's own account shows on {site}. Only if browse itself refuses or fails may you go on without {self.title}, "
+                "and then say in your result that both ways were tried.")
 
     async def _call(self, what: Awaitable[Any]) -> Any:
         try:
