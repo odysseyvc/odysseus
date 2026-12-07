@@ -14,3 +14,4 @@ scripts/
 __pycache__/
 *.pyc
 skills-lock.json
+!scripts/doctor.py
