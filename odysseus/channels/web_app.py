@@ -116,6 +116,7 @@ WEB_HTML = r"""<!doctype html>
       <div id="feed"></div>
       <form id="composer">
         <button id="micBtn" type="button" title="Live Voice Mode">Mic</button>
+        <button id="visionBtn" type="button" title="Share Screen / Camera Frame" style="background:#334155;color:#fff;border:none;border-radius:8px;padding:10px 10px;cursor:pointer">Eye</button>
         <input id="input" placeholder="Message Odysseus..." autocomplete="off">
         <button id="stopBtn" type="button" title="Stop current task">Stop</button>
         <button id="sendBtn" type="submit">Send</button>
@@ -228,6 +229,18 @@ $('micBtn').onclick=async()=>{
   rec.onend=()=>{ if(voiceMode){ $('micBtn').classList.remove('live'); $('micBtn').textContent='Mic'; voiceMode=false; } };
   rec.start();
 };
+$('visionBtn').onclick=async()=>{
+  try{
+    const stream=await (navigator.mediaDevices.getDisplayMedia ? navigator.mediaDevices.getDisplayMedia({video:true}) : navigator.mediaDevices.getUserMedia({video:true}));
+    const v=document.createElement('video'); v.srcObject=stream; await v.play();
+    const c=document.createElement('canvas'); c.width=Math.min(1280,v.videoWidth||1280); c.height=Math.round(c.width*(v.videoHeight||720)/(v.videoWidth||1280));
+    c.getContext('2d').drawImage(v,0,0,c.width,c.height);
+    stream.getTracks().forEach(t=>t.stop());
+    const b64=c.toDataURL('image/png').split(',')[1];
+    const prompt=$('input').value.trim()||'Look at my screen/camera frame and help me with what is shown.';
+    if(ws&&ws.readyState===1){ addMsg('user','[Shared live screen/camera frame] '+prompt); ws.send(JSON.stringify({type:'vision_frame',image_b64:b64,prompt})); $('input').value=''; }
+  }catch(e){ addMsg('sys','Screen/camera capture cancelled or unavailable.'); }
+};
 async function boot(){
   if(await refreshStatus()){
     $('login').style.display='none'; $('shell').style.display='flex'; connect();
@@ -322,6 +335,9 @@ class WebAppChannel:
         journal: Journal,
         *,
         status_provider: Callable[[], dict[str, Any]] | None = None,
+        openai_api_key: str = "",
+        xai_api_key: str = "",
+        voice_token_minter: Callable[[str], Any] | None = None,
         clock: Callable[[], float] = time.time,
     ):
         self._token = str(token or "").strip()
@@ -329,6 +345,9 @@ class WebAppChannel:
         self._conversation = conversation
         self._journal = journal
         self._status_provider = status_provider
+        self._openai_key = openai_api_key.strip()
+        self._xai_key = xai_api_key.strip()
+        self._voice_minter = voice_token_minter
         self._clock = clock
         self._sessions: dict[str, float] = {}     # sha256(session_cookie) -> expires_at
         self._sockets: set[Any] = set()
@@ -420,6 +439,29 @@ class WebAppChannel:
         from aiohttp import web
         if not self.is_authenticated(request):
             return web.Response(status=401, text="unauthorized")
+        # Mint an ephemeral WebRTC Realtime Voice token when OpenAI/xAI voice keys are configured.
+        if self._voice_minter is not None:
+            minted = await self._voice_minter("openai" if self._openai_key else "xai")
+            return web.json_response(minted, headers={"Cache-Control": "no-store"})
+        if self._openai_key:
+            try:
+                import httpx
+                async with httpx.AsyncClient(timeout=15.0) as client:
+                    r = await client.post(
+                        "https://api.openai.com/v1/realtime/sessions",
+                        headers={"Authorization": f"Bearer {self._openai_key}", "Content-Type": "application/json"},
+                        json={"model": "gpt-4o-realtime-preview", "voice": "verse"},
+                    )
+                    if r.status_code < 400:
+                        data = r.json()
+                        secret = (data.get("client_secret") or {}).get("value") or ""
+                        if secret:
+                            return web.json_response(
+                                {"mode": "webrtc_realtime", "provider": "openai", "ephemeral_token": secret, "realtime_ready": True},
+                                headers={"Cache-Control": "no-store"},
+                            )
+            except Exception as e:
+                self._journal.write("web_app", action="voice_mint_fallback", error=type(e).__name__)
         return web.json_response(
             {"mode": "browser_speech", "ws_url": "/app/ws", "realtime_ready": True},
             headers={"Cache-Control": "no-store"},
@@ -450,6 +492,20 @@ class WebAppChannel:
                         task = asyncio.create_task(self._conversation.handle(self._owner_id, text, self._chat))
                         self._tasks.add(task)
                         task.add_done_callback(self._tasks.discard)
+                elif mtype == "vision_frame":
+                    b64 = str(data.get("image_b64") or "")
+                    prompt = str(data.get("prompt") or "Describe what is on screen and help me.").strip()[:1000]
+                    if b64:
+                        try:
+                            raw_img = base64.b64decode(b64)
+                        except Exception:
+                            raw_img = b""
+                        if raw_img and len(raw_img) <= 4 * 1024 * 1024:
+                            task = asyncio.create_task(
+                                self._conversation.handle(self._owner_id, prompt, self._chat, images=[("image/png", raw_img)])
+                            )
+                            self._tasks.add(task)
+                            task.add_done_callback(self._tasks.discard)
                 elif mtype == "decision":
                     aid = str(data.get("approval_id") or "")
                     approved = bool(data.get("approved"))

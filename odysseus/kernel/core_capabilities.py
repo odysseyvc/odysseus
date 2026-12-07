@@ -25,6 +25,10 @@ def build_sota_registry(
     swarm: Any = None,
     knowledge: Any = None,
     canvas_sink: Any = None,
+    bundles: Any = None,
+    anticipation: Any = None,
+    evolution: Any = None,
+    a2a: Any = None,
     tainted_fn: Any = None,
 ) -> CapabilityRegistry:
     """Assemble all active Core SOTA Capabilities into one audited CapabilityRegistry."""
@@ -221,6 +225,18 @@ def build_sota_registry(
             handler=_canvas,
             risk=READ,
         ))
+
+    if bundles is not None:
+        bundles.register_into(reg)
+
+    if anticipation is not None:
+        anticipation.register_into(reg)
+
+    if evolution is not None:
+        evolution.register_into(reg)
+
+    if a2a is not None:
+        a2a.register_into(reg)
 
     reg.audit()
     return reg

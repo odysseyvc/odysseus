@@ -1,0 +1,242 @@
+"""Proactive Anticipation Engine + Adaptive Attention Budgeter (`AnticipationEngine`).
+
+Moves beyond reactive Q&A and noisy fixed crons:
+  * World-signal fusion   ingests external & internal signals (flight delays, calendar clashes,
+                          price drops, subscription hikes, overdue goals) and prepares concrete,
+                          ready-to-execute Action Proposals BEFORE the owner asks.
+  * Attention Budgeter    tracks owner approvals vs. dismissals per category in `UnifiedDB` and
+                          computes a live precision threshold + daily proactive budget so low-value
+                          categories are automatically quieted and high-signal alerts break through.
+"""
+from __future__ import annotations
+
+import json
+import secrets
+from datetime import datetime
+from typing import Any, Callable
+
+from ..journal import Journal
+from .db import UnifiedDB
+from .registry import READ, CapabilityRegistry, CapabilitySpec
+
+ANTICIPATE_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS anticipation_proposals (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    category TEXT NOT NULL,
+    urgency REAL NOT NULL,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    suggested_steps_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ant_tenant ON anticipation_proposals(tenant_id, status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS attention_stats (
+    tenant_id TEXT NOT NULL,
+    category TEXT NOT NULL,
+    approved INTEGER NOT NULL DEFAULT 0,
+    dismissed INTEGER NOT NULL DEFAULT 0,
+    snoozed INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (tenant_id, category)
+);
+"""
+
+
+def _ok(text: str) -> dict[str, Any]:
+    return {"content": [{"type": "text", "text": text}]}
+
+
+def _err(text: str) -> dict[str, Any]:
+    return {"content": [{"type": "text", "text": text}], "is_error": True}
+
+
+class AnticipationEngine:
+    """Evaluates proactive signals against an adaptive per-category Attention Budgeter."""
+
+    def __init__(
+        self,
+        db: UnifiedDB,
+        tenant_id: str,
+        journal: Journal,
+        *,
+        daily_cap: int = 5,
+        quiet_hours: tuple[int, int] = (23, 7),
+        now: Callable[[], datetime] = datetime.now,
+    ):
+        self._db = db
+        self._tid = str(tenant_id)
+        self._journal = journal
+        self._daily_cap = max(1, int(daily_cap))
+        self._quiet_hours = quiet_hours
+        self._now = now
+        with self._db._lock:
+            self._db._conn.executescript(ANTICIPATE_SCHEMA_SQL)
+            self._db._conn.commit()
+
+    def _stamp(self) -> str:
+        return self._now().replace(microsecond=0).isoformat()
+
+    def _in_quiet_hours(self) -> bool:
+        start_h, end_h = self._quiet_hours
+        h = self._now().hour
+        if start_h > end_h:
+            return h >= start_h or h < end_h
+        return start_h <= h < end_h
+
+    def category_threshold(self, category: str) -> float:
+        """Adaptive urgency threshold (0.45..0.95) derived from owner approve/dismiss history.
+
+        Uses Beta(2 + approved, 2 + dismissed) posterior mean precision:
+          - High approval rate -> low threshold (surface proactively)
+          - Repeated dismissals -> high threshold (suppress noise unless critical)
+        """
+        cat = str(category or "general").strip().lower()
+        with self._db._lock:
+            row = self._db._conn.execute(
+                "SELECT approved, dismissed FROM attention_stats WHERE tenant_id = ? AND category = ?",
+                (self._tid, cat),
+            ).fetchone()
+        app = int(row["approved"]) if row else 0
+        dis = int(row["dismissed"]) if row else 0
+        precision = (2.0 + app) / (4.0 + app + dis)
+        # Map precision [0.1..0.9] -> threshold [0.95..0.45]
+        return round(max(0.45, min(0.95, 1.05 - 0.65 * precision)), 3)
+
+    def _sent_today(self) -> int:
+        today = self._now().date().isoformat()
+        with self._db._lock:
+            row = self._db._conn.execute(
+                "SELECT COUNT(*) AS c FROM anticipation_proposals WHERE tenant_id = ? AND status != 'suppressed' AND created_at LIKE ?",
+                (self._tid, f"{today}%"),
+            ).fetchone()
+        return int(row["c"]) if row else 0
+
+    def evaluate_signal(
+        self,
+        category: str,
+        title: str,
+        summary: str,
+        *,
+        urgency: float = 0.7,
+        suggested_steps: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Score an incoming world signal against the Attention Budgeter; returns proposal with status pending|suppressed."""
+        cat = str(category or "general").strip().lower()[:40]
+        urg = max(0.0, min(1.0, float(urgency)))
+        threshold = self.category_threshold(cat)
+        sent = self._sent_today()
+        quiet = self._in_quiet_hours() and urg < 0.95
+
+        suppress_reason = ""
+        if quiet:
+            suppress_reason = "quiet_hours"
+        elif sent >= self._daily_cap and urg < 0.95:
+            suppress_reason = "daily_cap"
+        elif urg < threshold:
+            suppress_reason = f"below_threshold({urg:.2f}<{threshold:.2f})"
+
+        pid = "ant_" + secrets.token_hex(4)
+        ts = self._stamp()
+        status = "suppressed" if suppress_reason else "pending"
+        with self._db._lock:
+            self._db._conn.execute(
+                "INSERT INTO anticipation_proposals(id, tenant_id, category, urgency, title, summary, suggested_steps_json, status, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (pid, self._tid, cat, urg, title[:160], summary[:500], json.dumps(suggested_steps or [], ensure_ascii=False), status, ts, ts),
+            )
+            self._db._conn.commit()
+        self._journal.write("anticipation", id=pid, category=cat, urgency=urg, status=status, reason=suppress_reason)
+        return {
+            "id": pid,
+            "category": cat,
+            "urgency": urg,
+            "threshold": threshold,
+            "title": title[:160],
+            "summary": summary[:500],
+            "suggested_steps": suggested_steps or [],
+            "status": status,
+            "suppress_reason": suppress_reason,
+        }
+
+    def record_feedback(self, proposal_id: str, verdict: str) -> dict[str, Any]:
+        v = str(verdict or "").strip().lower()
+        if v not in ("approved", "dismissed", "snoozed"):
+            raise ValueError("verdict must be approved, dismissed, or snoozed.")
+        with self._db._lock:
+            row = self._db._conn.execute(
+                "SELECT category FROM anticipation_proposals WHERE id = ? AND tenant_id = ?",
+                (str(proposal_id or "").strip(), self._tid),
+            ).fetchone()
+            if row is None:
+                raise ValueError(f"No anticipation proposal with id {proposal_id!r}.")
+            cat = row["category"]
+            self._db._conn.execute(
+                "UPDATE anticipation_proposals SET status = ?, updated_at = ? WHERE id = ? AND tenant_id = ?",
+                (v, self._stamp(), proposal_id, self._tid),
+            )
+            self._db._conn.execute(
+                "INSERT INTO attention_stats(tenant_id, category, approved, dismissed, snoozed) VALUES (?, ?, 0, 0, 0) "
+                "ON CONFLICT(tenant_id, category) DO NOTHING",
+                (self._tid, cat),
+            )
+            self._db._conn.execute(
+                f"UPDATE attention_stats SET {v} = {v} + 1 WHERE tenant_id = ? AND category = ?",
+                (self._tid, cat),
+            )
+            self._db._conn.commit()
+        new_thresh = self.category_threshold(cat)
+        self._journal.write("anticipation_feedback", id=proposal_id, category=cat, verdict=v, new_threshold=new_thresh)
+        return {"id": proposal_id, "category": cat, "verdict": v, "new_threshold": new_thresh}
+
+    def pending_digest(self) -> list[dict[str, Any]]:
+        with self._db._lock:
+            rows = self._db._conn.execute(
+                "SELECT * FROM anticipation_proposals WHERE tenant_id = ? AND status = 'pending' ORDER BY urgency DESC, created_at DESC LIMIT 10",
+                (self._tid,),
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["suggested_steps"] = json.loads(d.pop("suggested_steps_json") or "[]")
+            out.append(d)
+        return out
+
+    def register_into(self, registry: CapabilityRegistry) -> None:
+        async def _digest(args: dict[str, Any]) -> dict[str, Any]:
+            items = self.pending_digest()
+            if not items:
+                return _ok("No pending anticipatory proposals right now.")
+            lines = [f"[{p['id']}] ({p['category']}, urgency={p['urgency']:.2f}) {p['title']}: {p['summary']}" for p in items]
+            return _ok("\n".join(lines))
+
+        async def _feedback(args: dict[str, Any]) -> dict[str, Any]:
+            try:
+                res = self.record_feedback(str(args.get("proposal_id") or ""), str(args.get("verdict") or ""))
+            except ValueError as e:
+                return _err(str(e))
+            return _ok(f"Recorded `{res['verdict']}` for {res['id']}. Category `{res['category']}` urgency threshold is now {res['new_threshold']:.2f}.")
+
+        registry.register(CapabilitySpec(
+            name="anticipation_digest",
+            description="List pending proactive anticipatory proposals surfaced by the Attention Budgeter.",
+            schema={"type": "object", "properties": {}},
+            handler=_digest,
+            risk=READ,
+        ))
+        registry.register(CapabilitySpec(
+            name="anticipation_feedback",
+            description="Record owner feedback (approved, dismissed, snoozed) on a proactive proposal so the Attention Budgeter adapts its threshold.",
+            schema={
+                "type": "object",
+                "properties": {
+                    "proposal_id": {"type": "string"},
+                    "verdict": {"type": "string", "enum": ["approved", "dismissed", "snoozed"]},
+                },
+                "required": ["proposal_id", "verdict"],
+            },
+            handler=_feedback,
+            risk=READ,
+        ))

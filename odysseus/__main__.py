@@ -535,6 +535,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     # Native Persistent Playwright Browser, Parallel Specialist Swarm, Temporal Knowledge Graph).
     goals = toolsmith = model_router = studio = phone_concierge = finance_desk = companion_bridge = None
     native_browser = subagent_swarm = knowledge_graph = None
+    action_bundles = anticipation_engine = evolution_engine = a2a_hub = None
     web_app_box: dict[str, Any] = {}
     unified_db = getattr(shared, "db", None)
     if not firm:
@@ -710,6 +711,26 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
         subagent_swarm = swarm_mod.SubagentSwarm(journal, _swarm_worker, taint=gate.taint)
         instructions += "\n\n" + swarm_mod.PROMPT
 
+        from .kernel import a2a as a2a_mod
+        from .kernel import anticipate as ant_mod
+        from .kernel import bundles as bnd_mod
+        from .kernel import evolve as evo_mod
+
+        anticipation_engine = ant_mod.AnticipationEngine(unified_db, str(settings.owner_id), journal, now=now)
+        evolution_engine = evo_mod.EvolutionEngine(unified_db, str(settings.owner_id), journal, skill_store=skills, now=now)
+        action_bundles = bnd_mod.ActionBundleEngine(unified_db, str(settings.owner_id), journal, now=now)
+        instructions += "\n\n" + bnd_mod.PROMPT
+
+        if host:
+            a2a_hub = a2a_mod.A2AHub(
+                settings.data_dir / "a2a_ed25519.pem",
+                journal,
+                public_url=settings.public_url,
+            )
+            if getattr(getattr(shared, "door", None), "listening", False):
+                me.closers.append(a2a_hub.attach(shared.door))
+            instructions += "\n\n" + a2a_mod.PROMPT
+
         # Bind Lock 1 rules declaratively via the v2 Two-Lock Security Kernel (audited at startup).
         from .kernel.core_capabilities import build_sota_registry
         sota_registry = build_sota_registry(
@@ -717,8 +738,20 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
             phone=phone_concierge, finance=finance_desk, companion=companion_bridge,
             native_browser=native_browser, swarm=subagent_swarm, knowledge=knowledge_graph,
             canvas_sink=(lambda title, html: web_app_box["web"].chat().canvas(title, html)) if (host and settings.web_token) else None,
+            bundles=action_bundles, anticipation=anticipation_engine, evolution=evolution_engine, a2a=a2a_hub,
             tainted_fn=lambda text: _after_reading(gate.taint, text),
         )
+        # Wire bundle executor directly to registered capability handlers so approved bundles execute cleanly.
+        reg_handlers = {spec.name: spec.handler for spec in sota_registry.all()}
+
+        async def _exec_bundle_step(tname: str, targs: dict) -> tuple[bool, str]:
+            fn = reg_handlers.get(tname)
+            if fn is None:
+                return False, f"Tool {tname!r} is not available in the bundle executor."
+            out = await fn(targs)
+            txt = "\n".join(str(c.get("text", "")) for c in (out.get("content") or []) if isinstance(c, dict))
+            return (not bool(out.get("is_error"))), txt
+        action_bundles._executor = _exec_bundle_step
         sota_registry.bind(gate, register_rules=True)
 
     def research_for(who: dict):
@@ -739,6 +772,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                                 phone=phone_concierge, finance=finance_desk, companion=companion_bridge,
                                 native_browser=native_browser, swarm=subagent_swarm, knowledge=knowledge_graph,
                                 canvas_sink=(lambda title, html: web_app_box["web"].chat().canvas(title, html)) if (host and settings.web_token) else None,
+                                bundles=action_bundles, anticipation=anticipation_engine, evolution=evolution_engine, a2a=a2a_hub,
                                 include_round_maths=vc_on)
 
     shared_db = unified_db
@@ -831,6 +865,8 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
             settings.owner_id,
             conversation,
             journal,
+            openai_api_key=settings.openai_api_key,
+            xai_api_key=settings.xai_api_key,
             status_provider=lambda: {
                 "runtime": settings.runtime,
                 "model": settings.model,

@@ -1,6 +1,10 @@
-"""Odysseus v2 Kernel: Declarative Two-Lock Security Registry, Stateless Streaming Runtime, Hybrid DB, Workflows, Persistent Browser, Parallel Swarm, Knowledge Graph, and Packs."""
+"""Odysseus v2 Kernel: Declarative Two-Lock Security Registry, Stateless Streaming Runtime, Hybrid DB, Workflows, Persistent Browser, Parallel Swarm, Knowledge Graph, Action Bundles, Anticipation, Self-Evolution, Federated A2A, and Packs."""
+from .a2a import A2AHub, verify_ed25519_envelope
+from .anticipate import AnticipationEngine
 from .browser_engine import BrowserDriver, BrowserEngineError, NativeBrowserEngine, PageSnapshot, PlaywrightDriver, detect_human_gate, validate_public_url
+from .bundles import ActionBundleEngine, bundle_digest
 from .db import UnifiedDB, cosine_sim, hash_embed
+from .evolve import EvolutionEngine
 from .knowledge import KnowledgeGraph
 from .packs import Pack, PackBundle, PackContext, PackManager
 from .registry import CHANGE, REACH, READ, CapabilityRegistry, CapabilitySpec, KernelSecurityError
@@ -40,4 +44,10 @@ __all__ = [
     "SubagentSwarm",
     "SwarmTask",
     "KnowledgeGraph",
+    "ActionBundleEngine",
+    "bundle_digest",
+    "AnticipationEngine",
+    "EvolutionEngine",
+    "A2AHub",
+    "verify_ed25519_envelope",
 ]
