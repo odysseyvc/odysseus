@@ -163,6 +163,8 @@ class Settings:
     companion_token: str = ""
     # Opt-in vertical packs (e.g. "vc", "reading"). Empty by default: pure horizontal personal AI OS.
     packs: tuple[str, ...] = ()
+    # Agent runtime engine: "sdk" (ClaudeSDKClient subprocess) or "stateless" (v2 zero-subprocess async multi-model + UnifiedDB).
+    runtime: str = "sdk"
 
 
 def imessage_on(s: Settings) -> bool:
@@ -316,7 +318,8 @@ def load(env: Mapping[str, str] | None = None, env_file: Path = Path(".env")) ->
         reading_branch=merged.get("ODYSSEUS_READING_BRANCH", "").strip() or "main",
         review_at=(merged.get("ODYSSEUS_REVIEW_AT", "") or "08:00").strip().lower(),
         reading_studio=merged.get("ODYSSEUS_READING_STUDIO", "").strip(),
-        people_max=max(1, min(50, int(merged.get("ODYSSEUS_PEOPLE_MAX", "") or 10))),
+        people_max=max(1, min(1000 if merged.get("ODYSSEUS_RUNTIME", "").strip().lower() == "stateless" else 50,
+                              int(merged.get("ODYSSEUS_PEOPLE_MAX", "") or 10))),
         park_after_min=max(0, int(merged.get("ODYSSEUS_PARK_AFTER_MIN", "") or 15)),
         member_daily_usd=0.0,
         xai_api_key=merged.get("XAI_API_KEY", "").strip(),
@@ -343,4 +346,5 @@ def load(env: Mapping[str, str] | None = None, env_file: Path = Path(".env")) ->
         plaid_env=merged.get("PLAID_ENV", "production").strip().lower() or "production",
         companion_token=merged.get("ODYSSEUS_COMPANION_TOKEN", "").strip(),
         packs=tuple(p.strip().lower() for p in merged.get("ODYSSEUS_PACKS", "").split(",") if p.strip()),
+        runtime=(lambda r: r if r in ("sdk", "stateless") else "sdk")(merged.get("ODYSSEUS_RUNTIME", "sdk").strip().lower()),
     )

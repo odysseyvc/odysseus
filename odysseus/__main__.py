@@ -688,9 +688,24 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                                 phone=phone_concierge, finance=finance_desk, companion=companion_bridge,
                                 include_round_maths=vc_on)
 
+    shared_db = None
+    if getattr(settings, "runtime", "sdk") == "stateless":
+        from .kernel.db import UnifiedDB
+        shared_db = getattr(shared, "db", None)
+        if shared_db is None:
+            shared_db = UnifiedDB(settings.data_dir / "odysseus.db", now=now)
+            me.closers.append(shared_db.close)
+
     def agent_for_a_conversation(**more):
         who: dict = {}
-        who["agent"] = AgentRunner(settings, journal, tools_for_a_conversation(who), gate=gate, system_prompt=instructions, **more)
+        if getattr(settings, "runtime", "sdk") == "stateless":
+            from .kernel.runtime import StatelessAgentRunner
+            who["agent"] = StatelessAgentRunner(
+                settings, journal, tools_for_a_conversation(who), gate=gate,
+                system_prompt=instructions, db=shared_db, tenant_id=str(settings.owner_id), **more,
+            )
+        else:
+            who["agent"] = AgentRunner(settings, journal, tools_for_a_conversation(who), gate=gate, system_prompt=instructions, **more)
         return who["agent"]
     runner = agent_for_a_conversation(persist=True)
     # More agents with the same tools, the same instructions and the same gate, each for one job at a time in the background:

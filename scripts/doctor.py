@@ -36,7 +36,7 @@ def audit_config(settings: Settings) -> list[tuple[str, str, str]]:
     rows: list[tuple[str, str, str]] = [
         ("Core: Telegram + Anthropic + Exa", "OK", f"model={settings.model}, data_dir={settings.data_dir}"),
         ("Core: Architecture & Vertical Packs", "OK",
-         f"mode={'pure horizontal OS (no vertical bloat)' if not settings.packs else 'packs=' + ','.join(settings.packs)}"),
+         f"runtime={settings.runtime}, mode={'pure horizontal OS (no vertical bloat)' if not settings.packs else 'packs=' + ','.join(settings.packs)}"),
         ("Sprint 1: Multi-day Goals (goals.py)", "OK", "always enabled (atomic 0o600 persistence + auto-wake)"),
         ("Sprint 1: Dynamic Toolsmith (toolsmith.py)", "OK" if settings.e2b_api_key else "WARN",
          f"sandbox={'E2B ' + _mask(settings.e2b_api_key) if settings.e2b_api_key else 'E2B_API_KEY not set (custom tools need sandbox to execute)'}"),
