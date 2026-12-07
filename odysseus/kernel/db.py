@@ -243,6 +243,17 @@ class UnifiedDB:
                 out.append({"role": r["role"], "content": content})
             return out
 
+    def replace_messages(self, tenant_id: str, session_id: str, messages: list[dict[str, Any]]) -> None:
+        """Put these messages in place of everything saved for the conversation, in this order, in one transaction."""
+        ts = self._stamp()
+        with self._lock:
+            self._conn.execute("DELETE FROM messages WHERE session_id = ? AND tenant_id = ?", (session_id, str(tenant_id)))
+            self._conn.executemany(
+                "INSERT INTO messages(session_id, tenant_id, role, content_json, tokens, created_at) VALUES (?, ?, ?, ?, 0, ?)",
+                [(session_id, str(tenant_id), str(m.get("role")), json.dumps(m.get("content"), ensure_ascii=False), ts) for m in messages],
+            )
+            self._conn.commit()
+
     def compact_session(self, tenant_id: str, session_id: str, keep_last: int = 12, summary: str = "") -> int:
         """Trim older messages while preserving recent context and an optional compaction summary."""
         with self._lock:

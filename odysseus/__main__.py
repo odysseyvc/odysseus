@@ -894,13 +894,13 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
             public_url=settings.public_url,
             connections_provider=lambda: [
                 {"name": "Telegram", "connected": True, "detail": "Primary chat channel"},
-                {"name": "Gmail & Calendar", "connected": bool(settings.composio_api_key), "detail": "Composio OAuth" if settings.composio_api_key else "Set COMPOSIO_API_KEY"},
-                {"name": "Native Playwright", "connected": native_browser is not None, "detail": "Persistent browser + takeover"},
-                {"name": "Phone Concierge", "connected": bool(phone_concierge and phone_concierge.offered), "detail": "Vapi / Twilio voice calls"},
-                {"name": "Virtual Cards & Plaid", "connected": bool(finance_desk and finance_desk.offered), "detail": f"Max cap ${settings.max_card_usd:.0f}"},
+                {"name": "Gmail & Calendar", "connected": bool(settings.composio_api_key), "detail": "Signed in" if settings.composio_api_key else "Not connected yet"},
+                {"name": "Built-in browser", "connected": native_browser is not None, "detail": "Persistent browser + takeover"},
+                {"name": "Phone Concierge", "connected": bool(phone_concierge and phone_concierge.offered), "detail": "Voice calls"},
+                {"name": "Cards & bank data", "connected": bool(finance_desk and finance_desk.offered), "detail": f"Max cap ${settings.max_card_usd:.0f}"},
                 {"name": "Local Companion", "connected": bool(companion_bridge and companion_bridge.offered), "detail": f"{len(getattr(companion_bridge, '_devices', {}))} device(s) paired"},
                 {"name": "Federated A2A", "connected": a2a_hub is not None, "detail": "Ed25519 /.well-known/agent.json"},
-                {"name": "Web Voice & Vision", "connected": True, "detail": "OpenAI Realtime" if settings.openai_api_key else "Live Speech + Screen Share"},
+                {"name": "Web Voice & Vision", "connected": True, "detail": "Live Speech + Screen Share"},
             ],
             status_provider=lambda: {
                 "runtime": settings.runtime,

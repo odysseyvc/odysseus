@@ -588,7 +588,7 @@ async function refreshStatus(){
     const r=await fetch('/app/api/status',{credentials:'same-origin'});
     if(!r.ok) return false;
     const d=await r.json();
-    $('barText').textContent=`Runtime: ${d.runtime} | Today: $${Number(d.spent_usd||0).toFixed(3)} | Open goals: ${d.open_goals} | Devices: ${d.devices}`;
+    $('barText').textContent=`Runtime: ${d.runtime} | Open goals: ${d.open_goals} | Devices: ${d.devices}`;
     return true;
   }catch{return false;}
 }
@@ -952,7 +952,7 @@ class WebAppChannel:
         connections = self._connections_provider() if self._connections_provider is not None else [
             {"name": "Web PWA & Voice", "connected": True, "detail": "Live WebSocket + Canvas"},
             {"name": "Federated A2A", "connected": True, "detail": "Ed25519 /.well-known/agent.json"},
-            {"name": "Gmail & Calendar", "connected": False, "detail": "Connect via Composio"},
+            {"name": "Gmail & Calendar", "connected": False, "detail": "Not connected yet"},
             {"name": "Local Companion", "connected": False, "detail": "Mac / Windows desktop bridge"},
         ]
         base_url = self._public_url or "https://your-odysseus-domain"

@@ -168,7 +168,7 @@ class Settings:
     # Native Web Chat / PWA channel (/app, /app/ws). Disabled when unset.
     web_token: str = ""
     # Intent-scoped dynamic tool routing for StatelessAgentRunner (reduces prompt bloat & improves tool accuracy).
-    tool_routing: bool = True
+    tool_routing: bool = False
     # Deployment mode: "selfhost" (sovereign BYOK, default) or "managed" (multi-tenant cloud with credit metering & Stripe).
     mode: str = "selfhost"
     stripe_secret_key: str = ""
@@ -356,7 +356,11 @@ def load(env: Mapping[str, str] | None = None, env_file: Path = Path(".env")) ->
         packs=tuple(p.strip().lower() for p in merged.get("ODYSSEUS_PACKS", "").split(",") if p.strip()),
         runtime=(lambda r: r if r in ("sdk", "stateless") else "sdk")(merged.get("ODYSSEUS_RUNTIME", "sdk").strip().lower()),
         web_token=merged.get("ODYSSEUS_WEB_TOKEN", "").strip(),
-        tool_routing=merged.get("ODYSSEUS_TOOL_ROUTING", "on").strip().lower() not in ("0", "false", "no", "off"),
+        # Off unless asked for. Choosing a few tools per message changes the list of tools from one message to the next, and
+        # with the model in use that undoes two things: the model's maker ties the model's reasoning to the exact list of
+        # tools it was produced with, and the saved (cheaper) reading of the instructions is lost whenever the list changes.
+        # It also hid tools the instructions tell the model to use: live, a skill the owner had taught was never read.
+        tool_routing=merged.get("ODYSSEUS_TOOL_ROUTING", "off").strip().lower() in ("1", "true", "yes", "on"),
         mode=(lambda m: m if m in ("selfhost", "managed") else "selfhost")(merged.get("ODYSSEUS_MODE", "selfhost").strip().lower()),
         stripe_secret_key=merged.get("STRIPE_SECRET_KEY", "").strip(),
         stripe_webhook_secret=merged.get("STRIPE_WEBHOOK_SECRET", "").strip(),

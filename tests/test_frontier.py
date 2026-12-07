@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -299,7 +300,7 @@ def test_a_thinking_block_is_replayed_with_its_text_and_signature_on_the_next_me
     prov = AnthropicProvider("sk-test", http_client=FakeHttp())
     s = load(env={"TELEGRAM_BOT_TOKEN": "t", "OWNER_TELEGRAM_ID": "1", "ANTHROPIC_API_KEY": "k", "EXA_API_KEY": "e", "ODYSSEUS_DATA_DIR": str(tmp_path)})
     db = UnifiedDB(tmp_path / "db.sqlite")
-    runner = StatelessAgentRunner(s, Journal(tmp_path / "j.jsonl"), None, db=db, provider=prov)
+    runner = StatelessAgentRunner(s, Journal(tmp_path / "j.jsonl"), None, db=db, provider=prov, persist=True)
 
     async def on_text(partial: str) -> None:
         return None
@@ -332,4 +333,237 @@ def test_the_runtime_finds_the_tools_of_the_real_tool_server_and_can_call_one(tm
     out = asyncio.run(go())
     assert [t["name"] for t in runner._tool_schemas] == ["ping"] and runner._tool_schemas[0]["schema"]["properties"] == {"x": {"type": "string"}}
     assert out == {"content": [{"type": "text", "text": "pong 1"}]}, "with no tools found, the first live run could do nothing"
+    db.close()
+
+
+# --- The stateless runtime: a conversation that can always be sent again ---------------------------------------------
+
+def _settings(tmp_path: Path):
+    return load(env={"TELEGRAM_BOT_TOKEN": "t", "OWNER_TELEGRAM_ID": "1", "ANTHROPIC_API_KEY": "k", "EXA_API_KEY": "e", "ODYSSEUS_DATA_DIR": str(tmp_path)})
+
+
+class _Scripted:
+    """A model that answers from a list, and records what it was sent."""
+    def __init__(self, answers):
+        self.answers, self.sent = list(answers), []
+
+    async def complete(self, *, model, system, messages, tools, max_tokens=4096, on_delta=None):
+        from odysseus.kernel.runtime import LLMResponse, ToolCall
+        self.sent.append({"system": system, "messages": [dict(m) for m in messages], "tools": [t["name"] for t in tools], "max_tokens": max_tokens})
+        a = self.answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        if callable(a):
+            a = await a()
+        calls = [ToolCall(id=i, name=n, arguments=arg) for i, n, arg in a.get("calls", [])]
+        raw = ([{"type": "thinking", "thinking": "hm", "signature": "s"}] if a.get("thinks") else []) + ([{"type": "text", "text": a["text"]}] if a.get("text") else []) \
+            + [{"type": "tool_use", "id": c.id, "name": c.name, "input": c.arguments} for c in calls]
+        return LLMResponse(text=a.get("text", ""), tool_calls=calls, stop_reason=a.get("stop", "tool_use" if calls else "end_turn"),
+                           usage={"input_tokens": a.get("tokens", 10), "output_tokens": 5}, model="claude-opus-5-5", raw_content=raw)
+
+
+def _runner(tmp_path: Path, answers, tools=None, **settings):
+    import dataclasses
+    from odysseus.kernel.runtime import sound                      # noqa: F401  (imported so a rename fails here, loudly)
+    s = dataclasses.replace(_settings(tmp_path), **settings) if settings else _settings(tmp_path)
+    db = UnifiedDB(tmp_path / "db.sqlite")
+    model = _Scripted(answers)
+    schemas = [{"name": n, "description": n, "schema": {"type": "object"}, "handler": h} for n, h in (tools or {}).items()]
+    runner = StatelessAgentRunner(s, Journal(tmp_path / "j.jsonl"), None, db=db, provider=model, persist=True)
+    runner._tool_schemas = [{k: v for k, v in t.items() if k != "handler"} for t in schemas]
+    runner._tool_handlers = {t["name"]: t["handler"] for t in schemas}
+    return runner, model, db
+
+
+async def _quiet(_partial: str) -> None:
+    return None
+
+
+def test_a_saved_conversation_cut_anywhere_is_put_into_a_form_that_can_be_sent():
+    from odysseus.kernel.runtime import NOT_FINISHED, sound
+    use = lambda i: {"type": "tool_use", "id": i, "name": "look", "input": {}}                     # noqa: E731
+    res = lambda i: {"type": "tool_result", "tool_use_id": i, "content": "ok"}                     # noqa: E731
+    # The front was trimmed to a result whose step is gone: what happened live. It starts at what the owner said next.
+    assert sound([{"role": "user", "content": [res("a")]}, {"role": "assistant", "content": [{"type": "text", "text": "Done."}]},
+                  {"role": "user", "content": "next"}]) == [{"role": "user", "content": "next"}]
+    # A step was asked for and the task ended before it came back: the missing result is filled in, in order.
+    got = sound([{"role": "user", "content": "go"}, {"role": "assistant", "content": [use("a"), use("b")]}, {"role": "user", "content": [res("b")]},
+                 {"role": "user", "content": "and then?"}])
+    assert len(got) == 3 and got[2]["content"] == [{"type": "tool_result", "tool_use_id": "a", "content": NOT_FINISHED, "is_error": True}, res("b"),
+                                                   {"type": "text", "text": "and then?"}], "and what the owner said next joins the same turn"
+    # The same when it is the last thing saved, and when the owner spoke before any result was saved.
+    assert sound([{"role": "user", "content": "go"}, {"role": "assistant", "content": [use("a")]}])[-1]["content"][0]["tool_use_id"] == "a"
+    got = sound([{"role": "user", "content": "go"}, {"role": "assistant", "content": [use("a")]}, {"role": "user", "content": "stop that"}])
+    assert got[2]["content"][0]["content"] == NOT_FINISHED and got[2]["content"][1] == {"type": "text", "text": "stop that"}
+    # A result with no step before it is dropped, and what was said beside it is kept. A sound conversation is unchanged.
+    assert sound([{"role": "user", "content": "go"}, {"role": "assistant", "content": [{"type": "text", "text": "ok"}]},
+                  {"role": "user", "content": [res("zz"), {"type": "text", "text": "hello"}]}])[-1]["content"] == [{"type": "text", "text": "hello"}]
+    whole = [{"role": "user", "content": "go"}, {"role": "assistant", "content": [use("a")]}, {"role": "user", "content": [res("a")]},
+             {"role": "assistant", "content": [{"type": "text", "text": "Done."}]}]
+    assert sound(whole) == whole
+
+
+def test_a_conversation_saved_in_a_broken_state_is_repaired_before_it_is_sent_and_saved_repaired(tmp_path: Path):
+    runner, model, db = _runner(tmp_path, [{"text": "First."}, {"text": "Second."}])
+
+    async def go():
+        assert (await runner.run("one", _quiet)).status == "done"
+        # What the old trimming left behind: the conversation now begins with a result whose step is gone.
+        db.replace_messages(runner._tenant_id, runner.session_id, [
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "gone", "content": "x"}]},
+            {"role": "assistant", "content": [{"type": "thinking", "thinking": "t", "signature": "s"}, {"type": "text", "text": "Earlier."}]},
+            {"role": "user", "content": "kept"}, {"role": "assistant", "content": [{"type": "thinking", "thinking": "t", "signature": "s"}, {"type": "text", "text": "Yes."}]}])
+        return await runner.run("two", _quiet)
+    out = asyncio.run(go())
+    assert out.status == "done" and out.text == "Second."
+    assert model.sent[1]["messages"] == [{"role": "user", "content": "kept"}, {"role": "assistant", "content": [{"type": "text", "text": "Yes."}]},
+                                         {"role": "user", "content": "two"}], "starts at what the owner said, and without reasoning tied to what was removed"
+    assert db.load_messages(runner._tenant_id, runner.session_id)[0] == {"role": "user", "content": "kept"}, "saved repaired, so it is repaired once"
+    db.close()
+
+
+def test_stop_leaves_every_step_with_an_answer_and_abandons_a_call_to_the_model_at_once(tmp_path: Path):
+    ran: list[str] = []
+    holder: dict = {}
+
+    async def first(_a):
+        ran.append("first")
+        await holder["runner"].stop()                       # the owner says stop while the first step is under way
+        return {"content": [{"type": "text", "text": "one"}]}
+
+    async def second(_a):
+        ran.append("second")
+        return {"content": [{"type": "text", "text": "two"}]}
+
+    async def never():
+        await asyncio.sleep(30)
+
+    runner, model, db = _runner(tmp_path, [{"calls": [("a", "first", {}), ("b", "second", {})]}, {"text": "After."}, never],
+                                tools={"first": first, "second": second})
+    holder["runner"] = runner
+
+    async def go():
+        out = await runner.run("go", _quiet)
+        nxt = await runner.run("again", _quiet)
+        task = asyncio.ensure_future(runner.run("long", _quiet))
+        await asyncio.sleep(0.05)
+        began = time.monotonic()
+        assert await runner.stop() is True
+        return out, nxt, await task, time.monotonic() - began
+    out, nxt, long, took = asyncio.run(go())
+    assert out.status == "stopped" and ran == ["first"], "the step under way came back; the next one was not started"
+    results = [r for r in model.sent[1]["messages"][2]["content"] if r["type"] == "tool_result"]
+    assert [r["tool_use_id"] for r in results] == ["a", "b"] and results[1]["is_error"] is True, "both steps have an answer, so the conversation can be sent again"
+    assert nxt.status == "done" and nxt.text == "After."
+    assert long.status == "stopped" and took < 2, "a call to the model that is under way is abandoned, not waited for"
+    db.close()
+
+
+def test_a_reply_cut_off_at_its_length_limit_is_carried_on_and_a_half_arrived_step_is_not_run(tmp_path: Path):
+    from odysseus.kernel.runtime import CUT_OFF
+    runner, model, db = _runner(tmp_path, [{"text": "Part one,", "stop": "max_tokens"}, {"text": " part two."}])
+    out = asyncio.run(runner.run("write it", _quiet))
+    assert out.status == "done" and out.text == "Part one, part two.", "the owner gets the whole reply"
+    assert model.sent[1]["messages"][-1] == {"role": "user", "content": CUT_OFF} and model.sent[0]["max_tokens"] == 32_000
+    db.close()
+
+    # In the stream reader: a step whose details stopped half way is left out, where it used to be run with no details at all.
+    lines = ['data: {"type":"message_start","message":{"id":"m","model":"claude-opus-5-5","usage":{"input_tokens":1}}}',
+             'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"write","input":{}}}',
+             'data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"text\\": \\"half of"}}',
+             'data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":9}}']
+    resp = asyncio.run(AnthropicProvider("sk-test", http_client=_lines_http([lines])).complete(model="m", system="s", messages=[{"role": "user", "content": "x"}], tools=[], on_delta=_quiet))
+    assert resp.tool_calls == [] and resp.raw_content == [] and resp.stop_reason == "max_tokens"
+
+
+def _lines_http(replies, sent=None):
+    """An http client whose stream() answers with these replies in turn: a list of lines, or a status code."""
+    replies = list(replies)
+
+    class Resp:
+        def __init__(self, r):
+            self.status_code = r if isinstance(r, int) else 200
+            self._lines = [] if isinstance(r, int) else r
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def aread(self):
+            return b"busy"
+
+        async def aiter_lines(self):
+            for ln in self._lines:
+                yield ln
+
+    class Http:
+        def stream(self, method, url, headers, json):
+            if sent is not None:
+                sent.append(json)
+            return Resp(replies.pop(0))
+    return Http()
+
+
+def test_a_busy_service_is_tried_again_and_an_error_inside_the_stream_is_not_the_end_of_a_reply():
+    good = ['data: {"type":"message_start","message":{"id":"m","model":"claude-opus-5-5","usage":{"input_tokens":1}}}',
+            'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Here."}}',
+            'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}']
+    broke = good[:2] + ['data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}']
+    sent: list[dict] = []
+    prov = AnthropicProvider("sk-test", http_client=_lines_http([529, broke, good], sent), retry_pause_s=0)
+    resp = asyncio.run(prov.complete(model="claude-opus-5-5", system="s", messages=[{"role": "user", "content": "x"}], tools=[], on_delta=_quiet))
+    assert resp.text == "Here." and len(sent) == 3, "busy once, cut off once inside the stream, then answered"
+    assert sent[0]["messages"] == [{"role": "user", "content": [{"type": "text", "text": "x", "cache_control": {"type": "ephemeral"}}]}], "the end of the conversation is marked for the cheaper re-reading"
+    # Three failures on the model, then the fallback model is tried.
+    sent.clear()
+    prov = AnthropicProvider("sk-test", fallback_model="claude-sonnet-5-5", http_client=_lines_http([529, 529, 529, good], sent), retry_pause_s=0)
+    asyncio.run(prov.complete(model="claude-opus-5-5", system="s", messages=[{"role": "user", "content": "x"}], tools=[], on_delta=_quiet))
+    assert [p["model"] for p in sent] == ["claude-opus-5-5"] * 3 + ["claude-sonnet-5-5"]
+
+
+def test_a_long_conversation_becomes_notes_written_by_the_model_and_is_not_cut(tmp_path: Path):
+    from odysseus.kernel.runtime import CONDENSED
+
+    async def look(_a):
+        return {"content": [{"type": "text", "text": "found it"}]}
+    runner, model, db = _runner(tmp_path, [{"text": "Small.", "tokens": 100},
+                                           {"calls": [("a", "look", {})], "thinks": True, "tokens": 100}, {"text": "Big.", "thinks": True, "tokens": 200_000},
+                                           {"text": "The owner asked for X; it was found."}, {"text": "Next."}], tools={"look": look})
+
+    async def go():
+        a = await runner.run("one", _quiet)
+        assert runner.compacted is False and len(db.load_messages(runner._tenant_id, runner.session_id)) == 2, "a small conversation is left alone"
+        b = await runner.run("two", _quiet)
+        return a, b, await runner.run("three", _quiet)
+    a, b, c = asyncio.run(go())
+    assert (a.text, b.text, c.text) == ("Small.", "Big.", "Next.") and runner.compacted is True
+    asked = model.sent[3]
+    assert asked["tools"] == [] and "OWNER: one" in asked["messages"][0]["content"] and "ASSISTANT: Small." in asked["messages"][0]["content"]
+    sent = model.sent[4]["messages"]
+    assert len(sent) == 1 and sent[0]["content"][1] == {"type": "text", "text": "three"}, "notes, then the new message, and nothing replayed"
+    notes = sent[0]["content"][0]["text"]
+    assert notes.startswith(CONDENSED + "The owner asked for X; it was found.") and "OWNER: two" in notes and "RESULT: found it" in notes and "ASSISTANT: Big." in notes, "the last exchange rides along word for word"
+    assert [e["kind"] for e in _events(tmp_path) if e["kind"] == "compact"] == ["compact"]
+    db.close()
+
+
+def _events(tmp_path: Path):
+    import json as _json
+    return [_json.loads(ln) for ln in (tmp_path / "j.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
+
+
+def test_reasoning_refused_by_the_models_maker_is_dropped_once_and_the_task_goes_on(tmp_path: Path):
+    runner, model, db = _runner(tmp_path, [{"text": "One.", "thinks": True},
+                                           RuntimeError('Anthropic stream HTTP 400: messages.1.content.0: Invalid `signature` in `thinking` block.'),
+                                           {"text": "Two."}])
+
+    async def go():
+        await runner.run("one", _quiet)
+        return await runner.run("two", _quiet)
+    out = asyncio.run(go())
+    assert out.status == "done" and out.text == "Two."
+    assert model.sent[2]["messages"][1]["content"] == [{"type": "text", "text": "One."}]
+    assert "repaired" in [e["kind"] for e in _events(tmp_path)]
     db.close()
