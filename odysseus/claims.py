@@ -60,17 +60,17 @@ def says(kind: str, text: str) -> bool:
 
 
 def did(kind: str, rows: list[dict[str, Any]], now: float) -> bool:
-    if kind == "sent":
-        # A file handed to the owner in the chat during this task is a thing sent, and the log shows it. "I've sent the
-        # updated deck" was warned about in use, with the deck sitting in the chat just above the warning.
-        start = max((i for i, r in enumerate(rows) if r.get("kind") == "task_start"), default=-1)
-        if any(r.get("kind") == "tool" and r.get("ok") is True and int(r.get("files_out") or 0) > 0 for r in rows[start + 1:]):
-            return True
     for r in rows:
         if r.get("kind") != "tool" or r.get("ok") is not True or now - float(r.get("ts") or 0) > SAME_DAY_S:
             continue
         name = str(r.get("name") or "")
         if name in ACTS[kind] or (kind == "filed" and name == "attio_run" and r.get("action") not in (None, "read")):
+            return True
+        # A file handed to the owner in the chat is a thing sent, and the log shows it. "I've sent the updated deck" was
+        # warned about in use, with the deck sitting in the chat just above the warning. Like every other act it vouches
+        # for the day, not for the task alone: "the workbook I sent here", said of a file sent a quarter of an hour
+        # earlier in the same conversation, was warned about too, in words that named the whole day.
+        if kind == "sent" and int(r.get("files_out") or 0) > 0:
             return True
     return False
 

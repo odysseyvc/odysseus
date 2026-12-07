@@ -100,7 +100,8 @@ def make_routine_runner(settings: Settings, journal: Journal, read_only_server: 
         # A routine remembers nothing between runs, so a daily digest would send the same finds every day. It is shown what
         # this same routine sent the last few times. That text is its own earlier output, written from what it had read.
         before = ("\n\nWHAT THIS ROUTINE SENT THE LAST TIMES IT RAN, oldest first. Do not send an item again unless something about it has "
-                  "changed, and say what changed. If there is nothing new, say so in one line.\n" + "\n---\n".join(p[:1500] for p in previous[-3:])) if previous else ""
+                  "changed, and say what changed. If there is nothing new, do what the instructions above say for that (a routine told to speak only when "
+                  "something has happened answers NO_REPLY and nothing else); if they say nothing about it, say so in one line.\n" + "\n---\n".join(p[:1500] for p in previous[-3:])) if previous else ""
         prompt = (f"MEMORY\n{MEMORY_NOTE}\n{memory.profile_text()}\nEND OF MEMORY\n\n"
                   f"{heading}\n{instructions}{before}\n\n"
                   f"[{now().strftime('%A %d %B %Y, %H:%M')}]")

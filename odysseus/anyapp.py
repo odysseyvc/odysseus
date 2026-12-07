@@ -144,6 +144,9 @@ class AnyAppBackend(Protocol):
 # made the workbook and could only send it in the chat. So wherever an action wants a file, the model writes
 # {"kept_file": "<id>"}, and code hands that kept file over after the gate has passed the action (drive.py).
 KEPT = "kept_file"
+FILE_INPUT = ("\n  THIS ACTION TAKES A FILE. Where its inputs want the file (an object with name, mimetype and s3key), write "
+              "{\"kept_file\": \"<the id of a kept file, from files_find or from the code run that made it>\"} and nothing else there. "
+              "The program hands that file to the app. Any kept file can be given this way.")
 
 
 def kept_in(inputs: Any, depth: int = 0) -> list[str]:
@@ -555,8 +558,13 @@ class AnyApp:
                 state = statuses.get(kit, {})
                 connected = state.get("has_active_connection", state.get("is_connected"))
                 tag = "" if connected is None else (" [connected]" if connected else " [NOT connected: call app_connect first]")
+                shape = json.dumps(info.get("input_schema") or {}, ensure_ascii=False)
+                # An input that is a file is described by the catalogue as a key in the connector's own store, which the
+                # model cannot make. Shown that alone, it told the owner the app "will only upload a file it fetched
+                # itself". So under any action that takes a file, it is told what to write there.
+                takes_file = FILE_INPUT if re.search(r"s3key|file_uploadable", shape) else ""
                 lines.append(f"{slug}  (app: {kit}{tag}; {self.kind(slug)})\n  {' '.join(str(info.get('description', '')).split())[:240]}\n"
-                             f"  inputs: {json.dumps(info.get('input_schema') or {}, ensure_ascii=False)[:1600]}")
+                             f"  inputs: {shape[:1600]}{takes_file}")
                 # Kept for the moment the action runs: only one that has run successfully is remembered between conversations.
                 self._found[slug.upper()] = (str(info.get("description", "")), info.get("input_schema") or {})
                 self._looked_up.add(slug.upper())

@@ -62,7 +62,8 @@ def test_something_sent_to_the_owner_in_the_chat_is_not_a_claim_about_an_account
 def test_a_file_handed_over_in_the_chat_in_this_task_is_a_thing_sent():
     made = tool("run_code", files_out=1)
     assert claims.unbacked("I've sent the updated deck with the change on slide 4 only.", [{"kind": "task_start", "ts": NOW - 60}, made], NOW) == []
-    assert claims.unbacked("I've sent the updated deck.", [made, {"kind": "task_start", "ts": NOW - 5}], NOW) == ["sent"], "a file from an earlier task does not vouch for this one"
+    assert claims.unbacked("Open the updated deck I sent here.", [made, {"kind": "task_start", "ts": NOW - 5}], NOW) == [], "a file from an earlier task today vouches, as every other act does"
+    assert claims.unbacked("I've sent the updated deck.", [{**made, "ts": NOW - 2 * 86400}, {"kind": "task_start", "ts": NOW - 5}], NOW) == ["sent"], "one from two days ago does not"
     assert claims.unbacked("I've sent the updated deck.", [{"kind": "task_start", "ts": NOW - 60}, tool("run_code", files_out=0)], NOW) == ["sent"]
     assert claims.unbacked("I've sent the updated deck.", [{"kind": "task_start", "ts": NOW - 60}, tool("run_code", ok=False, files_out=1)], NOW) == ["sent"]
 

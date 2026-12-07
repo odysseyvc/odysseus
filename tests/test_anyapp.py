@@ -468,3 +468,17 @@ def test_a_thing_named_only_by_a_number_is_shown_by_the_name_the_app_itself_gave
     assert "by the name the app itself gave" not in other
     x.anyapp.end_task()
     assert "by the name" not in x.anyapp.describe({"tool": "GOOGLESHEETS_DELETE_SHEET", "arguments": {"sheet_id": 502617586}})
+
+
+async def test_an_action_that_takes_a_file_is_listed_with_how_to_give_it_a_kept_one(tmp_path):
+    x = rig(tmp_path, connected=True)
+    takes = {"type": "object", "properties": {"file_id": {"type": "string"},
+                                              "file_to_upload": {"type": "object", "file_uploadable": True,
+                                                                 "properties": {"name": {}, "mimetype": {}, "s3key": {}}}}}
+    x.backend.find = lambda task: {"results": [{"primary_tool_slugs": ["GOOGLEDRIVE_UPLOAD_UPDATE_FILE", "GOOGLEDRIVE_FIND_FILE"]}],
+                                     "tool_schemas": {"GOOGLEDRIVE_UPLOAD_UPDATE_FILE": {"description": "Replace a file's content.", "input_schema": takes},
+                                                      "GOOGLEDRIVE_FIND_FILE": {"description": "Find files.", "input_schema": SCHEMA}}}
+    out = (await x.h["app_find"]({"task": "replace the content of a file in Google Drive"}))["content"][0]["text"]
+    update, find = out.split("GOOGLEDRIVE_FIND_FILE  (")[0], out.split("GOOGLEDRIVE_FIND_FILE  (")[1]
+    assert "THIS ACTION TAKES A FILE" in update and '{"kept_file": "<the id of a kept file' in update
+    assert "THIS ACTION TAKES A FILE" not in find
