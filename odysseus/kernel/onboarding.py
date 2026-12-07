@@ -487,10 +487,12 @@ class OnboardingConcierge:
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Meet with {display} — Odysseus</title>
 <style>
+  *{{box-sizing:border-box}}
   body{{margin:0;min-height:100dvh;display:grid;place-items:center;background:#0b0e14;color:#e6edf7;font:15px/1.5 system-ui,-apple-system,sans-serif;padding:16px}}
   .box{{width:min(440px,100%);background:#131924;border:1px solid #243044;border-radius:16px;padding:24px;display:flex;flex-direction:column;gap:12px}}
   h1{{margin:0;font-size:20px}} p{{margin:0;color:#8b9bb4;font-size:14px}}
-  input,textarea{{width:100%;padding:10px 12px;border-radius:8px;border:1px solid #243044;background:#0b0e14;color:#e6edf7;font-size:14px;box-sizing:border-box}}
+  code{{white-space:nowrap;background:#0b0e14;padding:1px 5px;border-radius:4px;font-size:13px;color:#cbd5e1}}
+  input,textarea{{width:100%;padding:10px 12px;border-radius:8px;border:1px solid #243044;background:#0b0e14;color:#e6edf7;font-size:14px}}
   button{{padding:11px 16px;border:none;border-radius:9px;background:#5b8cff;color:#fff;font-weight:700;cursor:pointer}}
   .badge{{font-size:12px;color:#93c5fd;background:#1c2536;border:1px solid #243044;padding:4px 10px;border-radius:999px;align-self:flex-start}}
   .foot{{font-size:12px;color:#64748b;text-align:center;margin-top:4px}}
@@ -505,7 +507,7 @@ class OnboardingConcierge:
       <input name="email" type="email" placeholder="Your email" required>
       <input name="slot" placeholder="Preferred time (e.g. Thu 3pm IST / 10:30am CET)" required>
       <textarea name="topic" rows="2" placeholder="What should we cover?"></textarea>
-      <button type="submit">Send to {display}'s Odysseus</button>
+      <button type="submit">Send Scheduling Request</button>
     </div>
   </form>
   <div id="msg" style="font-size:13px;color:#86efac"></div>

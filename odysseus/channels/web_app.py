@@ -76,6 +76,11 @@ WEB_HTML = r"""<!doctype html>
   .card-title { font-size:12px; text-transform:uppercase; letter-spacing:0.06em; color:#93c5fd; font-weight:700; }
   .card-body { white-space:pre-wrap; font-size:14px; }
   .card-actions { display:flex; gap:8px; flex-wrap:wrap; }
+  .chip-row { display:flex; gap:6px; flex-wrap:wrap; margin-top:4px; }
+  .chip { font-size:11px; padding:3px 8px; border-radius:999px; background:#0f172a; border:1px solid #334155; color:#cbd5e1; }
+  .sec-head { font-size:12px; font-weight:700; color:#93c5fd; margin-top:6px; text-transform:uppercase; letter-spacing:0.04em; }
+  .sweep-list { margin:4px 0 0 16px; padding:0; font-size:14px; display:flex; flex-direction:column; gap:4px; }
+  .card a { color:#93c5fd; text-decoration:underline; word-break:break-all; }
   .btn-ok { background:var(--ok); color:#052e16; border:none; padding:8px 14px; border-radius:8px; font-weight:700; cursor:pointer; }
   .btn-no { background:var(--bad); color:#fff; border:none; padding:8px 14px; border-radius:8px; font-weight:700; cursor:pointer; }
   .btn-alt { background:#1e293b; color:var(--text); border:1px solid var(--border); padding:8px 12px; border-radius:8px; cursor:pointer; }
@@ -97,8 +102,8 @@ WEB_HTML = r"""<!doctype html>
 <header>
   <h1>Odysseus</h1>
   <div style="display:flex;gap:8px;align-items:center">
-    <button id="sweepBtn" class="btn-alt" style="padding:4px 10px;font-size:12px" type="button">Life Sweep</button>
-    <button id="trustBtn" class="btn-alt" style="padding:4px 10px;font-size:12px" type="button">Trust Ladder</button>
+    <button id="sweepBtn" class="btn-alt" style="display:none;padding:4px 10px;font-size:12px" type="button">Life Sweep</button>
+    <button id="trustBtn" class="btn-alt" style="display:none;padding:4px 10px;font-size:12px" type="button">Trust Ladder</button>
     <button id="canvasToggle" class="btn-alt" style="display:none;padding:4px 10px;font-size:12px" type="button">Canvas</button>
     <span id="conn" class="pill">connecting</span>
   </div>
@@ -149,13 +154,98 @@ function showCanvas(title, html){
 }
 $('canvasClose').onclick=()=>$('canvasPane').classList.remove('open');
 $('canvasToggle').onclick=()=>$('canvasPane').classList.toggle('open');
+const FLOOR_LABELS={
+  money_and_virtual_cards:'Money & Virtual Cards',
+  outbound_phone_calls:'Outbound Phone Calls',
+  external_sends_to_new_people:'New External Recipients',
+  tainted_untrusted_egress:'Untrusted Data Egress',
+};
+function fmtWhen(iso){
+  try{
+    const d=new Date(iso);
+    if(!isNaN(d.getTime())) return d.toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+  }catch{}
+  return String(iso||'');
+}
+function renderSweepCard(report){
+  const existing=$('card-life-sweep');
+  if(existing) existing.remove();
+  const card=document.createElement('div'); card.className='card'; card.id='card-life-sweep';
+  const title=document.createElement('div'); title.className='card-title'; title.textContent='60-Second Life Sweep';
+  card.appendChild(title);
+  const dropped=report.dropped_balls||[], clashes=report.calendar_clashes||[], subs=report.subscription_alerts||[];
+  const addSection=(label, items)=>{
+    if(!items.length) return;
+    const h=document.createElement('div'); h.className='sec-head'; h.textContent=label+' ('+items.length+')';
+    const ul=document.createElement('ul'); ul.className='sweep-list';
+    items.forEach(txt=>{ const li=document.createElement('li'); li.textContent=txt; ul.appendChild(li); });
+    card.append(h, ul);
+  };
+  addSection('Dropped balls', dropped.map(d=>`${d.who}: ${d.subject} (${d.age_hours}h waiting)`));
+  addSection('Calendar clashes', clashes.map(c=>`${c.event_a} overlaps ${c.event_b} · ${fmtWhen(c.when)}`));
+  addSection('Recurring charges', subs.map(s=>`${s.merchant}: $${Number(s.amount_usd).toFixed(2)} (${s.reason})`));
+  if(!dropped.length && !clashes.length && !subs.length){
+    const p=document.createElement('div'); p.className='card-body'; p.textContent='All clear — no urgent dropped balls, calendar clashes, or charge spikes found.';
+    card.appendChild(p);
+  }
+  const b=report.proposed_bundle;
+  if(b && (b.steps||[]).length){
+    const bh=document.createElement('div'); bh.className='sec-head'; bh.textContent='Ready 1-Tap Action Bundle';
+    const bd=document.createElement('div'); bd.className='card-body';
+    bd.textContent=`${b.title} (${b.steps.length} steps): ` + b.steps.map(st=>st.description||st.tool).join(' · ');
+    const acts=document.createElement('div'); acts.className='card-actions';
+    const runBtn=document.createElement('button'); runBtn.className='btn-ok';
+    runBtn.textContent=`Approve & Run Bundle (${b.steps.length} steps)`;
+    runBtn.onclick=()=>{
+      if(ws&&ws.readyState===1){
+        ws.send(JSON.stringify({type:'message',text:`Execute my proposed Action Bundle ${b.id}: ${b.title}`}));
+        runBtn.disabled=true; runBtn.textContent='Sent to Odysseus...';
+      }
+    };
+    acts.appendChild(runBtn);
+    card.append(bh, bd, acts);
+  }
+  $('feed').appendChild(card); $('feed').scrollTop=$('feed').scrollHeight;
+}
+function renderTrustCard(state){
+  const t=(state&&state.trust)||{tier:1,name:'Co-Pilot',tagline:'',hard_floors:[]};
+  let card=$('card-trust-ladder');
+  if(!card){ card=document.createElement('div'); card.className='card'; card.id='card-trust-ladder'; $('feed').appendChild(card); }
+  card.innerHTML='';
+  const head=document.createElement('div'); head.className='card-title'; head.textContent='Trust Ladder & Hard Floors';
+  const body=document.createElement('div'); body.className='card-body';
+  body.textContent=`Active: Tier ${t.tier} — ${t.name}\n${t.tagline}`;
+  const flHead=document.createElement('div'); flHead.className='sec-head'; flHead.textContent='Always Protected (Hard Floors)';
+  const chips=document.createElement('div'); chips.className='chip-row';
+  (t.hard_floors||[]).forEach(k=>{
+    const sp=document.createElement('span'); sp.className='chip'; sp.textContent=FLOOR_LABELS[k]||k; chips.appendChild(sp);
+  });
+  card.append(head, body, flHead, chips);
+  if(state&&state.meet_url){
+    const linkRow=document.createElement('div'); linkRow.style.fontSize='13px'; linkRow.style.color='var(--muted)';
+    linkRow.append('Agent scheduling link: ');
+    const a=document.createElement('a'); a.href=state.meet_url; a.target='_blank'; a.rel='noopener'; a.textContent=state.meet_url;
+    linkRow.appendChild(a); card.appendChild(linkRow);
+  }
+  const acts=document.createElement('div'); acts.className='card-actions';
+  [{n:1,lbl:'Tier 1 · Co-Pilot'},{n:2,lbl:'Tier 2 · Chief of Staff'},{n:3,lbl:'Tier 3 · Autonomous'}].forEach(({n,lbl})=>{
+    const b=document.createElement('button'); b.className=(t.tier===n?'btn-ok':'btn-alt');
+    b.textContent=lbl;
+    b.onclick=async()=>{
+      const r=await fetch('/app/api/trust',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify({trust_tier:n})});
+      if(r.ok){ const upd=await r.json(); renderTrustCard(upd.state); }
+    };
+    acts.appendChild(b);
+  });
+  card.appendChild(acts);
+  $('feed').scrollTop=$('feed').scrollHeight;
+}
 $('sweepBtn').onclick=async()=>{
   try{
     const r=await fetch('/app/api/onboarding/sweep',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:'{}'});
     if(!r.ok){ addMsg('sys','Life Sweep is not enabled yet.'); return; }
     const d=await r.json();
-    const s=d.report||{};
-    addMsg('bot', d.chat_summary || ('Life Sweep complete: '+(s.summary_counts?JSON.stringify(s.summary_counts):'done')));
+    renderSweepCard(d.report||{});
   }catch{ addMsg('sys','Could not run Life Sweep.'); }
 };
 $('trustBtn').onclick=async()=>{
@@ -163,22 +253,7 @@ $('trustBtn').onclick=async()=>{
     const r=await fetch('/app/api/onboarding',{credentials:'same-origin'});
     if(!r.ok){ addMsg('sys','Trust Ladder is not enabled yet.'); return; }
     const d=await r.json();
-    const t=(d.state&&d.state.trust)||{tier:1,name:'Co-Pilot',tagline:'',hard_floors:[]};
-    const card=document.createElement('div'); card.className='card';
-    card.innerHTML='<div class="card-title">Trust Ladder &amp; Hard Floors</div>';
-    const body=document.createElement('div'); body.className='card-body';
-    body.textContent=`Active: Tier ${t.tier} — ${t.name}\n${t.tagline}\nHard floors (always protected): ${(t.hard_floors||[]).join(', ')}` + (d.state&&d.state.meet_url ? `\nAgent link: ${d.state.meet_url}` : '');
-    const acts=document.createElement('div'); acts.className='card-actions';
-    [1,2,3].forEach(n=>{
-      const b=document.createElement('button'); b.className=(t.tier===n?'btn-ok':'btn-alt');
-      b.textContent='Tier '+n;
-      b.onclick=async()=>{
-        await fetch('/app/api/trust',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify({trust_tier:n})});
-        addMsg('sys','Trust Ladder set to Tier '+n+' (hard floors remain enforced).');
-      };
-      acts.appendChild(b);
-    });
-    card.append(body, acts); $('feed').appendChild(card); $('feed').scrollTop=$('feed').scrollHeight;
+    renderTrustCard(d.state||{});
   }catch{ addMsg('sys','Could not load Trust Ladder.'); }
 };
 function addTakeover(sid, url, reason, b64){
@@ -277,9 +352,13 @@ $('visionBtn').onclick=async()=>{
 };
 async function boot(){
   if(await refreshStatus()){
-    $('login').style.display='none'; $('shell').style.display='flex'; connect();
+    $('login').style.display='none'; $('shell').style.display='flex';
+    $('sweepBtn').style.display='inline-block'; $('trustBtn').style.display='inline-block';
+    connect();
   } else {
-    $('login').style.display='flex'; $('shell').style.display='none'; $('conn').textContent='locked';
+    $('login').style.display='flex'; $('shell').style.display='none';
+    $('sweepBtn').style.display='none'; $('trustBtn').style.display='none';
+    $('conn').textContent='locked';
   }
 }
 $('loginBtn').onclick=async()=>{
