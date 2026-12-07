@@ -8,6 +8,7 @@ sent is the same bytes with the list and without it. Whether a real model uses t
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -105,6 +106,7 @@ async def test_an_action_is_kept_only_once_it_has_run_and_a_file_only_once_an_ac
     await x.run({"tool": READ, "arguments": {"spreadsheet_id": SHEET}})
     block = x.used.block()
     assert f'spreadsheet "Budget 2026" in googlesheets, id {SHEET}' in block
+    assert re.search(r'id %s, last used \d{4}-\d\d-\d\d \d\d:\d\d' % re.escape(SHEET), block), "when it was last worked in, so the latest of two like names can be told"
     assert 'sheet "Summary" id 0' in block and 'sheet "March" id 77' in block, "the tabs the app named inside it"
     assert "A file nobody opened" not in block and "9ZZ-other" not in block
     kept = json.loads((x.folder / "used.json").read_text(encoding="utf-8"))
