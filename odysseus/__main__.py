@@ -536,6 +536,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     goals = toolsmith = model_router = studio = phone_concierge = finance_desk = companion_bridge = None
     native_browser = subagent_swarm = knowledge_graph = None
     action_bundles = anticipation_engine = evolution_engine = a2a_hub = None
+    onboarding_concierge = saas_control = None
     web_app_box: dict[str, Any] = {}
     unified_db = getattr(shared, "db", None)
     if not firm:
@@ -715,10 +716,28 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
         from .kernel import anticipate as ant_mod
         from .kernel import bundles as bnd_mod
         from .kernel import evolve as evo_mod
+        from .kernel import onboarding as onb_mod
+        from .kernel import saas as saas_mod
 
         anticipation_engine = ant_mod.AnticipationEngine(unified_db, str(settings.owner_id), journal, now=now)
         evolution_engine = evo_mod.EvolutionEngine(unified_db, str(settings.owner_id), journal, skill_store=skills, now=now)
         action_bundles = bnd_mod.ActionBundleEngine(unified_db, str(settings.owner_id), journal, now=now)
+        onboarding_concierge = onb_mod.OnboardingConcierge(
+            unified_db, journal, tenant_id=str(settings.owner_id), bundles=action_bundles, public_url=settings.public_url, now=now,
+        )
+        saas_control = saas_mod.SaaSControlPlane(
+            unified_db,
+            journal,
+            mode=settings.mode,
+            pooled_keys={
+                "anthropic": settings.anthropic_api_key,
+                "xai": settings.xai_api_key,
+                "openai": settings.openai_api_key,
+                "gemini": settings.gemini_api_key,
+            },
+            stripe_webhook_secret=settings.stripe_webhook_secret,
+            now=now,
+        )
         instructions += "\n\n" + bnd_mod.PROMPT
 
         if host:
@@ -787,7 +806,8 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
             from .kernel.runtime import StatelessAgentRunner
             who["agent"] = StatelessAgentRunner(
                 settings, journal, tools_for_a_conversation(who), gate=gate,
-                system_prompt=instructions, db=shared_db, tenant_id=str(settings.owner_id), **more,
+                system_prompt=instructions, db=shared_db, tenant_id=str(settings.owner_id),
+                saas=saas_control, **more,
             )
         else:
             who["agent"] = AgentRunner(settings, journal, tools_for_a_conversation(who), gate=gate, system_prompt=instructions, **more)
@@ -867,8 +887,11 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
             journal,
             openai_api_key=settings.openai_api_key,
             xai_api_key=settings.xai_api_key,
+            onboarding=onboarding_concierge,
+            saas=saas_control,
             status_provider=lambda: {
                 "runtime": settings.runtime,
+                "mode": settings.mode,
                 "model": settings.model,
                 "spent_usd": round(ledger.spent_today(), 4),
                 "open_goals": len(goals.list(include_closed=False)) if goals is not None else 0,

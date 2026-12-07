@@ -28,6 +28,15 @@ OWNER_TELEGRAM_ID=...
 ANTHROPIC_API_KEY=...
 EXA_API_KEY=...
 
+# Odysseus v2 Product & Runtime Settings
+ODYSSEUS_RUNTIME=stateless          # zero-subprocess async multi-model runtime (1,000+ tenants)
+ODYSSEUS_TOOL_ROUTING=on            # intent-scoped tool routing + dynamic find_capability
+ODYSSEUS_WEB_TOKEN=...              # enables native PWA at /app (Live Voice, Canvas, Life Sweep, Trust Ladder)
+ODYSSEUS_MODE=selfhost              # selfhost (BYOK sovereign) or managed (multi-tenant SaaS + Stripe metering)
+# STRIPE_SECRET_KEY=...             # optional (managed mode billing)
+# STRIPE_WEBHOOK_SECRET=...         # optional (verified /webhooks/stripe credit top-ups)
+# ODYSSEUS_PACKS=                   # empty = pure horizontal personal AI OS (or e.g. vc,reading)
+
 # Optional SOTA capabilities (each switches on automatically when set):
 # E2B_API_KEY=...
 # COMPOSIO_API_KEY=...
@@ -57,10 +66,14 @@ bash deploy/contabo/setup.sh
 ```
 This installs Docker if needed, configures `ufw` (allowing only SSH 22 and HTTPS/HTTP 80/443), enforces `chmod 600 .env`, builds the image, starts Odysseus + Caddy with automatic TLS, and verifies `https://bot.yourdomain.com/health`.
 
-## 4. Verify Provider Readiness
+## 4. Verify Provider Readiness & Product Surfaces
 ```bash
 docker exec -it odysseus python scripts/doctor.py --live
 ```
+Once healthy, your live surfaces are available at:
+- **Native Web PWA (Chat + Live Voice + Vision + Canvas + Life Sweep + Trust Ladder):** `https://bot.yourdomain.com/app`
+- **Personal Agent Scheduling Link (Humans + A2A):** `https://bot.yourdomain.com/meet/<your-handle>`
+- **Federated A2A Agent Card (Ed25519 Signed):** `https://bot.yourdomain.com/.well-known/agent.json`
 
 ## 5. Connect Your Local Mac / Windows Companion Daemon
 On your laptop (Mac or Windows):
