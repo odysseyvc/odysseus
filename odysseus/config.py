@@ -174,6 +174,13 @@ class Settings:
     mode: str = "selfhost"
     stripe_secret_key: str = ""
     stripe_webhook_secret: str = ""
+    # De-vendor / Direct ownership options (Google Direct OAuth, Google Places, Local-first OCR, Docker sandbox).
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    google_maps_api_key: str = ""
+    local_ocr: bool = True
+    sandbox_mode: str = "auto"
+    docker_sandbox_image: str = "python:3.12-slim"
 
 
 def imessage_on(s: Settings) -> bool:
@@ -366,4 +373,10 @@ def load(env: Mapping[str, str] | None = None, env_file: Path = Path(".env")) ->
         mode=(lambda m: m if m in ("selfhost", "managed") else "selfhost")(merged.get("ODYSSEUS_MODE", "selfhost").strip().lower()),
         stripe_secret_key=merged.get("STRIPE_SECRET_KEY", "").strip(),
         stripe_webhook_secret=merged.get("STRIPE_WEBHOOK_SECRET", "").strip(),
+        google_client_id=merged.get("GOOGLE_CLIENT_ID", "").strip(),
+        google_client_secret=merged.get("GOOGLE_CLIENT_SECRET", "").strip(),
+        google_maps_api_key=merged.get("GOOGLE_MAPS_API_KEY", "").strip(),
+        local_ocr=merged.get("ODYSSEUS_LOCAL_OCR", "on").strip().lower() not in ("0", "false", "no", "off"),
+        sandbox_mode=(lambda s: s if s in ("auto", "e2b", "docker") else "auto")(merged.get("ODYSSEUS_SANDBOX", "auto").strip().lower()),
+        docker_sandbox_image=merged.get("ODYSSEUS_DOCKER_IMAGE", "python:3.12-slim").strip() or "python:3.12-slim",
     )

@@ -569,6 +569,7 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
                      imagine: Any = None, phone: Any = None, finance: Any = None, companion: Any = None,
                      native_browser: Any = None, swarm: Any = None, knowledge: Any = None, canvas_sink: Any = None,
                      bundles: Any = None, anticipation: Any = None, evolution: Any = None, a2a: Any = None,
+                     places: Any = None,
                      pack_bundles: tuple[Any, ...] = (), include_round_maths: bool = True):
     """The full server for conversations, or (read_only) the small one for unattended routines.
 
@@ -1002,7 +1003,7 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
         research = gate.guarded(web_mod.RESEARCH_TOOL, web.research) if gate is not None else web.research
         tools += [tool("web_read", web_mod.SCHEMAS["web_read"][0], web_mod.SCHEMAS["web_read"][1])(read),
                   tool("research", web_mod.SCHEMAS["research"][0], web_mod.SCHEMAS["research"][1])(research)]
-    if not read_only and any(x is not None for x in (goals, toolsmith, models, imagine, phone, finance, companion, native_browser, swarm, knowledge, canvas_sink, bundles, anticipation, evolution, a2a)):
+    if not read_only and any(x is not None for x in (goals, toolsmith, models, imagine, phone, finance, companion, native_browser, swarm, knowledge, canvas_sink, bundles, anticipation, evolution, a2a, places)):
         # Declarative Two-Lock Security Kernel binding (odysseus/kernel/core_capabilities.py):
         # audits invariants and applies Lock 2 + readOnlyHint automatically for every SOTA capability.
         from .kernel.core_capabilities import build_sota_registry
@@ -1011,7 +1012,7 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
             goals=goals, toolsmith=toolsmith, models=models, imagine=imagine,
             phone=phone, finance=finance, companion=companion,
             native_browser=native_browser, swarm=swarm, knowledge=knowledge, canvas_sink=canvas_sink,
-            bundles=bundles, anticipation=anticipation, evolution=evolution, a2a=a2a,
+            bundles=bundles, anticipation=anticipation, evolution=evolution, a2a=a2a, places=places,
             tainted_fn=(lambda txt: _after_reading(taint_ref, txt)) if taint_ref is not None else None,
         )
         tools += sota_reg.bind(gate, register_rules=False)

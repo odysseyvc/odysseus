@@ -93,6 +93,90 @@ class MistralOcr:
                          pictured_pages([(p.markdown or "", bool(getattr(p, "images", None))) for p in pages]))
 
 
+DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+
+
+def _extract_docx_text(data: bytes) -> str:
+    import io
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        if "word/document.xml" not in zf.namelist():
+            return ""
+        root = ET.fromstring(zf.read("word/document.xml"))
+    paras: list[str] = []
+    for p in root.iter():
+        if p.tag.endswith("}p"):
+            runs = [el.text for el in p.iter() if el.tag.endswith("}t") and el.text]
+            line = "".join(runs).strip()
+            if line:
+                paras.append(line)
+    return "\n".join(paras)
+
+
+def _extract_pptx_slides(data: bytes) -> list[str]:
+    import io
+    import re
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    slides: list[str] = []
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        names = [n for n in zf.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)]
+        names.sort(key=lambda s: int(re.search(r"(\d+)", s).group(1)))
+        for sname in names:
+            root = ET.fromstring(zf.read(sname))
+            texts = [el.text.strip() for el in root.iter() if el.tag.endswith("}t") and el.text and el.text.strip()]
+            slides.append(" ".join(texts))
+    return slides
+
+
+class LocalFirstOcr:
+    """Zero-cost local document extractor for digital PDF/DOCX/PPTX; escalates scans & images to fallback OCR."""
+
+    def __init__(self, fallback: OcrBackend | None = None):
+        self._fallback = fallback
+
+    def read(self, data: bytes, mime: str) -> OcrResult:
+        if mime == PDF:
+            try:
+                import io
+                from pypdf import PdfReader
+
+                reader = PdfReader(io.BytesIO(data))
+                pages = [(p.extract_text() or "").strip() for p in reader.pages]
+                n_pages = len(pages)
+                if n_pages > 0:
+                    rich = sum(1 for txt in pages if len(txt) >= SPARSE_CHARS)
+                    has_any = any(bool(txt) for txt in pages)
+                    if (rich * 2 >= n_pages and has_any) or (self._fallback is None and has_any):
+                        pics = pictured_pages([(t, False) for t in pages])
+                        return OcrResult(join_pages(pages), n_pages, pics)
+            except Exception:
+                pass
+        elif mime == DOCX_MIME:
+            try:
+                text = _extract_docx_text(data)
+                if text.strip():
+                    return OcrResult(text, 1, ())
+            except Exception:
+                pass
+        elif mime == PPTX_MIME:
+            try:
+                slides = _extract_pptx_slides(data)
+                if slides and any(s.strip() for s in slides):
+                    pics = pictured_pages([(s, False) for s in slides])
+                    return OcrResult(join_pages(slides), len(slides), pics)
+            except Exception:
+                pass
+
+        if self._fallback is not None:
+            return self._fallback.read(data, mime)
+        raise OcrError("Could not extract readable text locally and no cloud OCR backend is configured.")
+
+
 def pictured_pages(pages: list[tuple[str, bool]]) -> tuple[int, ...]:
     """Which pages are worth looking at: those the service found a picture on, and those with almost no words, where
     whatever the page says is probably drawn. Decided from what text recognition already returned, so it costs nothing."""

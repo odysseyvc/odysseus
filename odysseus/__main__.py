@@ -99,7 +99,7 @@ from .journal import Journal, Ledger
 from .memory import MemoryStore
 from .deckview import DeckViewer
 from .links import Fetcher
-from .ocr import MistralOcr
+from .ocr import LocalFirstOcr, MistralOcr
 from .pages import make_page_reader
 from .people import House, People
 from .review import OUTGOING, anthropic_call, make_escalator, make_judge, make_second_reader
@@ -246,12 +246,34 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     memory = MemoryStore(settings.data_dir / "memory", now=now)
     schedule = ScheduleStore(settings.data_dir / "schedule.db", now=now)
 
-    # Mail and calendar exist only if a connector key is set. The owner's Telegram id names their connections.
+    # Mail and calendar exist only if a connector key or direct Google OAuth is set. The owner's Telegram id names their connections.
+    unified_db = getattr(shared, "db", None)
     connector = ComposioBackend(settings.composio_api_key, f"odysseus-{settings.owner_id}") if settings.composio_api_key else None
     if connector is not None:
         # Every call through the connector leaves its name, how it ended and the connector's id for it. No contents.
         connector.note = lambda slug, ended, log: journal.write("connector", action=slug[:80], ended=ended[:20], log=log[:60])
-    apps = me.apps = Apps(connector, journal, now, settings.tz) if connector else None
+    app_backend: Any = connector
+    if not firm and settings.google_client_id and settings.google_client_secret:
+        from .kernel.db import UnifiedDB
+        from .kernel.google_direct import DirectGoogleBackend, HybridAppBackend
+
+        if unified_db is None:
+            unified_db = UnifiedDB(settings.data_dir / "odysseus.db", now=now)
+            me.closers.append(unified_db.close)
+        redirect_uri = (settings.public_url.rstrip("/") + "/callback/google") if settings.public_url else ""
+        direct_google = DirectGoogleBackend(
+            unified_db,
+            str(settings.owner_id),
+            journal,
+            client_id=settings.google_client_id,
+            client_secret=settings.google_client_secret,
+            redirect_uri=redirect_uri,
+        )
+        me.closers.append(direct_google.close)
+        if getattr(getattr(shared, "door", None), "listening", False):
+            me.closers.append(direct_google.attach(shared.door))
+        app_backend = HybridAppBackend(direct_google, fallback=connector)
+    apps = me.apps = Apps(app_backend, journal, now, settings.tz) if app_backend is not None else None
     # Every other app in the connector's catalogue. What this person's tasks use there is remembered between conversations
     # in a file of their own (used.py): `settings.data_dir` is this person's folder, so one person's list is never another's.
     from .used import Used
@@ -271,7 +293,8 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     browser = Browser(BrowserUseBackend(settings.browser_use_api_key, settings.data_dir / "browser.json", proxy_country=settings.browser_proxy_country),
                       journal, settings.task_usd, sites_file=settings.data_dir / "browser_sites.json", site_acts=settings.browser_site_acts) \
         if settings.browser_use_api_key else None
-    ocr = MistralOcr(settings.mistral_api_key) if settings.mistral_api_key else None
+    cloud_ocr = MistralOcr(settings.mistral_api_key) if settings.mistral_api_key else None
+    ocr = LocalFirstOcr(cloud_ocr) if settings.local_ocr else cloud_ocr
     voice = MistralVoice(settings.mistral_api_key, settings.voice_model) if settings.mistral_api_key else None     # same key: it also listens
     # Watches: being told when something happens in mail or calendar. They need the connector, which sends the events.
     watches = WatchStore(settings.data_dir / "watches.db", now=now) if connector else None
@@ -375,16 +398,25 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
         inbox_tools = inbox.handlers(lambda: late["c"].reader, Fetcher(), gate.taint,
                                      lambda data, name, mime, text, origin: late["c"]._keep(data, name, mime, len(data), "", text, source="mail", origin=origin))
 
-    # Code, run on a rented machine that is thrown away after each run, if there is a key for one (sandbox.py).
+    # Code, run on a hardened local Docker container (zero vendor cost) or E2B (sandbox.py).
     code_tools = None
-    if settings.e2b_api_key:
-        from .sandbox import E2B, CodeRunner, Computer
+    machine = None
+    from .kernel.local_sandbox import LocalDockerSandbox
+    use_docker = settings.sandbox_mode == "docker" or (
+        settings.sandbox_mode == "auto" and not settings.e2b_api_key and LocalDockerSandbox.is_available()
+    )
+    if use_docker and LocalDockerSandbox.is_available():
+        machine = LocalDockerSandbox(image=settings.docker_sandbox_image)
+    elif settings.e2b_api_key and settings.sandbox_mode != "docker":
+        from .sandbox import E2B, Computer
         # Each person's own computer, which stays (sandbox.Computer), unless the owner's settings ask for the machine
         # that is thrown away. It is put to sleep, not destroyed, when this person's assistant closes.
         machine = (Computer(settings.e2b_api_key, settings.sandbox_template, state_file=settings.data_dir / "computer.json",
                             owner=str(settings.owner_id), internet=settings.computer_internet)
                    if settings.computer else E2B(settings.e2b_api_key, settings.sandbox_template))
         me.closers.append(machine.close)        # a machine kept ready for the next run is destroyed when this person's assistant closes
+    if machine is not None:
+        from .sandbox import CodeRunner
         code_runner = CodeRunner(machine, journal, ledger, lambda: late["c"].day_wall() if "c" in late else settings.daily_usd, gate.taint)
 
         def look_in_on(job_id: str, minutes: int) -> None:
@@ -535,10 +567,9 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     # Native Persistent Playwright Browser, Parallel Specialist Swarm, Temporal Knowledge Graph).
     goals = toolsmith = model_router = studio = phone_concierge = finance_desk = companion_bridge = None
     native_browser = subagent_swarm = knowledge_graph = None
-    action_bundles = anticipation_engine = evolution_engine = a2a_hub = None
+    action_bundles = anticipation_engine = evolution_engine = a2a_hub = places_engine = None
     onboarding_concierge = saas_control = None
     web_app_box: dict[str, Any] = {}
-    unified_db = getattr(shared, "db", None)
     if not firm:
         if unified_db is None:
             from .kernel.db import UnifiedDB
@@ -752,6 +783,14 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                 me.closers.append(a2a_hub.attach(shared.door))
             instructions += "\n\n" + a2a_mod.PROMPT
 
+        from .kernel import places as places_mod
+
+        places_engine = places_mod.PlacesEngine(
+            journal,
+            google_maps_api_key=settings.google_maps_api_key,
+        )
+        me.closers.append(places_engine.close)
+
         # Bind Lock 1 rules declaratively via the v2 Two-Lock Security Kernel (audited at startup).
         from .kernel.core_capabilities import build_sota_registry
         sota_registry = build_sota_registry(
@@ -760,6 +799,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
             native_browser=native_browser, swarm=subagent_swarm, knowledge=knowledge_graph,
             canvas_sink=(lambda title, html: web_app_box["web"].chat().canvas(title, html)) if (host and settings.web_token) else None,
             bundles=action_bundles, anticipation=anticipation_engine, evolution=evolution_engine, a2a=a2a_hub,
+            places=places_engine,
             tainted_fn=lambda text: _after_reading(gate.taint, text),
         )
         # Wire bundle executor directly to registered capability handlers so approved bundles execute cleanly.
@@ -794,6 +834,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                                 native_browser=native_browser, swarm=subagent_swarm, knowledge=knowledge_graph,
                                 canvas_sink=(lambda title, html: web_app_box["web"].chat().canvas(title, html)) if (host and settings.web_token) else None,
                                 bundles=action_bundles, anticipation=anticipation_engine, evolution=evolution_engine, a2a=a2a_hub,
+                                places=places_engine,
                                 include_round_maths=vc_on)
 
     shared_db = unified_db

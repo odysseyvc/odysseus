@@ -6,9 +6,12 @@ from .browser_engine import BrowserDriver, BrowserEngineError, NativeBrowserEngi
 from .bundles import ActionBundleEngine, bundle_digest
 from .db import UnifiedDB, cosine_sim, hash_embed
 from .evolve import EvolutionEngine
+from .google_direct import DirectGoogleBackend, HybridAppBackend
 from .knowledge import KnowledgeGraph
+from .local_sandbox import LocalDockerSandbox
 from .onboarding import HARD_FLOOR_INVARIANTS, TRUST_TIERS, LifeSweepReport, OnboardingConcierge
 from .packs import Pack, PackBundle, PackContext, PackManager
+from .places import PlacesEngine, haversine_km
 from .registry import CHANGE, REACH, READ, CapabilityRegistry, CapabilitySpec, KernelSecurityError
 from .router import FIND_CAPABILITY_NAME, IntentToolRouter, RouteDecision
 from .runtime import AnthropicProvider, LLMProvider, LLMResponse, OpenAICompatProvider, StatelessAgentRunner, ToolCall, select_provider
@@ -69,4 +72,9 @@ __all__ = [
     "QuotaExceededError",
     "SaaSControlPlane",
     "verify_stripe_signature",
+    "DirectGoogleBackend",
+    "HybridAppBackend",
+    "LocalDockerSandbox",
+    "PlacesEngine",
+    "haversine_km",
 ]

@@ -112,6 +112,10 @@ DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
         ("attio_", "portfolio_", "round_maths", "deal_", "pipeline_"),
         re.compile(r"\b(attio|crm|deal|pipeline|founder|portfolio|investor|round|valuation|cap\s+table|dilution|memo|term\s+sheet|data\s+room)\b", re.I),
     ),
+    "places": (
+        ("places_",),
+        re.compile(r"\b(near|nearest|nearby|closest|distance|km|miles|drive|driving|directions|how\s+far|location|restaurant|restaurants|cafe|pg|zolo|gym|clinic|hospital|hotel|mall|airport)\b", re.I),
+    ),
 }
 
 # Canonical dedup: if the preferred tool is present, suppress the overlapping legacy tool

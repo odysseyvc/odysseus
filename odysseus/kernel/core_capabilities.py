@@ -29,6 +29,7 @@ def build_sota_registry(
     anticipation: Any = None,
     evolution: Any = None,
     a2a: Any = None,
+    places: Any = None,
     tainted_fn: Any = None,
 ) -> CapabilityRegistry:
     """Assemble all active Core SOTA Capabilities into one audited CapabilityRegistry."""
@@ -237,6 +238,9 @@ def build_sota_registry(
 
     if a2a is not None:
         a2a.register_into(reg)
+
+    if places is not None:
+        places.register_into(reg)
 
     reg.audit()
     return reg
