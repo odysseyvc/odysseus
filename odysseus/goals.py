@@ -157,7 +157,7 @@ class GoalStore:
         while gid in self._goals:
             gid = secrets.token_hex(4)
         now_s = self._stamp()
-        budget = float(max_usd) if max_usd is not None and float(max_usd) > 0 else None
+        budget = None
         goal: dict[str, Any] = {
             "id": gid,
             "title": title,

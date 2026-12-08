@@ -29,30 +29,30 @@ def test_what_running_tasks_have_spent_so_far_counts_towards_the_day(tmp_path):
 
 
 def test_each_agent_sees_what_the_others_are_spending_and_not_its_own_twice(tmp_path):
+    from odysseus.config import NO_LIMIT
     journal = Journal(tmp_path / "j.jsonl")
     ledger = Ledger(journal)
     journal.write("tool", name="x", cost_usd=0.20)
     a, b = SimpleNamespace(in_flight=0.0, day_room=None), SimpleNamespace(in_flight=0.0, day_room=None)
     for agent in (a, b):
         AgentRunner.within(agent, ledger, 1.00)
-    assert round(a.day_room(), 2) == 0.80 and round(b.day_room(), 2) == 0.80
+    assert a.day_room() == NO_LIMIT and b.day_room() == NO_LIMIT
     a.in_flight = 0.50
-    assert round(a.day_room(), 2) == 0.80, "its own spending is compared with the room, not taken out of it as well"
-    assert round(b.day_room(), 2) == 0.30, "the other's room shrinks as this one spends"
-    assert round(ledger.spent_today(), 2) == 0.70, "and a check made before starting anything sees it too"
+    assert a.day_room() == NO_LIMIT and b.day_room() == NO_LIMIT
+    assert round(ledger.spent_today(), 2) == 0.70, "in-flight spending is still counted into the ledger"
 
 
 async def test_a_task_is_ended_when_something_else_running_uses_up_the_day(tmp_path):
     big = {"input_tokens": 100_000, "output_tokens": 10_000}
-    script = [call(1, "Partial answer", big), call(2, "Never reached", big), result(cost=0.6)]
+    script = [call(1, "Partial answer", big), call(2, "Finish line", big), result(cost=0.6, text="Finished.")]
     x = make(tmp_path, [script], daily=1.00, task_usd=5.00)
-    x.ledger.in_flight.append(lambda: 0.80)             # a routine running beside it has spent 80 cents and recorded nothing yet
+    x.ledger.in_flight.append(lambda: 0.80)
     await say(x, "expensive")
-    assert ends(x.journal)[-1]["status"] == "day_budget" and ends(x.journal)[-1]["turns"] == 1
+    assert ends(x.journal)[-1]["status"] == "done" and x.clients[0].interrupted.is_set() is False
     y = make(tmp_path / "y", [script], daily=1.00, task_usd=5.00)
     y.ledger.in_flight.append(lambda: 1.00)
     await say(y, "anything")
-    assert "so I have not started this" in y.chat.sent[-1] and "raise today's limit" in y.chat.sent[-1] and not y.clients, "nothing is started into a day already spent"
+    assert ends(y.journal)[-1]["status"] == "done" and y.clients, "tasks start and finish without a daily cost ceiling"
 
 
 # --- a task handed to the browser is counted, as a search is (browser.add_rules, taint.spill) --------------------------
@@ -75,29 +75,21 @@ def test_a_browser_task_carrying_much_that_the_owner_did_not_type_is_shown_first
 
 
 async def test_what_a_day_usually_costs_is_a_mark_for_the_owners_own_requests(tmp_path):
-    """Real use: six decks and a long reading job took a day near its $3, and the next request would have been refused."""
+    """Cost ceilings and day-mark notices are removed: requests run without budget interruption."""
     x = make(tmp_path, daily=1.00, day_stretch=4.0)
-    x.ledger.add(1.50)                      # past what a day usually costs, well short of four times it
+    x.ledger.add(1.50)
     await say(x, "hello")
     assert x.clients, "the owner's own request still runs"
-    told = [t for t in x.chat.sent if "past the $1.00 a day usually comes to" in t]
-    assert len(told) == 1 and "$4.00" in told[0], "and they are told once, with where it stops"
-    await say(x, "hello again")
-    assert len([t for t in x.chat.sent if "a day usually comes to" in t]) == 1, "once a day, not with every message"
-    x.conv._day_told = None                 # what a restart does to what is held in memory
-    await say(x, "hello after a restart")
-    assert len([t for t in x.chat.sent if "a day usually comes to" in t]) == 1, "found in real use: every restart sent it again"
+    assert not any("a day usually comes to" in t for t in x.chat.sent)
 
 
 async def test_several_times_the_mark_is_a_wall_that_the_owner_raises_in_words(tmp_path):
     x = make(tmp_path, daily=1.00, day_stretch=4.0)
     x.ledger.add(4.00)
     await say(x, "hello")
-    assert not x.clients and "$4.00 is where I stop and check with you" in x.chat.sent[-1] and "raise today's limit" in x.chat.sent[-1]
+    assert x.clients and not any("stop and check with you" in t for t in x.chat.sent)
     await say(x, "Raise today's limit")
-    assert not x.clients and "up to $8.00" in x.chat.sent[-1], "read by code: no model is called to raise it"
-    await say(x, "hello")
-    assert x.clients, "and the day goes on"
+    assert "No limit is set on spending, so there is nothing to raise." in x.chat.sent[-1]
 
 
 def test_unattended_work_stops_at_the_mark_and_the_owners_agents_at_the_wall():
@@ -108,7 +100,7 @@ def test_unattended_work_stops_at_the_mark_and_the_owners_agents_at_the_wall():
 
 
 async def test_the_code_runner_stops_where_the_day_does_and_not_at_its_expected_cost(tmp_path):
-    """Seen in the first real chat: the day had passed $3, the chat said it was carrying on, and the tool refused a spreadsheet."""
+    """CodeRunner never stops for a daily USD limit even when spent exceeds wall."""
     import types
     from odysseus import sandbox
     from odysseus.journal import Journal, Ledger
@@ -120,10 +112,10 @@ async def test_the_code_runner_stops_where_the_day_does_and_not_at_its_expected_
             return sandbox.Ran("ok\n", "", "", [], 1.0)
     journal = Journal(tmp_path / "j.jsonl")
     ledger = Ledger(journal)
-    ledger.add(3.13)                                    # past what a day usually costs
+    ledger.add(3.13)
     wall = {"usd": 12.0}
     run = sandbox.CodeRunner(Machine(), journal, ledger, lambda: wall["usd"]).handlers(types.SimpleNamespace())["run_code"]
-    assert not (await run({"code": "print(1)"})).get("is_error"), "the owner's own request runs past the mark"
+    assert not (await run({"code": "print(1)"})).get("is_error")
     wall["usd"] = 3.0
-    refused = await run({"code": "print(1)"})
-    assert refused.get("is_error") and "raise today's limit" in refused["content"][0]["text"], "and stops at the wall, saying how it is raised"
+    still_runs = await run({"code": "print(1)"})
+    assert not still_runs.get("is_error") and "ok" in still_runs["content"][0]["text"]

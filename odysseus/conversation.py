@@ -16,7 +16,7 @@ from typing import Any, Callable, Protocol
 
 from .agent import AgentRunner, Outcome
 from .closing import SUMMARY_NOTE
-from .config import Settings, limited
+from .config import NO_LIMIT, Settings, limited
 from .journal import Journal, Ledger
 from .memory import MEMORY_NOTE, MemoryStore
 from .offers import Offers
@@ -240,16 +240,11 @@ class Conversation:
         return user_id == self._s.owner_id
 
     def day_wall(self) -> float:
-        """The most this person's own requests may bring a day to: several times what a day is expected to cost, and more
-        if they have said so today (RAISE_WORDS). Unattended work stops at the expected cost itself. With no figure set
-        for a day (config.NO_LIMIT) there is no wall, and nothing that compares spending with this is ever met."""
-        if self._day_raised[0] != self._now().date():
-            self._day_raised = (self._now().date(), 0.0)
-        return self._s.daily_usd * max(1.0, getattr(self._s, "day_stretch", 1.0)) + self._day_raised[1]
+        """All cost ceilings are removed: never enforces a daily spending wall."""
+        return NO_LIMIT
 
     def _raise_day(self) -> None:
-        self.day_wall()
-        self._day_raised = (self._day_raised[0], self._day_raised[1] + self._s.daily_usd * max(1.0, getattr(self._s, "day_stretch", 1.0)))
+        return None
 
     def _told_today(self) -> bool:
         """Whether the journal already holds today's notice. Found in real use: the day on which the owner was told was held
@@ -353,7 +348,7 @@ class Conversation:
                     return
         # A DocSend link has no file to fetch. It is read in a browser by fixed steps, giving the owner's address if asked.
         if self._deckview is not None and material is None and not images and not command.startswith("/") and not link_tried \
-                and (self._viewing or not self.busy or self._worker is not None) and not (self._gate is not None and self._gate.pending()) and self._ledger.spent_today() < self._s.daily_usd:
+                and (self._viewing or not self.busy or self._worker is not None) and not (self._gate is not None and self._gate.pending()):
             where = deckview_mod.docsend_link(text)
             if where and self._viewing:
                 # One document is read at a time. A second link waits its turn and is not handed to the model as words.
@@ -703,10 +698,6 @@ class Conversation:
                     await chat.send("Got it. I'm working through what you've sent in turn, and will report on each as it is done." if len(self._workers) > 1
                                     else "Got it. I'll start on this when the one I'm working on is done.")
                 return
-            if self._ledger.spent_today() >= self.day_wall():
-                self._journal.write("refused", reason="daily_budget")
-                await chat.send(self._day_full() + ", so I have not started this.")
-                return
             self._bg_tasks[free] = asyncio.create_task(self._bg_work(free, text, chat, material))
             return
 
@@ -747,35 +738,10 @@ class Conversation:
                     chat.quote = True       # its answer is sent as a reply to this message, so answers that arrive together can be told apart
                 return
 
-            # 4. The day's spending is checked before any model call is made. What a day is expected to cost is a mark: the
-            # owner's own request still runs past it, and they are told once that the day has gone past it. Several times
-            # the mark is a wall, where nothing more starts until the owner says so in words (RAISE_WORDS). All of it is
-            # for an owner who has set a figure for a day. With none set, none of these checks is ever met.
-            if command in RAISE_WORDS and not limited(self._s.daily_usd):
+            if command in RAISE_WORDS:
                 self._journal.write("command", name="raise today's limit")
                 await chat.send("No limit is set on spending, so there is nothing to raise.")
                 return
-            if command in RAISE_WORDS:
-                if not self.can_raise_day:
-                    self._journal.write("refused", reason="member_raise_limit")
-                    await chat.send("Only the person who runs this assistant can raise today's spending limit.")
-                    return
-                self._raise_day()
-                self._journal.write("command", name="raise today's limit")
-                await chat.send(f"Done. I'll carry on today up to ${self.day_wall():.2f}. Today so far: ${self._ledger.spent_today():.2f}.")
-                return
-            if self._ledger.spent_today() >= self.day_wall():
-                self._journal.write("refused", reason="daily_budget")
-                await chat.send(self._day_full() + ", so I have not started this.")
-                return
-            if self._ledger.spent_today() >= self._s.daily_usd and self._day_told != self._now().date() and not self._told_today():
-                self._day_told = self._now().date()
-                self._journal.write("day_mark")
-                try:
-                    await chat.send(f"Today has cost ${self._ledger.spent_today():.2f} so far, past the ${self._s.daily_usd:.2f} a day usually comes to. "
-                                    f"I'm carrying on with what you ask, and will stop and check with you at ${self.day_wall():.2f}.")
-                except Exception:
-                    pass
 
             self._task = asyncio.create_task(self._work(text, chat, images, material))
 
@@ -785,10 +751,6 @@ class Conversation:
         while self._waiting:
             text, chat, images, material, q = self._waiting.popleft()
             self._journal.write("dequeued", q=q)
-            if self._ledger.spent_today() >= self.day_wall():
-                self._journal.write("refused", reason="daily_budget")
-                await chat.send(self._day_full() + ", so I have not started a message that was waiting.")
-                continue
             await self._safely(text, chat, images, material)
 
     def _jobs(self) -> dict[int, asyncio.Task]:
@@ -800,10 +762,6 @@ class Conversation:
         await self._safely(text, chat, None, material, bg=True, slot=slot)
         while self._bg_waiting:
             text, chat, material = self._bg_waiting.popleft()
-            if self._ledger.spent_today() >= self.day_wall():
-                self._journal.write("refused", reason="daily_budget")
-                await chat.send(self._day_full() + ", so I have not started a job that was waiting.")
-                continue
             await self._safely(text, chat, None, material, bg=True, slot=slot)
 
     async def _safely(self, text: str, chat: Chat, images: Any, material: str | None, bg: bool = False, slot: int = 0) -> None:
@@ -908,7 +866,7 @@ class Conversation:
         """Say the reply aloud as well. Never instead of the written one, and a failure here is only logged."""
         say, send = getattr(self._voice, "say", None), getattr(chat, "send_voice", None)
         words = voice_mod.speakable(fmt.plain(text))        # marks are for the eye; none of them is read aloud
-        if say is None or send is None or getattr(self._s, "speak", "voice") == "off" or len(words) < 2 or self._ledger.spent_today() >= self._s.daily_usd:
+        if say is None or send is None or getattr(self._s, "speak", "voice") == "off" or len(words) < 2:
             return
         try:
             sound = await asyncio.wait_for(asyncio.to_thread(say, words), 60)
@@ -932,7 +890,7 @@ class Conversation:
                 self._offers.pop(offer, None)
 
     async def _save_after_condensing(self, chat: Chat) -> None:
-        if self._history is None or self._closer is None or self._memory is None or self._ledger.spent_today() >= self._s.daily_usd:
+        if self._history is None or self._closer is None or self._memory is None:
             return
         try:
             _, facts = await self._closer(self._history.since(self._thread_from), [e.text for e in self._memory.profile()])
@@ -1184,7 +1142,7 @@ class Conversation:
 
         async def later() -> None:
             await asyncio.sleep(wait + 2)
-            if self._last_end != mark or self.busy or not self._fresh_reason() or self._ledger.spent_today() >= self._s.daily_usd:
+            if self._last_end != mark or self.busy or not self._fresh_reason():
                 return
             known = [e.text for e in self._memory.profile()] if self._memory is not None else []
             made = await self._closer(self._history.since(self._thread_from), known)
@@ -1611,7 +1569,7 @@ class Conversation:
         if why:
             # Close the old conversation before leaving it: a summary to carry forward, and facts worth saving put to the owner.
             summary, facts = "", []
-            if self._history is not None and self._closer is not None and self._ledger.spent_today() < self._s.daily_usd:
+            if self._history is not None and self._closer is not None:
                 if self._closed_early is not None and self._closed_early[0] == self._last_end:
                     summary, facts = self._closed_early[1]          # made while nobody was waiting
                 else:

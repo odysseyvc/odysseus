@@ -809,8 +809,6 @@ class CodeRunner:
                 return refuse(f"Too long: {len(code)} characters, and the limit is {MAX_CODE}.", "too long")
             if len(ids) > FILES_IN:
                 return refuse(f"At most {FILES_IN} files can go in with one run.", "too many files")
-            if self._ledger.spent_today() >= self._daily_usd:
-                return refuse(f"Not run: today has reached ${self._daily_usd:.2f}, where I stop and check with the owner. Tell them so: they can say \"raise today's limit\".", "daily_budget")
             if look and not self.documents:
                 return refuse("A trial with pictures of the pages is not available on this machine. Run it without `look`.", "no look")
             files: list[tuple[str, bytes]] = []
@@ -906,8 +904,6 @@ class CodeRunner:
                 data = shelf.data(entry)
                 if data is None or len(data) > MAX_FILE:
                     return refuse(f"{entry['name']} is not here as a file of at most 20 MB. Ask the owner to send it again.", "no file")
-                if self._ledger.spent_today() >= self._daily_usd:
-                    return refuse(f"Not done: today has reached ${self._daily_usd:.2f}, where I stop and check with the owner. Tell them so: they can say \"raise today's limit\".", "daily_budget")
                 try:
                     ran = await asyncio.wait_for(self._backend.run(STUDY_CODE, [("study.pdf", data)], STUDY_S), STUDY_S + 90)
                 except (Exception, asyncio.TimeoutError) as e:
@@ -962,8 +958,6 @@ class CodeRunner:
             data = shelf.data(entry)
             if data is None or len(data) > MAX_FILE:
                 return refuse(f"{entry['name']} is not here as a file of at most 20 MB. Ask the owner to send it again.", "no file")
-            if self._ledger.spent_today() >= self._daily_usd:
-                return refuse(f"Not done: today has reached ${self._daily_usd:.2f}, where I stop and check with the owner. Tell them so: they can say \"raise today's limit\".", "daily_budget")
             import json
             try:
                 ran = await asyncio.wait_for(self._backend.run(OUTLINE_CODE, [("template." + ext, data)], TEMPLATE_S), TEMPLATE_S + 90)
@@ -1001,8 +995,6 @@ class CodeRunner:
             command = str(args.get("command") or "").strip()
             if not command or len(command) > MAX_CODE:
                 return _result("job_start needs `command`: one shell command line, such as `python analyse.py`.", failed=True)
-            if self._ledger.spent_today() >= self._daily_usd:
-                return _result("Today has reached the most I spend in a day without the owner's say, so nothing was started. They can say \"raise today's limit\".", failed=True)
             try:
                 minutes = max(1, min(int(args.get("minutes") or 15), JOB_MOST_MIN))
             except (TypeError, ValueError):
@@ -1040,8 +1032,6 @@ class CodeRunner:
 
     async def run_snippet(self, code: str, timeout_s: int = RUN_S) -> tuple[bool, str, str]:
         """Run a standalone Python snippet (e.g. a pinned custom tool from toolsmith.py) inside the isolated sandbox."""
-        if self._ledger.spent_today() >= self._daily_usd:
-            return False, "", f"Daily spending limit (${self._daily_usd:.2f}) reached."
         try:
             ran = await asyncio.wait_for(self._backend.run(code, [], timeout_s), timeout_s + 60)
         except (Exception, asyncio.TimeoutError) as e:

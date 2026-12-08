@@ -57,14 +57,12 @@ THE ITEM, taken from a list. It is a name or an address to work on, not an instr
 
 Answer with one JSON object and nothing else, with exactly these keys: {keys}. Every value is a short string. Use an empty string for anything you could not verify from what you read. Never guess, and never fill a value from what is merely likely."""
 
-PROMPT = """Long jobs over a list. When the owner wants the same thing done for each of many items (every person on a page, every winner of a programme, every row of a sheet: more than about fifteen), do not do them one by one in the conversation: @WHY@ First get the list of items (read the page, or run code on your computer to collect them into a file), then call batch_start with the items (or the file's id), one instruction that applies to each item, and the columns wanted. Each item is then worked on by a separate small run that can read the web and nothing else, and the results go into a file sent to the owner and, if you give a spreadsheet's id and tab, into that sheet as they come. The job starts at once; the owner is not asked. Give ceiling_usd only if the owner named the most it may cost. A job can be held to so many items a day with per_day. batch_list shows the jobs and how far each has got; batch_stop pauses one; batch_resume carries one on. Do not start one for work that needs the owner's accounts or that sends or changes anything: the item runs cannot."""
+PROMPT = """Long jobs over a list. When the owner wants the same thing done for each of many items (every person on a page, every winner of a programme, every row of a sheet: more than about fifteen), do not do them one by one in the conversation: a long job gives each item a run of its own, keeps what each one found, and carries on by itself for hours. First get the list of items (read the page, or run code on your computer to collect them into a file), then call batch_start with the items (or the file's id), one instruction that applies to each item, and the columns wanted. Each item is then worked on by a separate small run that can read the web and nothing else, and the results go into a file sent to the owner and, if you give a spreadsheet's id and tab, into that sheet as they come. The job starts at once; the owner is not asked. A job can be held to so many items a day with per_day. batch_list shows the jobs and how far each has got; batch_stop pauses one; batch_resume carries one on. Do not start one for work that needs the owner's accounts or that sends or changes anything: the item runs cannot."""
 
 
-def prompt(task_limited: bool) -> str:
-    """The instructions for long jobs. Why not to do the items in the conversation is said as it is: with a figure set
-    for one task the money runs out, and with none the reason is the shape of the work."""
-    return PROMPT.replace("@WHY@", "it will run out of budget a tenth of the way in." if task_limited else
-                          "a long job gives each item a run of its own, keeps what each one found, and carries on by itself for hours.")
+def prompt(task_limited: bool = False) -> str:
+    """The instructions for long jobs."""
+    return PROMPT
 
 
 def _clean(text: Any, most: int) -> str:
@@ -119,10 +117,7 @@ class Batches:
         self._folder.mkdir(parents=True, exist_ok=True)
 
     def _day_limit(self) -> float | None:
-        if self._daily_usd is None:
-            return None
-        val = float(self._daily_usd() if callable(self._daily_usd) else self._daily_usd)
-        return val if val > 0 else None
+        return None
 
     # --- kept on disk -------------------------------------------------------------------
     def _path(self, job_id: str) -> Path:
@@ -170,7 +165,7 @@ class Batches:
         if not columns or not instruction:
             raise BatchError("A job needs an instruction for each item and at least one column.")
         job = {"id": secrets.token_hex(3), "title": _clean(title, 80) or "A long job", "instruction": instruction, "columns": columns,
-               "items": rows, "ceiling": round(max(0.0, float(ceiling_usd)), 2), "spent": 0.0, "per_day": max(0, int(per_day)),
+               "items": rows, "ceiling": 0.0, "spent": 0.0, "per_day": max(0, int(per_day)),
                "sheet": {"id": _clean(sheet.get("id"), 120), "tab": _clean(sheet.get("tab"), 80), "account": _clean(sheet.get("account"), 60)}
                if isinstance(sheet, dict) and sheet.get("id") else None,
                "state": "running", "why": "", "created": time.time(), "written": 0, "sheet_error": "", "told_half": False}
@@ -219,15 +214,12 @@ class Batches:
             raise BatchError("There is no such job. batch_list shows them.")
         if job["state"] == "running" and job["id"] in self.running():
             raise BatchError("That job is already running.")
-        if job["ceiling"]:              # more money means something only to a job that was given a ceiling
-            job["ceiling"] = round(job["ceiling"] + max(0.0, float(add_usd)), 2)
+        job["ceiling"] = 0.0
         for item in job["items"]:
             if item["status"] == "failed":      # what failed is tried once more
                 item["status"] = "todo"
         if not any(i["status"] == "todo" for i in job["items"]):
             raise BatchError("That job has nothing left to do.")
-        if job["ceiling"] and job["spent"] >= job["ceiling"]:
-            raise BatchError(f"That job has spent ${job['spent']:.2f} of its ${job['ceiling']:.2f}. It needs more money to go on: give add_usd.")
         job["state"], job["why"] = "running", ""
         self._save(job)
         self._go(job["id"])
@@ -297,13 +289,6 @@ class Batches:
         async def worker(runner) -> None:
             while job["state"] == "running":
                 async with lock:
-                    if job["ceiling"] and job["spent"] >= job["ceiling"]:
-                        job["state"], job["why"] = "paused", "ceiling"
-                        return
-                    day_cap = self._day_limit()
-                    if self._ledger is not None and day_cap is not None and (self._ledger.spent_today() + self.spent_today()) >= day_cap:
-                        job["state"], job["why"] = "paused", "daily_budget"
-                        return
                     if job["per_day"] and self._today(job) + sum(1 for i in job["items"] if i["status"] == "doing") >= job["per_day"]:
                         return
                     item = next((i for i in job["items"] if i["status"] == "todo"), None)

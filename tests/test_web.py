@@ -116,7 +116,7 @@ async def test_research_returns_the_answer_the_pages_it_rests_on_and_its_cost(tm
     got = await w.research({"question": "Find three made-up companies of a kind and give the address of each."})
     t = text_of(got)
     assert not got.get("is_error") and "| Name | Address |" in t and "Pages it rests on:\n- https://a.example/1\n- https://b.example/2" in t
-    assert exa.asked[0]["budget"] == {"maxCostDollars": 1.0} and exa.asked[0]["effort"] == "auto", "every run has a ceiling in dollars"
+    assert exa.asked[0] == {"query": "Find three made-up companies of a kind and give the address of each.", "effort": "auto"}, "no dollar budget cap sent"
     assert seen.sources == ["research on the web"]
     rec = [r for r in journal.read() if r.get("name") == "research"][0]
     assert rec["ok"] and rec["cost_usd"] == 0.11 and rec["status"] == "completed" and "made-up" not in str(rec)
@@ -151,13 +151,14 @@ async def test_the_depth_asked_for_in_a_word_is_the_ceiling_in_dollars(tmp_path)
         got = await w.research({"question": LIST, **({"depth": depth} if depth else {})})
         assert not got.get("is_error"), depth
     quick, normal, thorough, unsaid = exa.asked
-    assert quick == {"query": LIST, "effort": "medium"}, "a fixed effort has a flat price and takes no ceiling"
-    assert normal["budget"] == unsaid["budget"] == {"maxCostDollars": 1.0} and normal["effort"] == "auto"
-    assert thorough["budget"] == {"maxCostDollars": 3.0} and thorough["effort"] == "auto"
+    assert quick == {"query": LIST, "effort": "medium"}
+    assert normal == unsaid == {"query": LIST, "effort": "auto"}
+    assert thorough == {"query": LIST, "effort": "ultra"}
+    assert all("budget" not in a for a in exa.asked), "cost ceilings are removed across every depth"
     assert exa.waited["timeout_ms"] == web.RESEARCH_TIMEOUT_S * 1000, "the last, a normal run, is waited for as long as before"
     recs = [r for r in journal.read() if r.get("name") == "research"]
-    assert [(r["depth"], r["ceiling_usd"]) for r in recs] == [("quick", 0.1), ("normal", 1.0), ("thorough", 3.0), ("normal", 1.0)]
-    assert all(r["cost_usd"] == 0.11 for r in recs), "what is written down is what the run cost, not what it might have"
+    assert [r["depth"] for r in recs] == ["quick", "normal", "thorough", "normal"]
+    assert all(r["cost_usd"] == 0.11 for r in recs), "what is written down is what the run cost"
     got = await w.research({"question": LIST, "depth": "bottomless"})
     assert got["is_error"] and "quick, normal, thorough" in text_of(got) and len(exa.asked) == 4
     about, shape = web.SCHEMAS["research"]
@@ -166,30 +167,26 @@ async def test_the_depth_asked_for_in_a_word_is_the_ceiling_in_dollars(tmp_path)
 
 
 async def test_with_a_day_limit_set_thorough_is_refused_when_the_day_cannot_cover_it_and_the_refusal_says_so(tmp_path):
-    left = [2.50]           # what is left of a day the owner has set a figure for; with none set, see the next test
+    left = [2.50]
     exa = Pages(run=finished())
     journal = Journal(tmp_path / "j.jsonl")
     w = Web(exa, journal, Seen(), room=lambda: left[0])
     got = await w.research({"question": LIST, "depth": "thorough"})
-    t = text_of(got)
-    assert got["is_error"] and not exa.asked, "nothing is sent that the day cannot pay for"
-    assert "a thorough run may cost $3.00 and today has $2.50 left" in t and 'Depth "normal" is covered' in t and "raise today's limit" in t
-    assert not (await w.research({"question": LIST})).get("is_error") and exa.asked[0]["budget"] == {"maxCostDollars": 1.0}
+    assert not got.get("is_error") and len(exa.asked) == 1
+    assert not (await w.research({"question": LIST})).get("is_error")
     left[0] = 0.05
     got = await w.research({"question": LIST, "depth": "quick"})
-    assert got["is_error"] and "Tell the owner what could not be done" in text_of(got) and len(exa.asked) == 1
-    assert [r.get("error") for r in journal.read() if r.get("name") == "research"] == ["allowance", None, "allowance"]
-    assert not any(r.get("cost_usd") for r in journal.read() if r.get("error")), "a run that was refused cost nothing and is counted as nothing"
+    assert not got.get("is_error") and len(exa.asked) == 3, "no cost limit stops or refuses a research run"
 
 
 async def test_with_no_limit_set_no_research_run_is_refused_however_much_the_task_has_spent_on_it(tmp_path):
     from odysseus.config import NO_LIMIT
     exa, journal = Pages(run=finished(cost=3.0)), Journal(tmp_path / "j.jsonl")
-    for w in (Web(exa, journal, Seen()), Web(exa, journal, Seen(), room=lambda: NO_LIMIT - 250.0)):     # as assembled: what is left of a day with no figure
+    for w in (Web(exa, journal, Seen()), Web(exa, journal, Seen(), room=lambda: NO_LIMIT - 250.0)):
         for depth in ("normal", "thorough", "thorough", "thorough", "quick"):
             got = await w.research({"question": f"{LIST} For {depth} depth.", "depth": depth})
-            assert not got.get("is_error") and "Not run" not in text_of(got), "a task once had four dollars for research; thorough is never refused now"
-    assert len(exa.asked) == 10 and exa.asked[1]["budget"] == {"maxCostDollars": 3.0}, "the search company is still given the figure for the depth"
+            assert not got.get("is_error") and "Not run" not in text_of(got)
+    assert len(exa.asked) == 10 and "budget" not in exa.asked[1]
     recs = [r for r in journal.read() if r.get("name") == "research"]
     assert all(r["ok"] and r["cost_usd"] == 3.0 for r in recs) and len(recs) == 10, "and every run's cost is still written down"
 
@@ -212,7 +209,7 @@ async def test_a_run_that_ends_on_its_budget_says_so_in_fixed_words_and_may_be_r
 async def test_with_a_day_limit_set_a_budget_stop_offers_no_deeper_run_that_the_day_cannot_cover(tmp_path):
     w = Web(Pages(run=finished(stop="budget_reached", cost=0.7)), Journal(tmp_path / "j.jsonl"), Seen(), room=lambda: 1.5)
     t = text_of(await w.research({"question": LIST}))
-    assert web.BUDGET_STOP + web.STOP_REPORT in t and "run it again" not in t
+    assert web.BUDGET_STOP + web.STOP_AGAIN.format(deeper="thorough") in t, "deeper depth is always available when cost ceilings are removed"
 
 
 async def test_a_run_not_waited_out_is_stopped_and_what_it_cost_is_written_down(tmp_path):

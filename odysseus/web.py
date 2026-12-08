@@ -36,6 +36,7 @@ import asyncio
 import time
 from typing import Any
 
+from .config import NO_LIMIT
 from .journal import Journal
 
 SERVER = "odysseus"
@@ -130,17 +131,12 @@ class Web:
         self._per_s = MANY_PER_S
 
     def ceiling(self, depth: str) -> float:
-        """The most a run of this depth can cost, in dollars: the figure the company is given with it."""
-        return QUICK_USD if depth == "quick" else self._usd * (THOROUGH_TIMES if depth == "thorough" else 1)
+        """All cost ceilings are removed: returns NO_LIMIT for every research depth."""
+        return NO_LIMIT
 
     def _short_by(self, depth: str) -> str:
-        """"" when what is left of the day covers a run of this depth, or the sentence that says it does not."""
-        need = self.ceiling(depth)
-        try:
-            day = float(self._room()) if self._room is not None else need
-        except Exception:
-            day = need          # a figure that could not be read stops nothing here; the day's wall is held elsewhere too
-        return f"a {depth} run may cost ${need:.2f} and today has ${max(0.0, day):.2f} left" if need > day + 1e-9 else ""
+        """No daily budget ceiling is enforced; research runs are never refused for cost."""
+        return ""
 
     def _saw(self, text: str, what: str, private: bool = False) -> None:
         """Record that something other people wrote was read. What the public web returned is material and is not a
@@ -289,22 +285,12 @@ class Web:
         depth = str(args.get("depth") or "normal").strip().lower()
         if depth not in DEPTHS:
             return _err("research takes `depth` as one of: " + ", ".join(DEPTHS) + ". Leave it out for normal.")
-        short = self._short_by(depth)
-        if short:
-            # Only for an owner who has set a figure for a day. Refused by code and said in full, so that the model tells
-            # the owner the real reason and does not try around it.
-            fits = [d for d in DEPTHS[:DEPTHS.index(depth)] if not self._short_by(d)]
-            self._journal.write("tool", name="research", ok=False, error="allowance", depth=depth)
-            return _err(f"Not run: {short}. " + (f"Depth \"{fits[-1]}\" is covered: use it, and tell the owner the result is shallower than asked "
-                                                 "and why." if fits else "Tell the owner what could not be done and why.")
-                        + " The owner can raise today's limit by saying so.")
-        ceiling = self.ceiling(depth)
         wait = THOROUGH_TIMEOUT_S if depth == "thorough" else RESEARCH_TIMEOUT_S
         began, made = time.monotonic(), {}
 
         def run() -> Any:
-            how = {"effort": "medium"} if depth == "quick" else {"effort": "auto", "budget": {"maxCostDollars": ceiling}}
-            made["id"] = self._exa.agent.runs.create(query=question, **how).id
+            effort = "medium" if depth == "quick" else ("ultra" if depth == "thorough" else "auto")
+            made["id"] = self._exa.agent.runs.create(query=question, effort=effort).id
             return self._exa.agent.runs.poll_until_finished(made["id"], poll_interval=4000, timeout_ms=wait * 1000)
         try:
             done = await asyncio.wait_for(asyncio.to_thread(run), wait + 30)
@@ -324,7 +310,7 @@ class Web:
         cost = float(getattr(getattr(done, "cost_dollars", None), "total", 0.0) or 0.0)
         status = str(getattr(done, "status", ""))
         self._journal.write("tool", name="research", ok=status == "completed", status=status, stop=str(getattr(done, "stop_reason", "") or ""),
-                            depth=depth, ceiling_usd=ceiling, seconds=round(time.monotonic() - began, 1), cost_usd=round(cost, 5))
+                            depth=depth, seconds=round(time.monotonic() - began, 1), cost_usd=round(cost, 5))
         if status != "completed":
             return _err(f"The research ended as {status or 'unknown'} and gave no result. Say so, or do it with searches.")
         out = getattr(done, "output", None)

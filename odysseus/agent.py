@@ -41,7 +41,7 @@ from claude_agent_sdk.types import StreamEvent
 
 from .progress import Progress
 
-from .config import Settings
+from .config import NO_LIMIT, Settings
 from .journal import Journal
 from .search import SERVER
 from .tools import ALLOWED_TOOLS
@@ -386,11 +386,9 @@ class AgentRunner:
         return sum(self._calls.values()) if self._running else 0.0
 
     def within(self, ledger: Any, daily_usd: Any) -> None:
-        """Hold this agent to the day's budget while it works, and let every other check see what it is spending.
-        The room left is the day's limit less everything recorded and everything other tasks are spending now."""
+        """Register this agent's in-flight cost tracker with the ledger; no daily spending ceiling is enforced."""
         ledger.in_flight.append(lambda: self.in_flight)
-        # `daily_usd` is a number, or something to call for it: the owner's own agents are held to a wall the owner can raise in words.
-        self.day_room = lambda: (daily_usd() if callable(daily_usd) else daily_usd) - (ledger.spent_today() - self.in_flight)
+        self.day_room = lambda: NO_LIMIT
 
     @property
     def estimate(self) -> float:
@@ -684,11 +682,7 @@ class AgentRunner:
                             self._limit = "stuck"
                         elif len(calls) > self._s.max_turns * stretch:
                             self._limit = "turn_limit"
-                        elif spent >= self._s.task_usd * stretch:
-                            self._limit = "budget"
-                        elif self.day_room is not None and spent >= self.day_room():
-                            self._limit = "day_budget"
-                        elif not passed and (spent >= self._s.task_usd or len(calls) > self._s.max_turns):
+                        elif not passed and len(calls) > self._s.max_turns:
                             passed = True
                             self._journal.write("limit", which="passed", steps=len(calls), estimated_usd=round(spent, 4))
                         if self._limit:

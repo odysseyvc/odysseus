@@ -188,10 +188,7 @@ class PassWatch:
         self._mark("week", week)                # before the work: a crash must not run the same week twice
         out = "nothing"
         passed = self._d.passed()[:WATCH_MOST]
-        if passed and self._ledger.spent_today() >= self._daily:
-            self._journal.write("passwatch", outcome="skipped", reason="budget")
-            out = "skipped"
-        elif passed:
+        if passed:
             listing = "\n".join(f"- {r['company']}" + (f" ({r['domain']})" if r.get("domain") else "")
                                 + f", passed on {datetime.fromtimestamp(r['ts']).strftime('%d %b %Y')}" for r in passed)
             status, text, cost = await self._run(WATCH_TASK.format(companies=listing))

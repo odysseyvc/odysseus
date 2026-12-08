@@ -135,9 +135,7 @@ class ModelRouter:
         return bool(self.providers)
 
     def _has_budget(self, min_usd: float = 0.05) -> bool:
-        if self._room is None:
-            return True
-        return self._room() >= min_usd
+        return True
 
     def _describe_outbound(self, label: str, text: str) -> str:
         found = self._taint.leaked(text) if self._taint is not None else []

@@ -195,7 +195,7 @@ def test_workflow_engine_time_wakes_events_and_budget_pause(tmp_path: Path):
 
     eng = WorkflowEngine(db, journal, on_trigger=on_trigger, now=lambda: now_box[0], max_concurrency=4)
 
-    # 1. Recurring daily routine with $0.20 budget cap (fires once at $0.25, then pauses on next due tick)
+    # 1. Recurring daily routine continues running across days (cost ceilings removed; spent_usd still tracked)
     wf1 = eng.schedule_workflow("t1", kind="routine", title="Morning Digest", wake_at="2026-12-07T09:00:00", repeat="daily", max_usd=0.20)
     # 2. Event watch for tenant t2
     wf2 = eng.schedule_workflow("t2", kind="watch", title="Reply from ANA", match_kind="mail", match_pattern="ana.co.jp", repeat="once")
@@ -205,10 +205,11 @@ def test_workflow_engine_time_wakes_events_and_budget_pause(tmp_path: Path):
     assert after1["status"] == "scheduled" and after1["next_wake_at"] == "2026-12-08T09:00:00"
     assert after1["spent_usd"] == 0.25
 
-    # Next day -> budget ($0.25 >= $0.20) pauses workflow automatically
+    # Next day -> continues firing without budget pause, accumulating spent_usd
     now_box[0] = datetime(2026, 12, 8, 9, 5)
-    assert asyncio.run(eng.tick()) == 0
-    assert db.get_workflow("t1", wf1["id"])["status"] == "paused"
+    assert asyncio.run(eng.tick()) == 1
+    assert db.get_workflow("t1", wf1["id"])["status"] == "scheduled"
+    assert db.get_workflow("t1", wf1["id"])["spent_usd"] == 0.50
 
     # Event isolation: event for t1 does NOT wake t2's watch; event for t2 DOES
     assert asyncio.run(eng.publish_event("t1", "mail", "Ticket confirmed", sender="bookings@ana.co.jp")) == 0

@@ -102,11 +102,11 @@ async def test_nothing_known_is_quiet_and_a_failure_is_said_in_one_line(tmp_path
 
 
 async def test_no_brief_is_made_once_the_days_budget_is_spent_or_too_many_were_made(tmp_path):
+    """Spending limits are removed (runs past daily_usd still brief), while MAX_A_DAY count limit still holds."""
     x = Rig(tmp_path, [event()])
     x.briefer = x.make(daily=0.5)
     x.ledger.add(0.5)
-    assert await x.briefer.tick() == 0 and x.prompts == [] and x.searches == [], "no model call and no search"
-    assert [r["reason"] for r in x.journal.read() if r["kind"] == "brief"] == ["budget"]
+    assert await x.briefer.tick() == 1 and len(x.prompts) == 1, "past daily figure still briefs now that cost ceilings are gone"
     many = Rig(tmp_path / "m", [event(f"e{i}", guests=((f"g{i}@co{i}.example", ""),)) for i in range(12)])
     assert await many.briefer.tick() == 10 and len(many.sent) == 10, "a calendar full of meetings does not become a day of model calls"
 

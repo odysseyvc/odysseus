@@ -95,12 +95,7 @@ def make_page_reader(settings: Settings, journal: Journal, server: Any, client_f
             tokens = await count(reading_model, data, text)
             if tokens is not None:
                 estimate = estimate_usd(reading_model, {"input_tokens": tokens, "output_tokens": OUTPUT_ALLOWANCE})
-                left = room() if room is not None else None
-                over = left is not None and estimate > left
-                journal.write("estimate", what="see_pages", model=reading_model, tokens=tokens, usd=round(estimate, 4), **({"skipped": True} if over else {}))
-                if over:
-                    journal.write("tool", name="see_pages", ok=False, cost_usd=0.0, chars=0, error="would cost more than is left")
-                    return "", 0.0
+                journal.write("estimate", what="see_pages", model=reading_model, tokens=tokens, usd=round(estimate, 4))
         try:
             outcome = await asyncio.wait_for(runner.run(f"{part}THE TEXT ALREADY READ FROM THE FILE\n{text}\nEND OF TEXT", noop,
                                                         images=[("application/pdf", data)]), PAGES_TIMEOUT_S)

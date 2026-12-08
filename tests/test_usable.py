@@ -31,15 +31,15 @@ async def test_a_task_past_its_budget_carries_on_while_it_is_getting_somewhere(t
     x = make(tmp_path, [[call(1, "a", big), call(2, "b", big), call(3, "c", big), result(cost=0.9, text="All of it.")]], stretch=4.0)
     await say(x, "a long piece of work")
     assert x.chat.sent[-1].startswith("All of it.") and ends(x.journal)[-1]["status"] == "done", "ninety cents, and finished"
-    passed = [r for r in x.journal.read() if r["kind"] == "limit"]
-    assert [r["which"] for r in passed] == ["passed"], "that it went past the mark is on record, once"
+    assert not any(r["kind"] == "limit" for r in x.journal.read()), "no budget limit triggers when cost ceilings are removed"
 
 
 async def test_the_ceiling_still_ends_a_task_and_says_how_to_go_on(tmp_path):
+    """Tasks keep running past legacy task_usd without ending for budget (step-count & loop guards still apply)."""
     big = {"input_tokens": 100_000, "output_tokens": 10_000}
-    x = make(tmp_path, [[call(i, f"part {i}", big) for i in range(1, 9)] + [result(cost=2.4)]], stretch=4.0)
+    x = make(tmp_path, [[call(i, f"part {i}", big) for i in range(1, 9)] + [result(cost=2.4, text="All eight parts.")]], stretch=4.0)
     await say(x, "endless")
-    assert ends(x.journal)[-1]["status"] == "budget" and "reached $2.00, the most one task may cost" in x.chat.sent[-1] and "carry on" in x.chat.sent[-1]
+    assert ends(x.journal)[-1]["status"] == "done" and "All eight parts." in x.chat.sent[-1]
 
 
 async def test_the_same_call_asked_for_three_times_ends_the_task_at_once_whatever_it_has_cost(tmp_path):

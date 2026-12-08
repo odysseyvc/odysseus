@@ -609,7 +609,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
             conv = late.get("c")
             if conv is not None:
                 conv.record_delivery(notice)
-                if not conv.busy and ledger.spent_today() < settings.daily_usd:
+                if not conv.busy:
                     summary = goals.format_summary(goal, detailed=True)
                     prompt = (
                         f"[From the program, not the owner: your persistent goal woke automatically ({reason}). "
@@ -874,7 +874,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                                 browser=browser, ocr=ocr, anyapp=anyapp, tracing=tracing, voice=voice, watches=watches, attio=attio, services=services,
                                 pages=pages, links=Fetcher() if ocr is not None else None, history=history, decisions=decisions, worker=workers, checkins=checkins,
                                 closer=make_closer(journal, second_call, settings.background_model), files=shelf, skills=skills,
-                                deckview=DeckViewer(browser._b, apps.messages_for_code, viewer_address, journal, max(settings.task_usd, 1.0))
+                                deckview=DeckViewer(browser._b, apps.messages_for_code, viewer_address, journal, NO_LIMIT)
                                 if vc_on and browser is not None and apps is not None else None)
     late["c"] = conversation
     conversation.can_raise_day = host

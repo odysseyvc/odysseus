@@ -163,8 +163,8 @@ class Briefer:
         for m in due:
             key = f"{m['id']}@{m['start'].isoformat()}"
             today = sum(1 for v in self._done.values() if v[:10] == now.date().isoformat())
-            if today >= MAX_A_DAY or self._ledger.spent_today() >= self._daily_usd:
-                self._journal.write("brief", event=m["id"], outcome="skipped", reason="daily limit" if today >= MAX_A_DAY else "budget")
+            if today >= MAX_A_DAY:
+                self._journal.write("brief", event=m["id"], outcome="skipped", reason="daily limit")
                 self._mark(key)
                 continue
             self._mark(key)             # before the work: a crash half-way must not produce the same brief twice

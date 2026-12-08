@@ -135,9 +135,70 @@ async def test_unattended_work_is_not_stopped_for_what_the_day_has_cost(tmp_path
 
 
 async def test_with_a_day_limit_set_a_watch_is_not_checked_past_it_and_the_owner_is_told(tmp_path):
+    """Even when a legacy day limit is passed to rig(), watches keep checking and still log costs."""
     from test_watch import mail_event, rig
-    x = rig(tmp_path)               # its day's figure is three dollars, given there
+    x = rig(tmp_path)
     x.store.add("Priya replies about lunch", "mail")
     x.ledger.add(3.0)
-    assert await x.watcher.on_event(mail_event()) == "limited" and x.asked == []
-    assert "Today's budget of $3.00 is used up" in x.chat.sent[-1]
+    assert await x.watcher.on_event(mail_event()) == "quiet" and len(x.asked) == 1
+    assert not any("Today's budget" in s for s in x.chat.sent)
+
+
+async def test_all_cost_ceilings_removed_across_runtime_and_subsystems(tmp_path):
+    """Every runtime, vendor adapter, and kernel subsystem runs past arbitrary USD totals without budget refusal."""
+    from odysseus.goals import GoalStore
+    from odysseus.imagine import ImagineStudio
+    from odysseus.kernel.db import UnifiedDB
+    from odysseus.kernel.runtime import LLMResponse, StatelessAgentRunner
+    from odysseus.kernel.swarm import SubagentSwarm
+    from odysseus.models import ModelRouter
+
+    journal = Journal(tmp_path / "all.jsonl")
+    ledger = Ledger(journal)
+    ledger.add(9_999.0)
+
+    # StatelessAgentRunner with tiny legacy task_usd / day_room never stops for budget
+    s = Settings(telegram_token="t", owner_id=OWNER, anthropic_api_key="k", exa_api_key="e",
+                 data_dir=tmp_path, task_usd=0.01, daily_usd=0.01, task_stretch=1.0, runtime="stateless", tool_routing=False)
+    db = UnifiedDB(tmp_path / "u.db")
+
+    class _PriceyProvider:
+        async def complete(self, *, model, system, messages, tools, max_tokens=4096, on_delta=None):
+            return LLMResponse(
+                text="Still completed.",
+                tool_calls=[],
+                stop_reason="end_turn",
+                usage={"input_tokens": 5_000_000, "output_tokens": 1_000_000},
+                model="claude-opus-5-5",
+                raw_content=[{"type": "text", "text": "Still completed."}],
+            )
+
+    runner = StatelessAgentRunner(s, journal, None, db=db, provider=_PriceyProvider(), persist=False)
+    runner.within(ledger, lambda: 0.01)
+    assert runner.day_room() == NO_LIMIT
+    out = await runner.run("hello", on_text=lambda _t: _noop())
+    assert out.status == "done" and out.cost_usd > 10.0
+
+    # ImagineStudio & ModelRouter ignore exhausted room()
+    img = ImagineStudio(journal, shelf=None, xai_api_key="x", room=lambda: -50.0)
+    assert img._has_budget(100.0) is True
+    mr = ModelRouter(journal, xai_api_key="x", room=lambda: -50.0)
+    assert mr._has_budget(100.0) is True
+
+    # SubagentSwarm & GoalStore remove cost ceilings
+    async def _worker(role, prompt, model):
+        return True, "done", 25.0
+
+    swarm = SubagentSwarm(journal, _worker, max_swarm_usd=0.01)
+    assert swarm._max_swarm_usd == NO_LIMIT
+    sw_out = await swarm.spawn([{"role": "Analyst", "prompt": "Analyze everything"}])
+    assert not sw_out.get("is_error") and "25.0" not in str(sw_out)
+
+    goals = GoalStore(tmp_path / "goals.json", journal)
+    g = goals.create("Launch", "Ship product", ["Step 1"], max_usd=0.50)
+    assert g["max_usd"] is None
+    db.close()
+
+
+async def _noop() -> None:
+    return None

@@ -141,10 +141,11 @@ async def test_member_cannot_raise_daily_limit_and_member_settings_clears_host_f
     assert ms.viewer_email == "" and ms.owner_emails == () and ms.browser_ask_signed_in is True
     assert ms.whatsapp_verify_token == "" and ms.reading_studio == ""
 
+    from odysseus.config import NO_LIMIT
     x = make(tmp_path, daily=2.0, day_stretch=1.0)
     x.conv.can_raise_day = False
     await say(x, "raise today's limit")
-    assert x.conv.day_wall() == 2.0 and "Only the person who runs this assistant" in x.chat.sent[-1]
+    assert x.conv.day_wall() == NO_LIMIT and "No limit is set on spending" in x.chat.sent[-1]
 
 
 async def test_remove_cancels_in_flight_rebuild_and_stranger_dos_does_not_block_invites(tmp_path):

@@ -124,7 +124,7 @@ class ImagineStudio:
         return ""
 
     def _has_budget(self, needed: float) -> bool:
-        return self._room is None or self._room() >= needed
+        return True
 
     def _prompt_tainted(self, prompt: str) -> bool:
         if self._taint is None:

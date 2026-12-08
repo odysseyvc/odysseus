@@ -270,7 +270,8 @@ async def test_the_one_who_asks_pays_for_the_drafting(tmp_path):
     spent = qrig(tmp_path / "s", daily=0.01)
     spent.journals[A].write("tool", name="x", cost_usd=0.02)
     out = await spent.run({"person": "Tara", "question": Q})
-    assert out.get("is_error") and "today's budget is used up" in text(out) and spent.told[B] == []
+    await spent.settle()
+    assert not out.get("is_error") and "Put to Tara's assistant" in text(out) and spent.shown[B]
 
 
 async def test_a_declined_or_failed_or_lapsed_draft_sends_none_of_its_words(tmp_path):

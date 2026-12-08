@@ -13,7 +13,7 @@ Security invariants (enforced in code, never by prompt):
   * taint egress check   prompts carrying private account details trigger the Gate before fan-out
   * untrusted ingress    synthesized swarm output is stamped into `Taint` so poisoned web/X text
                          inside any subagent can never trigger silent actions in the parent
-  * hard ceilings        max 6 parallel agents, per-agent timeout, and per-swarm USD budget cap
+  * bounds               max 6 parallel agents and per-agent timeout; no USD cost cap
 """
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
+from ..config import NO_LIMIT
 from ..journal import Journal
 from ..taint import Taint
 from .registry import READ, CapabilityRegistry, CapabilitySpec
@@ -48,7 +49,7 @@ def _err(text: str) -> dict[str, Any]:
 
 
 class SubagentSwarm:
-    """Bounded parallel read-only specialist swarm with per-swarm timeout and USD budget."""
+    """Bounded parallel read-only specialist swarm with per-agent timeout and no USD ceiling."""
 
     def __init__(
         self,
@@ -58,14 +59,14 @@ class SubagentSwarm:
         taint: Taint | None = None,
         max_agents: int = MAX_SWARM,
         timeout_s: float = DEFAULT_TIMEOUT_S,
-        max_swarm_usd: float = 0.50,
+        max_swarm_usd: float = NO_LIMIT,
     ):
         self._journal = journal
         self._worker = worker
         self._taint = taint
         self._max_agents = max(1, min(MAX_SWARM, int(max_agents)))
         self._timeout_s = max(5.0, float(timeout_s))
-        self._max_swarm_usd = max(0.05, float(max_swarm_usd))
+        self._max_swarm_usd = NO_LIMIT
 
     async def _run_one(self, task: SwarmTask) -> dict[str, Any]:
         t0 = time.monotonic()

@@ -400,16 +400,14 @@ class Watcher:
             now = self._now()
             while self._runs and now - self._runs[0] > timedelta(hours=1):
                 self._runs.popleft()
-            over_budget = self._ledger.spent_today() >= self._daily_usd
-            if len(self._runs) >= MAX_PER_HOUR or over_budget:
-                self._journal.write("event", trigger=slug, outcome="limited", reason="budget" if over_budget else "hourly")
+            if len(self._runs) >= MAX_PER_HOUR:
+                self._journal.write("event", trigger=slug, outcome="limited", reason="hourly")
                 # An event that is not checked is a watch that silently did not fire, so the owner is told, at most once an hour.
                 # With no watch set there is no promise to break: the mail is only not weighed, and that is in the log.
                 if watches and (self._limited_told is None or now - self._limited_told >= timedelta(hours=1)):
                     self._limited_told = now
-                    await self._say((f"Today's budget of ${self._daily_usd:.2f} is used up" if over_budget else
-                                     f"New {about} is arriving faster than I check it (my limit is {MAX_PER_HOUR} checks an hour)")
-                                    + ", so some of what arrives is not being checked against your watches for now.")
+                    await self._say(f"New {about} is arriving faster than I check it (my limit is {MAX_PER_HOUR} checks an hour)"
+                                    ", so some of what arrives is not being checked against your watches for now.")
                 return "limited"
             self._runs.append(now)
             if watches:

@@ -154,8 +154,8 @@ class BrowserUseBackend:
 
     @staticmethod
     def _cap(max_cost_usd: float) -> dict[str, Any]:
-        """The vendor is given a ceiling for a run only when there is one. With none, the field is left out."""
-        return {"max_cost_usd": max_cost_usd} if max_cost_usd != NO_LIMIT else {}
+        """All cost ceilings are removed: never send a vendor `max_cost_usd` cap."""
+        return {}
 
     def run(self, task: str, signed_in: bool, max_cost_usd: float) -> RunResult:
         kwargs: dict[str, Any] = self._cap(max_cost_usd)

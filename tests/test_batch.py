@@ -97,23 +97,21 @@ async def test_every_item_is_done_once_and_the_results_come_as_a_file_and_rows_i
     assert all(r[2] == "'=HYPERLINK(1)" for r in rows[1:]), "a cell from a web page is never left to be run as a formula"
     name, data = files[0]
     assert name == "Founders.csv" and data.decode("utf-8-sig").count("\n") == 61 and "dropped" not in data.decode("utf-8-sig")
-    assert any("halfway" in s for s in sent) and "finished. 60 of 60 done" in sent[-1] and "$0.60 of $5.00" in sent[-1]
+    assert any("halfway" in s for s in sent) and "finished. 60 of 60 done" in sent[-1] and "$" not in sent[-1]
     kinds = [r["kind"] for r in Journal(tmp_path / "j.jsonl").read()]
     assert kinds.count("batch_item") == 60 and kinds[0] == "batch_start" and kinds[-1] == "batch_end"
 
 
 async def test_it_stops_at_the_ceiling_says_so_and_carries_on_only_with_more_money(tmp_path):
+    """Cost ceilings are removed: even with ceiling_usd passed, the batch job runs all items to completion."""
     b, sent, files, _, _ = rig(tmp_path, [reader(cost=0.10)])
     job = b.start("Roster", [f"P{n}" for n in range(10)], "Find it.", ["Role"], 0.30)
     await finished(b, job["id"])
     got = b.get(job["id"])
-    assert got["state"] == "paused" and got["why"] == "ceiling" and sum(i["status"] == "done" for i in got["items"]) == 3
-    assert "stopped at the $0.30 set for it, with 7 still to do" in sent[-1] and len(files) == 1
-    with pytest.raises(BatchError, match="needs more money"):
-        b.resume(job["id"])
-    b.resume(job["id"], add_usd=1.0)
-    await finished(b, job["id"])
-    assert b.get(job["id"])["state"] == "done" and "10 of 10 done" in sent[-1]
+    assert got["state"] == "done" and sum(i["status"] == "done" for i in got["items"]) == 10
+    assert got["spent"] == pytest.approx(1.0) and "10 of 10 done" in sent[-1]
+    with pytest.raises(BatchError, match="nothing left to do"):
+        b.resume(job["id"], add_usd=1.0)
 
 
 async def test_a_failed_item_is_counted_kept_out_of_the_results_and_tried_again_on_request(tmp_path):
@@ -206,9 +204,9 @@ async def test_items_can_come_from_a_kept_file_and_the_tools_say_what_happened(t
     await finished(b, job["id"])
     assert "From a file: done; 3 of 3 done" in (await h["batch_list"]({}))["content"][0]["text"]
     capped = await h["batch_start"]({"title": "Capped", "items": ["A"], "instruction": "Find it.", "columns": ["Role"], "ceiling_usd": 2})
-    assert "1 items, up to $2.00" in capped["content"][0]["text"], "a figure the owner named is held to and said"
+    assert "1 items. It runs" in capped["content"][0]["text"] and "up to $" not in capped["content"][0]["text"]
     await finished(b, b.jobs()[-1]["id"])
-    assert "Capped: done; 1 of 1 done; $0.01 of $2.00" in (await h["batch_list"]({}))["content"][0]["text"]
+    assert "Capped: done; 1 of 1 done" in (await h["batch_list"]({}))["content"][0]["text"]
     assert (await h["batch_start"]({"title": "x", "items_file": "nope", "instruction": "y", "columns": ["A"]})).get("is_error")
     assert (await h["batch_stop"]({"id": job["id"]})).get("is_error"), "a finished job is not running"
 

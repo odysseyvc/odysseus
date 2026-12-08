@@ -122,9 +122,6 @@ class Leads:
             self._journal.write("leads", outcome="reused", kept=len(earlier["found"]))
             return list(earlier["found"])
         exclude = list(dict.fromkeys([*exclude, *(earlier.get("names") or [])]))
-        if self._ledger.spent_today() >= self._daily:
-            self._journal.write("leads", outcome="skipped", reason="budget")
-            return []
         who = name + (f", of {company}" if company else "")
         prompt = TASK.format(who=who, name=name, exclude=", ".join([name, *list(exclude)[:20]]))
         async with self._one:

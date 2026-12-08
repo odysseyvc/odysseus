@@ -582,7 +582,7 @@ async def test_nothing_the_program_says_to_the_owner_or_the_model_names_a_comman
 
 
 def test_a_run_is_given_a_ceiling_by_the_vendor_only_when_the_owner_has_set_one(tmp_path):
-    """With no figure for one task (the default), the field is left out of what the vendor is sent; with one, it is the figure."""
+    """All cost ceilings are removed: max_cost_usd is never sent to the browser vendor."""
     created = []
 
     class Runs:
@@ -595,7 +595,7 @@ def test_a_run_is_given_a_ceiling_by_the_vendor_only_when_the_owner_has_set_one(
         for run in (lambda: backend.run("Read the page.", False, cap), lambda: backend.run_in("Read the page.", cap)):
             with pytest.raises(RuntimeError):
                 run()
-    assert created == [{}, {}, {"max_cost_usd": 0.5}, {"max_cost_usd": 0.5}]
+    assert created == [{}, {}, {}, {}]
 
 
 async def test_each_look_while_waiting_is_written_down_and_the_owner_is_told_where_and_for_how_long(tmp_path):

@@ -426,8 +426,6 @@ class Switchboard:
             x.state, x.why = REJECTED, "off"
         elif them.draft is None or them.ask_owner is None or me.receive is None:
             x.state, x.why = REJECTED, "no_drafting"
-        elif me.spent is not None and me.spent() >= me.daily_usd:
-            x.state, x.why = REJECTED, "budget"
         elif not self._may_ask(asker, answerer, QUESTION):
             x.state, x.why = REJECTED, "limit"
         self._log(x, chars=len(x.question))

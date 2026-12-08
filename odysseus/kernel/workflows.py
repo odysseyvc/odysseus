@@ -94,24 +94,6 @@ class WorkflowEngine:
         return wf
 
     async def _dispatch(self, wf: dict[str, Any], reason: str) -> bool:
-        if wf.get("max_usd", 0.0) > 0 and wf.get("spent_usd", 0.0) >= wf["max_usd"]:
-            self._db.upsert_workflow(
-                wf["tenant_id"],
-                workflow_id=wf["id"],
-                kind=wf["kind"],
-                title=wf["title"],
-                status="paused",
-                next_wake_at="",
-                repeat=wf["repeat"],
-                match_kind=wf["match_kind"],
-                match_pattern=wf["match_pattern"],
-                max_usd=wf["max_usd"],
-                spent_usd=wf["spent_usd"],
-                payload={**wf.get("payload", {}), "pause_reason": "workflow budget reached"},
-            )
-            self._journal.write("workflow", action="budget_paused", id=wf["id"], tenant=wf["tenant_id"])
-            return False
-
         cost = 0.0
         async with self._sem:
             if self._on_trigger is not None:

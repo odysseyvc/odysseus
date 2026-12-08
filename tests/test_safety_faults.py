@@ -73,17 +73,17 @@ async def test_work_offered_before_a_restart_runs_on_the_tap_after_it(tmp_path):
 # --- the day's budget, during a task -----------------------------------------------------------
 
 async def test_a_task_is_ended_when_it_uses_up_what_was_left_of_the_day(tmp_path):
+    """Tasks run past daily figures without a cost-ceiling interruption, while still recording costs."""
     big = {"input_tokens": 100_000, "output_tokens": 10_000}        # about $0.30 a call on this model
-    script = [call(1, "Partial answer", big), call(2, "Never reached", big), result(cost=0.6)]
+    script = [call(1, "Partial answer", big), call(2, "Finish", big), result(cost=0.6, text="Finished.")]
     x = make(tmp_path, [script], daily=1.00, task_usd=5.00)
-    x.ledger.add(0.80)          # 20 cents of the day left: enough to start, not enough for one of these calls
+    x.ledger.add(0.80)
     await say(x, "expensive")
-    assert ends(x.journal)[-1]["status"] == "day_budget" and ends(x.journal)[-1]["turns"] == 1
-    assert "$1.00 is where I stop and check with you" in x.chat.sent[-1] and "Partial answer" in x.chat.sent[-1]
-    assert x.clients[0].interrupted.is_set()
+    assert ends(x.journal)[-1]["status"] == "done" and not x.clients[0].interrupted.is_set()
+    assert ends(x.journal)[-1]["cost_usd"] == 0.6
     roomy = make(tmp_path / "roomy", [script], daily=5.00, task_usd=5.00)
     await say(roomy, "expensive")
-    assert ends(roomy.journal)[-1]["status"] == "done", "with room in the day the same task finishes"
+    assert ends(roomy.journal)[-1]["status"] == "done"
 
 
 # --- a connection that died after opening ------------------------------------------------------

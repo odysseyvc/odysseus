@@ -59,7 +59,7 @@ async def test_web_research_timeouts_and_36k_limit_with_explicit_cut_marker(tmp_
 
     res_thorough = await w.research({"question": "List twenty Indian startups in deep tech with details.", "depth": "thorough"})
     assert exa.waited["timeout_ms"] == 480_000
-    assert exa.asked[-1]["budget"] == {"maxCostDollars": 3.0}
+    assert exa.asked[-1] == {"query": "List twenty Indian startups in deep tech with details.", "effort": "ultra"}
     assert "20. Startup 20:" in res_thorough["content"][0]["text"]
 
     # Over 36,000 chars triggers an explicit cut marker instead of silent slicing

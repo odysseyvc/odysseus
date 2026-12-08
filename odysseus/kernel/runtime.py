@@ -27,7 +27,7 @@ from typing import Any, Awaitable, Callable, Protocol
 from claude_agent_sdk import PermissionResultAllow
 
 from ..agent import Outcome, PRICES, REFUSED, estimate_usd
-from ..config import Settings
+from ..config import NO_LIMIT, Settings
 from ..journal import Journal
 from ..progress import Progress
 from ..search import SERVER
@@ -825,7 +825,7 @@ class StatelessAgentRunner:
         return sum(self._calls.values())
 
     def within(self, ledger: Any, wall: Any) -> None:
-        self.day_room = lambda: (wall() if callable(wall) else wall) - ledger.spent_today()
+        self.day_room = lambda: NO_LIMIT
 
     async def start(self) -> None:
         # Stateless: zero subprocess boot cost! Just lazily resolve SDK tool list if needed.
@@ -1286,16 +1286,9 @@ class StatelessAgentRunner:
                         if not (messages and messages[-1].get("role") == "user"):
                             messages.append({"role": "user", "content": "Carry on with the task from your notes."})
 
-                spent = sum(self._calls.values())
                 self.stuck_why = progress.stuck()
                 if self.stuck_why:
                     limit_hit = "stuck"
-                    break
-                if spent >= self._s.task_usd * stretch:
-                    limit_hit = "budget"
-                    break
-                if self.day_room is not None and spent >= self.day_room():
-                    limit_hit = "day_budget"
                     break
             else:
                 limit_hit = "turn_limit"

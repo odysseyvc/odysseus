@@ -243,14 +243,14 @@ async def test_a_routine_that_crashes_is_announced_and_the_loop_survives(tmp_pat
 
 
 async def test_a_routine_is_not_run_once_the_daily_budget_is_spent(tmp_path):
+    """Spending ceilings are removed: routines and reminders still run past daily_usd."""
     x = rig(tmp_path, daily=0.01)
     x.ledger.add(0.01)
     x.store.add("routine", "Summarise the news.", "2026-11-17T10:00")
     x.store.add("reminder", "Free of charge", "2026-11-17T10:00")
     await x.sched.tick()
-    assert x.calls == [], "no model call was made"
-    assert any("budget" in s and "failed" in s for s in x.chat.sent)
-    assert "Reminder: Free of charge" in x.chat.sent, "reminders cost nothing and still arrive"
+    assert x.calls == ["Summarise the news."]
+    assert "Reminder: Free of charge" in x.chat.sent
 
 
 async def test_every_run_has_exactly_one_recorded_outcome(tmp_path):

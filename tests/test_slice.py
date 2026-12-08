@@ -283,14 +283,13 @@ def test_cost_estimate_from_token_counts():
 
 
 async def test_task_over_budget_is_ended_by_our_own_count(tmp_path):
+    """Cost ceilings are removed: high-token tasks complete and still record cost in the journal."""
     big = {"input_tokens": 50_000, "output_tokens": 5_000}          # about $0.30 a call on this model
-    script = [call(1, "Partial answer", big), call(2, "More", big), call(3, "Never reached", big), result(cost=0.9)]
+    script = [call(1, "Partial answer", big), call(2, "More", big), call(3, "Finished.", big), result(cost=0.9, text="Finished.")]
     x = make(tmp_path, [script])
     await say(x, "expensive")
-    assert "reached $0.50, the most one task may cost" in x.chat.sent[-1] and "More" in x.chat.sent[-1] and "carry on" in x.chat.sent[-1]
-    assert x.clients[0].interrupted.is_set()
-    assert ends(x.journal)[-1]["status"] == "budget" and ends(x.journal)[-1]["turns"] == 2
-    assert "limit" in kinds(x.journal)
+    assert x.chat.sent[-1].startswith("Finished.") and not x.clients[0].interrupted.is_set()
+    assert ends(x.journal)[-1]["status"] == "done" and ends(x.journal)[-1]["cost_usd"] == pytest.approx(0.9)
 
 
 async def test_task_over_step_limit_is_ended_by_our_own_count(tmp_path):
@@ -312,8 +311,7 @@ async def test_daily_budget_refuses_before_any_model_call(tmp_path):
     x = make(tmp_path, daily=0.02)
     x.ledger.add(0.02)
     await say(x, "hello")
-    assert x.clients == []
-    assert "where I stop" in x.chat.sent[0] and "not started" in x.chat.sent[0]
+    assert len(x.clients) == 1 and ends(x.journal)[-1]["status"] == "done"
 
 
 async def test_ledger_is_rebuilt_from_the_journal(tmp_path):

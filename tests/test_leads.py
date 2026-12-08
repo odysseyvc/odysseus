@@ -60,12 +60,17 @@ async def test_the_search_is_given_a_name_and_a_company_and_people_the_firm_has_
 
 
 async def test_no_budget_a_failure_or_nobody_gives_an_empty_list_and_never_an_error(tmp_path):
-    for i, kw in enumerate(({"status": "error"}, {"status": "crash"}, {"reply": "NO_REPLY"}, {"reply": "I could not find anything useful."}, {"daily": 0.0})):
+    """A failure or empty answer gives an empty list without error; zero daily figure no longer suppresses leads."""
+    for i, kw in enumerate(({"status": "error"}, {"status": "crash"}, {"reply": "NO_REPLY"}, {"reply": "I could not find anything useful."})):
         folder = tmp_path / str(i)
         folder.mkdir()
         x = rig(folder, **kw)
         assert await x.leads.find("Tara Menon") == [], kw
-        assert bool(x.prompts) == ("daily" not in kw), "with the day's budget spent, nothing is run"
+        assert bool(x.prompts)
+    zero_daily = tmp_path / "zero_daily"
+    zero_daily.mkdir()
+    xz = rig(zero_daily, daily=0.0)
+    assert len(await xz.leads.find("Tara Menon")) == 3 and xz.prompts, "daily=0 no longer blocks leads"
     assert await rig(tmp_path).leads.find("  ") == []
     x = rig(tmp_path, known=("unreachable",))
     assert [f["name"] for f in await x.leads.find("Tara Menon")][-1] == "Sam Rivera", "a database that cannot answer does not remove a name"

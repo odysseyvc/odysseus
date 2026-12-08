@@ -566,8 +566,6 @@ class Scheduler:
             self._unsaid_logged = False
 
     async def _routine(self, job: Job, suffix: str) -> tuple[str, str, float]:
-        if self._ledger.spent_today() >= self._daily_usd:
-            return "failed", f"today's budget of ${self._daily_usd:.2f} is used up", 0.0
         permit = self._store.permit(job.id) if hasattr(self._store, "permit") else None
         instructions = job.text
         if permit is not None and permit["state"] == "on":
