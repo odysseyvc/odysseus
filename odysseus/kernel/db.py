@@ -245,6 +245,7 @@ class UnifiedDB:
 
     def replace_messages(self, tenant_id: str, session_id: str, messages: list[dict[str, Any]]) -> None:
         """Put these messages in place of everything saved for the conversation, in this order, in one transaction."""
+        self.create_session(tenant_id, session_id=session_id)
         ts = self._stamp()
         with self._lock:
             self._conn.execute("DELETE FROM messages WHERE session_id = ? AND tenant_id = ?", (session_id, str(tenant_id)))

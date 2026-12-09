@@ -119,6 +119,10 @@ DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
     ),
 }
 
+# Heavy asynchronous tools that stay discoverable via `find_capability` / history pinning,
+# never auto-injected merely because a common English word like "research" appears in the prompt.
+HEAVY_ON_DEMAND: frozenset[str] = frozenset({"research"})
+
 # Canonical dedup: if the preferred tool is present, suppress the overlapping legacy tool
 # unless the user's message explicitly asks for the legacy name.
 CANONICAL_PREFERENCES: dict[str, str] = {
@@ -243,7 +247,7 @@ class IntentToolRouter:
         if q_tokens:
             scored: list[tuple[int, str]] = []
             for name, schema in by_name.items():
-                if name in seen or name in suppressed_set:
+                if name in seen or name in suppressed_set or name in HEAVY_ON_DEMAND:
                     continue
                 hay = f"{name.replace('_', ' ')} {schema.get('description', '')}".lower()
                 hits = sum(1 for tok in q_tokens if tok in hay)
