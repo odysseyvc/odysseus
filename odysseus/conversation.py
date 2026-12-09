@@ -250,6 +250,7 @@ class Conversation:
         self.goals: Any = None          # persistent multi-day goals (goals.py); set by the program
         self.onboarding: Any = None     # Life Sweep, Trust Ladder & /meet/<handle> (onboarding.py); set by the program
         self.morning: Any = None        # 8am WhatsApp Morning Brief engine (morning.py); set by the program
+        self.sourcing: Any = None       # daily startup sourcing engine (sourcing.py); set by the program
         self.people_graph: Any = None   # Auto People Graph indexer (people_graph.py); set by the program
         self._shown_goals: str = ""
         self.reading: Any = None        # reading notes for the owner's website (booknotes.py); set by the program when configured
@@ -672,6 +673,37 @@ class Conversation:
                 await chat.send("Morning Brief is not set up here yet.")
                 return
             await self.morning.send_brief(chat)
+            return
+        if command == "/sourcing" or command.startswith("/sourcing "):
+            if self.sourcing is None:
+                await chat.send("Startup sourcing is not enabled here yet.")
+                return
+            arg = text[len("/sourcing"):].strip()
+            low_arg = arg.lower()
+            if low_arg == "sync":
+                res = await self.sourcing.sync()
+                await chat.send(
+                    f"Synced {res.get('fetched', 0)} startup entries ({res.get('added', 0)} new, {res.get('updated', 0)} updated). "
+                    f"Run `/sourcing` for today's top shortlist."
+                )
+                return
+            if low_arg == "export":
+                data = self.sourcing.export_csv()
+                fname = f"sourcing_tracker_{self._now().date().isoformat()}.csv"
+                if hasattr(chat, "send_file"):
+                    await chat.send_file(fname, data=data, caption="Living Startup Sourcing Tracker CSV (Attio-deduped)")
+                else:
+                    await chat.send(data.decode("utf-8-sig", errors="replace")[:3500])
+                return
+            if low_arg.startswith("pass "):
+                target = arg[5:].strip()
+                row = self.sourcing.mark_status(target, "passed", note="Passed by owner")
+                await chat.send(
+                    f"Marked `{row['name']}` as passed (won't resurface)." if row
+                    else f"Could not find `{target}` in your sourcing pool."
+                )
+                return
+            await self.sourcing.send_digest(chat, limit=int(getattr(self._s, "sourcing_count", 8) or 8))
             return
         if command == "/traces" or command.startswith("/traces "):
             pub = str(getattr(self._s, "langfuse_public_key", "") or "").strip()
@@ -1400,6 +1432,23 @@ class Conversation:
             target_chat = self.chat_now or self.own_chat
             if target_chat is not None:
                 asyncio.create_task(self.handle(user_id, follow_prompt, target_chat))
+            return ack
+        if self.sourcing is not None and str(offer_id or "").startswith("src_"):
+            picked = self.sourcing.prompt_for_choice(offer_id, index)
+            if picked is None:
+                return "This sourcing option is no longer open."
+            kind, payload, ack = picked
+            target_chat = self.chat_now or self.own_chat
+            if kind == "export_csv" and target_chat is not None:
+                data = self.sourcing.export_csv()
+                fname = f"sourcing_tracker_{self._now().date().isoformat()}.csv"
+                if hasattr(target_chat, "send_file"):
+                    asyncio.create_task(target_chat.send_file(fname, data=data, caption="Living Startup Sourcing Tracker CSV"))
+                else:
+                    asyncio.create_task(target_chat.send(data.decode("utf-8-sig", errors="replace")[:3500]))
+                return ack
+            if target_chat is not None and payload:
+                asyncio.create_task(self.handle(user_id, payload, target_chat))
             return ack
         offer = self._offers.get(offer_id)
         if not isinstance(offer, dict):

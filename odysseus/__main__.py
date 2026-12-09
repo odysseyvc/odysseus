@@ -573,7 +573,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     # Native Persistent Playwright Browser, Parallel Specialist Swarm, Temporal Knowledge Graph).
     goals = toolsmith = model_router = studio = phone_concierge = finance_desk = companion_bridge = None
     native_browser = subagent_swarm = knowledge_graph = people_graph = None
-    action_bundles = anticipation_engine = evolution_engine = a2a_hub = places_engine = None
+    action_bundles = anticipation_engine = evolution_engine = a2a_hub = places_engine = sourcing_engine = None
     onboarding_concierge = saas_control = None
     web_app_box: dict[str, Any] = {}
     if not firm:
@@ -799,6 +799,44 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
         )
         me.closers.append(places_engine.close)
 
+        if vc_on:
+            from . import sourcing as sourcing_mod
+
+            async def _sourcing_known_company(name: str, domain: str) -> bool:
+                if attio is None:
+                    return False
+                from .attio_layout import parse
+                from .attio_intake import _norm, _texts
+                q = name or domain
+                if not q:
+                    return False
+                found = parse(await attio._call(attio._b.call("search-records", {"object": "companies", "query": q, "limit": 5})))
+                want_n = _norm(name)
+                want_d = (domain or "").strip().lower()
+                for hit in found.get("results") or found.get("records") or []:
+                    if not isinstance(hit, dict):
+                        continue
+                    texts = _texts(hit.get("attributes") or hit)
+                    if want_n and want_n in {_norm(t) for t in texts}:
+                        return True
+                    if want_d and any(want_d in str(t).lower() for t in texts):
+                        return True
+                return False
+
+            sourcing_engine = sourcing_mod.StartupSourcingEngine(
+                unified_db,
+                str(settings.owner_id),
+                journal,
+                exa=getattr(shared, "exa", None),
+                known_check=_sourcing_known_company if attio is not None else None,
+                now=now,
+                at=settings.sourcing_at,
+                tz=settings.tz,
+                default_limit=settings.sourcing_count,
+            )
+            me.closers.append(sourcing_engine.close)
+            instructions += "\n\n" + sourcing_mod.PROMPT
+
         # Bind Lock 1 rules declaratively via the v2 Two-Lock Security Kernel (audited at startup).
         from .kernel.core_capabilities import build_sota_registry
         sota_registry = build_sota_registry(
@@ -808,6 +846,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
             canvas_sink=(lambda title, html: web_app_box["web"].chat().canvas(title, html)) if (host and settings.web_token) else None,
             bundles=action_bundles, anticipation=anticipation_engine, evolution=evolution_engine, a2a=a2a_hub,
             places=places_engine,
+            sourcing=sourcing_engine,
             tainted_fn=lambda text: _after_reading(gate.taint, text),
         )
         # Wire bundle executor directly to registered capability handlers so approved bundles execute cleanly.
@@ -842,7 +881,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                                 native_browser=native_browser, swarm=subagent_swarm, knowledge=knowledge_graph,
                                 canvas_sink=(lambda title, html: web_app_box["web"].chat().canvas(title, html)) if (host and settings.web_token) else None,
                                 bundles=action_bundles, anticipation=anticipation_engine, evolution=evolution_engine, a2a=a2a_hub,
-                                places=places_engine,
+                                places=places_engine, sourcing=sourcing_engine,
                                 include_round_maths=vc_on)
 
     shared_db = unified_db
@@ -1142,6 +1181,10 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
         conversation.morning = morning_brief
         if re.fullmatch(r"\d\d:\d\d", settings.morning_brief_at):
             me.tasks.append(asyncio.create_task(morning_brief.run_forever(own_chat)))
+    if sourcing_engine is not None:
+        conversation.sourcing = sourcing_engine
+        if re.fullmatch(r"\d\d:\d\d", settings.sourcing_at):
+            me.tasks.append(asyncio.create_task(sourcing_engine.run_forever(own_chat)))
     if briefer is not None:
         me.tasks.append(asyncio.create_task(briefer.run_forever()))
     # Each morning: three of the owner's own past notes from their site (opt-in `ODYSSEUS_PACKS=reading`).

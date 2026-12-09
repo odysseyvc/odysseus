@@ -183,6 +183,8 @@ class Settings:
     docker_sandbox_image: str = "python:3.12-slim"
     async_heavy_handoff: bool = False
     morning_brief_at: str = "off"
+    sourcing_at: str = "off"
+    sourcing_count: int = 8
 
 
 def imessage_on(s: Settings) -> bool:
@@ -383,4 +385,6 @@ def load(env: Mapping[str, str] | None = None, env_file: Path = Path(".env")) ->
         docker_sandbox_image=merged.get("ODYSSEUS_DOCKER_IMAGE", "python:3.12-slim").strip() or "python:3.12-slim",
         async_heavy_handoff=merged.get("ODYSSEUS_ASYNC_HANDOFF", "on").strip().lower() not in ("0", "false", "no", "off"),
         morning_brief_at=(merged.get("ODYSSEUS_MORNING_BRIEF_AT", "08:00") or "08:00").strip().lower(),
+        sourcing_at=(lambda v: "off" if v in ("0", "false", "no", "off", "") else v)((merged.get("ODYSSEUS_SOURCING_AT", "09:00") or "09:00").strip().lower()),
+        sourcing_count=max(3, min(15, int(merged.get("ODYSSEUS_SOURCING_COUNT", "") or 8))),
     )

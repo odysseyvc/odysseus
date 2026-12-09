@@ -110,8 +110,8 @@ DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
         re.compile(r"\b(file|files|folder|drive|doc|document|spreadsheet|csv|excel|pdf|code|script|python|calculate|custom\s+tool|sandbox|upload|attachment)\b", re.I),
     ),
     "crm": (
-        ("attio_", "portfolio_", "round_maths", "deal_", "pipeline_"),
-        re.compile(r"\b(attio|crm|deal|pipeline|founder|portfolio|investor|round|valuation|cap\s+table|dilution|memo|term\s+sheet|data\s+room)\b", re.I),
+        ("attio_", "portfolio_", "round_maths", "deal_", "pipeline_", "sourcing_"),
+        re.compile(r"\b(attio|crm|deal|pipeline|founder|portfolio|investor|round|valuation|cap\s+table|dilution|memo|term\s+sheet|data\s+room|sourcing|startups?|outreach|cohort|yc|combinator|surge|emergent|antler|fellowship)\b", re.I),
     ),
     "places": (
         ("places_",),
