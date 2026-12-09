@@ -211,7 +211,12 @@ async def collect_live_signals(
                 if not (st and en):
                     continue
                 title = _clean(ev.get("summary") or "Untitled event", 80)
-                events.append({"title": title, "start": str(st), "end": str(en)})
+                ev_item: dict[str, Any] = {"title": title, "start": str(st), "end": str(en)}
+                if ev.get("organizer"):
+                    ev_item["organizer"] = ev["organizer"]
+                if ev.get("attendees"):
+                    ev_item["attendees"] = ev["attendees"]
+                events.append(ev_item)
                 rsvp = next(
                     (str(a.get("responseStatus") or "") for a in (ev.get("attendees") or [])
                      if isinstance(a, dict) and a.get("self")),

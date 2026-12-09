@@ -66,6 +66,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+from pathlib import Path
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -74,6 +75,7 @@ from typing import Any, Awaitable, Callable
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
 from .journal import Journal
+from .storage import atomic_write_json
 
 ALLOW, ASK, REFUSE = "allow", "ask", "refuse"
 STANDING_NOTE = ("(The owner was NOT shown this before it went. It was sent under the approval they gave earlier today for replies in this "
@@ -180,9 +182,11 @@ Asker = Callable[[Approval], Awaitable[None]]
 
 
 class Gate:
-    def __init__(self, journal: Journal, timeout_s: float = 600.0):
+    def __init__(self, journal: Journal, timeout_s: float = 600.0, *, deferred_file: Path | None = None, deferred_ttl_s: float = 86400.0):
         self._journal = journal
         self._timeout_s = timeout_s
+        self._deferred_file = Path(deferred_file) if deferred_file is not None else None
+        self._deferred_ttl_s = max(60.0, float(deferred_ttl_s))
         self._rules: dict[str, Rule] = {}
         self._asker: Asker | None = None
         self._pending: dict[str, Approval] = {}
@@ -679,11 +683,69 @@ class Gate:
             if rule.after is not None:
                 rule.after(frozen)
             return True, "", approval
+        if answer == "expired" and self._deferred_file is not None:
+            now_ts = time.time()
+            data = self._load_deferred()
+            data[approval.id] = {
+                "id": approval.id,
+                "tool": tool,
+                "args": frozen,
+                "text": text,
+                "created_ts": now_ts,
+                "expires_ts": now_ts + self._deferred_ttl_s,
+            }
+            self._save_deferred(data)
         why = {"declined": "The owner declined. It was not done. Do not try again unless the owner asks.",
-               "expired": "The owner did not answer in time. It was not done.",
+               "expired": ("The owner did not answer in time. It was not done."
+                           + (" The request is held for 24 hours if they tap Approve later." if self._deferred_file is not None else "")),
                "cancelled": "The owner stopped the task. It was not done.",
                "unasked": "The request could not be shown to the owner. It was not done."}[answer]
         return False, why, approval
+
+    def _load_deferred(self) -> dict[str, dict[str, Any]]:
+        if self._deferred_file is None or not self._deferred_file.exists():
+            return {}
+        try:
+            raw = json.loads(self._deferred_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        now_ts = time.time()
+        return {str(k): v for k, v in raw.items() if isinstance(v, dict) and float(v.get("expires_ts") or 0) > now_ts}
+
+    def _save_deferred(self, data: dict[str, dict[str, Any]]) -> None:
+        if self._deferred_file is None:
+            return
+        try:
+            self._deferred_file.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(self._deferred_file, data, mode=0o600)
+        except Exception as e:
+            self._journal.write("error", where="gate.deferred_save", error=type(e).__name__)
+
+    def claim_deferred(self, approval_id: str, approved: bool) -> dict[str, Any] | None:
+        """Consume a persisted expired approval within its 24h window and arm Lock-2 if approved."""
+        if self._deferred_file is None:
+            return None
+        data = self._load_deferred()
+        entry = data.pop(str(approval_id or ""), None)
+        self._save_deferred(data)
+        if not isinstance(entry, dict):
+            return None
+        tool = str(entry.get("tool") or "")
+        args = entry.get("args") if isinstance(entry.get("args"), dict) else {}
+        if not approved:
+            self._journal.write("gate", tool=tool, verdict="deferred_declined", approval=approval_id)
+            return {"approved": False, "tool": tool}
+        self._grants.append(_key(tool, args))
+        rule = self._rules.get(tool)
+        if rule is not None and rule.after is not None:
+            try:
+                rule.after(args)
+            except Exception:
+                pass
+        self._journal.write("gate", tool=tool, verdict="deferred_approved", approval=approval_id)
+        return {"approved": True, "tool": tool, "args": args, "text": str(entry.get("text") or "")}
 
     # --- the owner's answer ------------------------------------------------------
 

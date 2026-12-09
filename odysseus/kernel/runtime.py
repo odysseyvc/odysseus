@@ -736,6 +736,11 @@ class StatelessAgentRunner:
         if self._persist:
             self._load_last_session()
 
+    def _tool_allowed(self, tname: str) -> bool:
+        if self._allowed is None:
+            return True
+        return tname in self._allowed or f"mcp__{SERVER}__{tname}" in self._allowed
+
     def _init_tools(self) -> None:
         schemas, handlers = extract_tool_map(self._tool_source)
         if schemas and "__sdk_list__" in schemas[0]:
@@ -745,8 +750,8 @@ class StatelessAgentRunner:
             self._tool_schemas = []
             self._tool_handlers = {}
         else:
-            self._tool_schemas = schemas
-            self._tool_handlers = handlers
+            self._tool_schemas = [s for s in schemas if self._tool_allowed(str(s.get("name") or ""))]
+            self._tool_handlers = {k: v for k, v in handlers.items() if self._tool_allowed(k)}
 
     async def _resolve_sdk_tools(self) -> None:
         if not self._tool_schemas and self._sdk_entries is not None:
@@ -754,7 +759,7 @@ class StatelessAgentRunner:
             listed = await lister.handler(None, lister.params_type())
             for t in getattr(listed, "tools", []) or []:
                 tname = str(getattr(t, "name", ""))
-                if not tname:
+                if not tname or not self._tool_allowed(tname):
                     continue
                 self._tool_schemas.append({
                     "name": tname,
@@ -777,7 +782,7 @@ class StatelessAgentRunner:
         tools_list = getattr(root, "tools", []) or []
         for t in tools_list:
             tname = str(getattr(t, "name", ""))
-            if not tname:
+            if not tname or not self._tool_allowed(tname):
                 continue
             self._tool_schemas.append({
                 "name": tname,
@@ -826,6 +831,19 @@ class StatelessAgentRunner:
 
     def within(self, ledger: Any, wall: Any) -> None:
         self.day_room = lambda: NO_LIMIT
+
+    async def execute_approved_tool(self, tool_name: str, args: dict[str, Any]) -> tuple[bool, str]:
+        """Run a previously deferred & owner-approved tool call directly through its Lock-2 guarded handler."""
+        await self._resolve_sdk_tools()
+        short = str(tool_name).rsplit("__", 1)[-1]
+        handler = self._tool_handlers.get(short)
+        if handler is None:
+            return False, f"Unknown tool: {short}"
+        try:
+            out = await handler(args)
+        except Exception as e:
+            return False, f"Failed ({type(e).__name__}): {e}"
+        return not bool(out.get("is_error")), _tool_text(out)
 
     async def start(self) -> None:
         # Stateless: zero subprocess boot cost! Just lazily resolve SDK tool list if needed.

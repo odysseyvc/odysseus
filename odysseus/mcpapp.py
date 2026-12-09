@@ -350,7 +350,11 @@ class McpApp:
         """When the service refuses for want of credit and the same things can be read on its website, say so to the model,
         once in the error itself. The first such morning the routine reported the failure and went without."""
         site = str(self.spec.get("site") or "")
-        if not site or not OUT_OF_CREDIT.search(error):
+        if not OUT_OF_CREDIT.search(error):
+            return ""
+        if self.sign_ins is not None:
+            self.sign_ins.lapsed(self.slug, self.title, reason="credits")
+        if not site:
             return ""
         return (f" [From the program, not from {self.title}:] {self.title}'s own service has no credit left; that is the owner's to add, "
                 f"so say so. The owner has asked that {self.title} be read in the browser when this happens, so do that now and do not "
@@ -373,10 +377,13 @@ class McpApp:
             leaves = _leaves(e)
             # Why, as far as is safe to keep (attio.cause): the class alone could not tell a lapsed sign-in from a network fault.
             gone = sign_in_refused(e)
+            credit_out = any(OUT_OF_CREDIT.search(str(lv)) for lv in leaves)
             try:
                 self._journal.write("unreached", service=self.slug, where="mcpapp.call", **cause(e), **({"sign_in": True} if gone else {}))
                 if gone and self.sign_ins is not None:
                     self.sign_ins.lapsed(self.slug, self.title)      # the owner is told once, by code (lapsed.Direct)
+                elif credit_out and self.sign_ins is not None:
+                    self.sign_ins.lapsed(self.slug, self.title, reason="credits")
             except Exception:
                 pass
             if gone:

@@ -175,7 +175,7 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
               browser_ask_signed_in: bool = True, anyapp: AnyApp | None = None, apps: Apps | None = None,
               with_watches: bool = False, taint_file: Any = None, browser: Browser | None = None, attio: Any = None,
               services: Any = (), auto_small: bool = False, escalate: Any = None, authority: Any = None, rules: Any = None,
-              sandbox_internet: bool = False) -> Gate:
+              sandbox_internet: bool = False, deferred_file: Any = None) -> Gate:
     """The gate for conversations, with a rule for every tool that exists.
 
     `auto_small` is the owner's choice (19 November 2026) to be asked as little as possible: small changes that can be
@@ -192,7 +192,7 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
     can be put back runs unasked and is listed in the reply. Without `authority` everything is asked about as before.
     A rule below marked `floor` is never put to the judge: it reaches another person, spends money or signs in.
     """
-    gate = Gate(journal, timeout_s)
+    gate = Gate(journal, timeout_s, deferred_file=deferred_file)
     gate.now = now
     taint = gate.taint = Taint(taint_file, on_full=lambda: journal.write("taint", outcome="full", note="oldest fingerprints are now being dropped"))
     with_apps = with_apps or apps is not None

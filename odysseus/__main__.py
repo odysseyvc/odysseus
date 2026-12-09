@@ -273,6 +273,10 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
         if getattr(getattr(shared, "door", None), "listening", False):
             me.closers.append(direct_google.attach(shared.door))
         app_backend = HybridAppBackend(direct_google, fallback=connector)
+    if unified_db is None and (not firm or getattr(settings, "runtime", "sdk") == "stateless"):
+        from .kernel.db import UnifiedDB
+        unified_db = UnifiedDB(settings.data_dir / "odysseus.db", now=now)
+        me.closers.append(unified_db.close)
     apps = me.apps = Apps(app_backend, journal, now, settings.tz) if app_backend is not None else None
     # Every other app in the connector's catalogue. What this person's tasks use there is remembered between conversations
     # in a file of their own (used.py): `settings.data_dir` is this person's folder, so one person's list is never another's.
@@ -318,7 +322,8 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                      auto_small=not settings.ask_every_change,
                      sandbox_internet=bool(settings.e2b_api_key and settings.computer and settings.computer_internet),
                      escalate=None if settings.review_model.lower() == "off" else
-                     make_escalator(journal, second_call, settings.review_model or settings.background_model))
+                     make_escalator(journal, second_call, settings.review_model or settings.background_model),
+                     deferred_file=settings.data_dir / "deferred_approvals.json")
     history = History(settings.data_dir / "history.jsonl", zone=__import__("zoneinfo").ZoneInfo(settings.tz) if settings.tz else None)
     decisions = Decisions(settings.data_dir / "decisions.jsonl") if vc_on else None
     checkins = Checkins(settings.data_dir / "checkins.json", today=lambda: now().date()) if vc_on else None
@@ -391,7 +396,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
         # On the main model: in a trial on one public founder the small model named long-standing colleagues and the main one named
         # early founders the person had backed, which is the answer wanted, for about seven cents against under one.
         leads_runner = make_routine_runner(settings, journal, make_tool_server(search, journal, memory, read_only=True), memory, now, program_tasks=True,
-                                           model=settings.model)
+                                           model=settings.model, db=unified_db, tracing=tracing)
         leads = Leads(leads_runner, journal, ledger, settings.daily_usd, known=already_known, state_file=settings.data_dir / "leads.json")
 
     if inbox is not None:
@@ -460,7 +465,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
         # nothing else. It becomes a process only when a question arrives.
         drafter = make_draft_runner(settings, journal, make_tool_server(search, journal, memory, read_only=True, apps=apps, attio=attio,
                                                                          services=services),
-                                    memory, now, with_apps=apps is not None, services=services, attio=attio)
+                                    memory, now, with_apps=apps is not None, services=services, attio=attio, db=unified_db, tracing=tracing)
 
         async def receive(text: str, private: str = "") -> None:
             # A colleague's answer, or word that none is coming. It goes to this person's chat as written by code around
@@ -509,7 +514,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     # by the owner as a ceiling, and is kept apart from the day's allowance.
     from . import batch as batch_mod
     from .batch import Batches
-    item_readers = [make_routine_runner(settings, journal, make_tool_server(search, journal, memory, read_only=True), memory, now, program_tasks=True)
+    item_readers = [make_routine_runner(settings, journal, make_tool_server(search, journal, memory, read_only=True), memory, now, program_tasks=True, db=unified_db, tracing=tracing)
                     for _ in range(3)]
 
     async def batch_file(data: bytes, name: str) -> None:
@@ -566,7 +571,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     # Sprint 1-3 + Frontier Engines (Goals, Toolsmith, Multi-Model, Imagine, Phone, Finance, Companion,
     # Native Persistent Playwright Browser, Parallel Specialist Swarm, Temporal Knowledge Graph).
     goals = toolsmith = model_router = studio = phone_concierge = finance_desk = companion_bridge = None
-    native_browser = subagent_swarm = knowledge_graph = None
+    native_browser = subagent_swarm = knowledge_graph = people_graph = None
     action_bundles = anticipation_engine = evolution_engine = a2a_hub = places_engine = None
     onboarding_concierge = saas_control = None
     web_app_box: dict[str, Any] = {}
@@ -578,9 +583,11 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
 
         from .kernel import browser_engine as browser_eng_mod
         from .kernel import knowledge as kg_mod
+        from .kernel import people_graph as pg_mod
         from .kernel import swarm as swarm_mod
 
         knowledge_graph = kg_mod.KnowledgeGraph(unified_db, str(settings.owner_id), journal, now=now)
+        people_graph = pg_mod.PeopleGraphIndexer(knowledge_graph)
         instructions += "\n\n" + kg_mod.PROMPT
 
         async def _on_browser_takeover(sid: str, url: str, reason: str, png: bytes) -> None:
@@ -898,6 +905,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     conversation.owed = owed
     conversation.goals = goals
     conversation.onboarding = onboarding_concierge
+    conversation.people_graph = people_graph
     conversation.rules = rules
 
     async def small_pick(system: str, text: str) -> tuple[str, float]:
@@ -1016,7 +1024,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                                                                            services=services, portfolio=portfolio, reviewer=reviewer,
                                                                            own_files=routine_files, vouch=vouch, browser=browser),
                                       memory, now, with_apps=apps is not None, services=services, attio=attio, extra_tools=reads_too,
-                                      own_files=routine_files, vouch=vouch, browser=browser)
+                                      own_files=routine_files, vouch=vouch, browser=browser, db=shared_db, tracing=tracing)
     scheduler = Scheduler(schedule, notify, journal, ledger, settings.daily_usd,
                           run_routine, now=now, on_delivered=conversation.record_delivery,
                           fallback=telegram if on_whatsapp else None, history_file=settings.data_dir / "routine_history.json",     # WhatsApp refuses messages outside its 24-hour window
@@ -1032,7 +1040,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
         brief_runner = make_routine_runner(settings, journal, make_tool_server(search, journal, memory, read_only=True, apps=apps, attio=attio,
                                                                                 services=services, own_files=brief_files),
                                            memory, now, with_apps=True, services=services, attio=attio, model=settings.model,
-                                           program_tasks=True, own_files=brief_files)
+                                           program_tasks=True, own_files=brief_files, db=shared_db, tracing=tracing)
         briefer = Briefer(apps.events_between, brief_runner, notify.send, journal, ledger, settings.daily_usd, now=now,
                           state_file=settings.data_dir / "briefed.json", search=make_search_handler(search, journal), taint=gate.taint,
                           on_delivered=conversation.record_delivery,
@@ -1043,7 +1051,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     watcher = triage = None
     if watches is not None:
         # Its own read-only agent, so that a check of an incoming email never waits behind a routine or the conversation.
-        triage = make_triage_runner(settings, journal, make_tool_server(search, journal, memory, read_only=True, apps=apps, mail_only=True), now)
+        triage = make_triage_runner(settings, journal, make_tool_server(search, journal, memory, read_only=True, apps=apps, mail_only=True), now, db=shared_db, tracing=tracing)
         # Mail that needs the owner soon, noticed without a watch (urgent.py): one more fixed question in the same check.
         # What it keeps for later goes into the evening's message (owed.py).
         from .urgent import Urgent
@@ -1117,6 +1125,22 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
         from .lapsed import Lapsed
         me.tasks.append(asyncio.create_task(Lapsed(connector.expired, connector.accounts, settings.data_dir / "lapsed.json", journal,
                                                    own_chat.send).run_forever()))
+    if not firm:
+        from .kernel.morning import MorningBriefEngine
+        morning_brief = MorningBriefEngine(
+            apps,
+            finance_desk,
+            goals,
+            owed,
+            journal,
+            now=now,
+            at=settings.morning_brief_at,
+            tz=settings.tz,
+            people_graph=people_graph,
+        )
+        conversation.morning = morning_brief
+        if re.fullmatch(r"\d\d:\d\d", settings.morning_brief_at):
+            me.tasks.append(asyncio.create_task(morning_brief.run_forever(own_chat)))
     if briefer is not None:
         me.tasks.append(asyncio.create_task(briefer.run_forever()))
     # Each morning: three of the owner's own past notes from their site (opt-in `ODYSSEUS_PACKS=reading`).
@@ -1130,7 +1154,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     # Opt-in VC pack background loops (`ODYSSEUS_PACKS=vc`): passwatch, checkins, capture, pipeline, portfolio updates.
     watch_runner = None
     if vc_on and decisions is not None:
-        watch_runner = make_routine_runner(settings, journal, make_tool_server(search, journal, memory, read_only=True, include_round_maths=False), memory, now, program_tasks=True)
+        watch_runner = make_routine_runner(settings, journal, make_tool_server(search, journal, memory, read_only=True, include_round_maths=False), memory, now, program_tasks=True, db=shared_db, tracing=tracing)
         passwatch = PassWatch(decisions, watch_runner, notify.send, journal, ledger, settings.daily_usd, now=now,
                               state_file=settings.data_dir / "passwatch.json", on_delivered=conversation.record_delivery)
         me.tasks.append(asyncio.create_task(passwatch.run_forever()))

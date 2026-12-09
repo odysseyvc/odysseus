@@ -181,6 +181,8 @@ class Settings:
     local_ocr: bool = True
     sandbox_mode: str = "auto"
     docker_sandbox_image: str = "python:3.12-slim"
+    async_heavy_handoff: bool = False
+    morning_brief_at: str = "off"
 
 
 def imessage_on(s: Settings) -> bool:
@@ -379,4 +381,6 @@ def load(env: Mapping[str, str] | None = None, env_file: Path = Path(".env")) ->
         local_ocr=merged.get("ODYSSEUS_LOCAL_OCR", "on").strip().lower() not in ("0", "false", "no", "off"),
         sandbox_mode=(lambda s: s if s in ("auto", "e2b", "docker") else "auto")(merged.get("ODYSSEUS_SANDBOX", "auto").strip().lower()),
         docker_sandbox_image=merged.get("ODYSSEUS_DOCKER_IMAGE", "python:3.12-slim").strip() or "python:3.12-slim",
+        async_heavy_handoff=merged.get("ODYSSEUS_ASYNC_HANDOFF", "on").strip().lower() not in ("0", "false", "no", "off"),
+        morning_brief_at=(merged.get("ODYSSEUS_MORNING_BRIEF_AT", "08:00") or "08:00").strip().lower(),
     )

@@ -109,10 +109,11 @@ class Lapsed:
             await asyncio.sleep(every_s)
 
 
-def said_direct(slug: str, title: str) -> str:
-    """The notice for a service the program signs in to by itself, written by code. The firm's database is named as what
-    it is to the owner. It is connected again in two steps, because a sign-in that the service has ended is still on
-    file here, and /connect would answer that it is already connected."""
+def said_direct(slug: str, title: str, reason: str = "auth") -> str:
+    """The notice for a service the program signs in to by itself, written by code."""
+    if reason == "credits":
+        return (f"{title} returned a billing/credits error (HTTP 402), so I can't use it until you top up credits or check billing. "
+                "I won't repeat this until it works again.")
     if slug == "attio":
         return ("My sign-in to Attio, the firm's database, has lapsed or been refused, so I can't read or file anything there until you "
                 "sign in again. Send /disconnect attio, then /connect attio, and I'll send the link. I won't say this again until it has "
@@ -148,18 +149,18 @@ class Direct:
         except OSError as e:
             self._journal.write("error", where="lapsed.save", error=type(e).__name__)
 
-    def lapsed(self, slug: str, title: str) -> None:
-        """A call has just failed on this service's sign-in. Tell the owner, unless they have been told already."""
+    def lapsed(self, slug: str, title: str, reason: str = "auth") -> None:
+        """A call has just failed on this service's sign-in or billing. Tell the owner, unless they have been told already."""
         if slug in self._told or slug in self._telling:
             return
         try:
-            self._telling[slug] = asyncio.get_running_loop().create_task(self._tell(slug, title))
+            self._telling[slug] = asyncio.get_running_loop().create_task(self._tell(slug, title, reason=reason))
         except RuntimeError:        # no loop running: nothing can be sent from here, and the next failure will try again
             pass
 
-    async def _tell(self, slug: str, title: str) -> None:
+    async def _tell(self, slug: str, title: str, reason: str = "auth") -> None:
         try:
-            await self._send(said_direct(slug, title))
+            await self._send(said_direct(slug, title, reason=reason))
         except Exception as e:
             # Not delivered: nothing is recorded as told, so the next failure says it.
             self._journal.write("error", where="lapsed.send", error=type(e).__name__)
@@ -168,7 +169,7 @@ class Direct:
             self._telling.pop(slug, None)
         self._told[slug] = datetime.now(timezone.utc).isoformat(timespec="seconds")
         self._save()
-        self._journal.write("lapsed", service=slug, told=1, direct=True)
+        self._journal.write("lapsed", service=slug, reason=reason, told=1, direct=True)
 
     def works(self, slug: str) -> None:
         if slug in self._told:

@@ -115,6 +115,22 @@ def split_message(text: str, limit: int = TELEGRAM_LIMIT) -> list[str]:
 JUST_SENT_S = 600           # how long a file sent with no words is still "just sent"
 NEW_WORDS = ("/new", "new conversation", "start a new conversation", "new chat", "start over", "start afresh")
 
+_HEAVY_REQUEST_RE = re.compile(
+    r"\b(deep\s+research|exhaustive|ranked\s+list|top\s+\d{2,}|10\+|20\s+companies|20\s+startups|"
+    r"build\s+(?:a\s+)?(?:deck|presentation|spreadsheet|workbook|excel|report|memo)|"
+    r"create\s+(?:a\s+)?(?:deck|presentation|spreadsheet|workbook|excel|report|memo)|"
+    r"compare\s+.{3,60}\s+(?:and|vs|versus)\s+|full\s+audit|research\s+report)\b",
+    re.I,
+)
+
+
+def is_heavy_request(text: str) -> bool:
+    """True when an owner message asks for a multi-minute deliverable safe to hand off asynchronously."""
+    clean = " ".join(str(text or "").split()).strip()
+    if len(clean) < 18 or clean.startswith("/"):
+        return False
+    return bool(_HEAVY_REQUEST_RE.search(clean))
+
 
 class Conversation:
     def __init__(self, settings: Settings, journal: Journal, ledger: Ledger, runner: AgentRunner,
@@ -233,6 +249,8 @@ class Conversation:
         self.owed: Any = None           # what the owner said they would do or is waiting for (owed.py); set by the program
         self.goals: Any = None          # persistent multi-day goals (goals.py); set by the program
         self.onboarding: Any = None     # Life Sweep, Trust Ladder & /meet/<handle> (onboarding.py); set by the program
+        self.morning: Any = None        # 8am WhatsApp Morning Brief engine (morning.py); set by the program
+        self.people_graph: Any = None   # Auto People Graph indexer (people_graph.py); set by the program
         self._shown_goals: str = ""
         self.reading: Any = None        # reading notes for the owner's website (booknotes.py); set by the program when configured
 
@@ -649,6 +667,27 @@ class Conversation:
                 )
             await chat.send(msg)
             return
+        if command == "/morning":
+            if self.morning is None:
+                await chat.send("Morning Brief is not set up here yet.")
+                return
+            await self.morning.send_brief(chat)
+            return
+        if command == "/traces" or command.startswith("/traces "):
+            pub = str(getattr(self._s, "langfuse_public_key", "") or "").strip()
+            sec = str(getattr(self._s, "langfuse_secret_key", "") or "").strip()
+            if not (pub and sec):
+                await chat.send("Trace scorecard is unavailable: trace logging is not configured yet.")
+                return
+            host = str(getattr(self._s, "langfuse_base_url", "") or "https://us.cloud.langfuse.com").strip()
+            from .kernel.scorecard import fetch_live_scorecard, format_scorecard
+            days = 7
+            arg = text[len("/traces"):].strip()
+            if arg.isdigit():
+                days = max(1, min(30, int(arg)))
+            report = await asyncio.to_thread(fetch_live_scorecard, host, pub, sec, days=days)
+            await chat.send(format_scorecard(report, days=days))
+            return
 
         # A new conversation, with nothing carried over. Memory, reminders and connections are untouched.
         if command in NEW_WORDS:
@@ -700,6 +739,26 @@ class Conversation:
                 return
             self._bg_tasks[free] = asyncio.create_task(self._bg_work(free, text, chat, material))
             return
+
+        # Non-blocking async handoff for heavy deliverables: reply in <2s and run in a free background worker so chat never locks.
+        if (
+            getattr(self._s, "async_heavy_handoff", False)
+            and not background
+            and material is None
+            and not images
+            and self._worker is not None
+            and not command.startswith("/")
+            and command not in STOP_WORDS | RAISE_WORDS
+            and not (self._browser is not None and getattr(self._browser, "waiting", False))
+            and not (self._gate is not None and self._gate.pending())
+            and is_heavy_request(text)
+        ):
+            free = next((i for i in range(len(self._workers)) if i not in self._bg_tasks or self._bg_tasks[i].done()), None)
+            if free is not None:
+                self._journal.write("handoff", slot=free, preview=" ".join(text.split())[:80])
+                await chat.send("On it — working on that in the background so you can keep messaging me meanwhile. I'll send it here as soon as it's ready.")
+                self._bg_tasks[free] = asyncio.create_task(self._bg_work(free, text, chat, None))
+                return
 
         # The program is waiting for the owner at a site they were sent a link to (browser.py). Whatever they type next
         # ends that wait, and the page is looked at again. A few words ("done", "signed in") are that answer and nothing
@@ -963,10 +1022,42 @@ class Conversation:
             return "This request is no longer waiting."
         done = self._gate.resolve(approval_id, approved, thread=thread) if thread else self._gate.resolve(approval_id, approved)
         if done is None:
+            claim_fn = getattr(self._gate, "claim_deferred", None)
+            if callable(claim_fn):
+                claimed = claim_fn(approval_id, approved)
+                if claimed is not None:
+                    if not claimed.get("approved"):
+                        return "Declined."
+                    asyncio.create_task(self._run_deferred_approval(claimed))
+                    return "Approved. Running it now..."
             return "This request is no longer waiting."
         if approved and thread and getattr(done, "offer_thread", False):
             return THREAD_APPROVED
         return "Approved." if approved else "Declined."
+
+    async def _run_deferred_approval(self, claimed: dict[str, Any]) -> None:
+        chat = self.chat_now or self.own_chat
+        tool_name = str(claimed.get("tool") or "")
+        args = claimed.get("args") if isinstance(claimed.get("args"), dict) else {}
+        exec_fn = getattr(self._runner, "execute_approved_tool", None)
+        if not callable(exec_fn):
+            if chat is not None:
+                await chat.send(f"Approved `{tool_name.rsplit('__', 1)[-1]}`, but deferred replay is unavailable on this runtime.")
+            return
+        try:
+            ok, text = await exec_fn(tool_name, args)
+        except Exception as e:
+            ok, text = False, f"{type(e).__name__}: {e}"
+        self._journal.write("deferred_exec", tool=tool_name, ok=ok)
+        short_tool = tool_name.rsplit("__", 1)[-1]
+        msg = (f"Done (from your earlier approval of `{short_tool}`): {text[:1200]}" if ok
+               else f"Tried running your earlier approval of `{short_tool}`, but hit an error: {text[:800]}")
+        self.record_delivery(msg)
+        if chat is not None:
+            try:
+                await chat.send(msg)
+            except Exception as e:
+                self._journal.write("error", where="deferred.send", error=type(e).__name__)
 
     async def _read_link(self, user_id: int, text: str, where: str, chat: Chat) -> None:
         """Read a DocSend document in the background, then hand what was read to the conversation as a message of its own."""
@@ -1205,6 +1296,10 @@ class Conversation:
             brief = self._attio.brief()
             if brief:
                 out += f"ATTIO\n{brief}\nEND OF ATTIO\n\n"
+        if blank and self.people_graph is not None and hasattr(self.people_graph, "compact_directory_block"):
+            pdir = self.people_graph.compact_directory_block()
+            if pdir:
+                out += pdir + "\n"
         if blank and self._anyapp is not None and getattr(self._anyapp, "used", None) is not None:
             # The app actions and files this person's tasks have used before (used.py), once as a conversation begins.
             # WHERE: here, in the owner's first message, and never in the instructions or a tool's description. The model
@@ -1297,6 +1392,15 @@ class Conversation:
             line = self._checkins.tap(offer_id, index, self._now())
             self._journal.write("checkin_tap", choice=index)
             return line
+        if self.morning is not None and str(offer_id or "").startswith("mb_"):
+            picked = self.morning.prompt_for_choice(offer_id, index)
+            if picked is None:
+                return "This morning brief option is no longer open."
+            follow_prompt, ack = picked
+            target_chat = self.chat_now or self.own_chat
+            if target_chat is not None:
+                asyncio.create_task(self.handle(user_id, follow_prompt, target_chat))
+            return ack
         offer = self._offers.get(offer_id)
         if not isinstance(offer, dict):
             return "This question is no longer open."
@@ -1754,5 +1858,10 @@ class Conversation:
                 # in it may not survive that, so it is offered for saving now, as it is when a conversation closes.
                 runner.compacted = False
                 await self._save_after_condensing(chat)
+            if not bg and outcome.status == "done" and material is None and not images and self._memory is not None and hasattr(chat, "ask"):
+                from .kernel.people_graph import detect_owner_rule
+                rule = detect_owner_rule(self._words(prompt))
+                if rule and not any(e.text.lower() == rule.lower() for e in self._memory.profile()):
+                    await self._offer_facts([rule], chat, "From what you just said.")
         except Exception as e:
             self._journal.write("error", where="reply", error=type(e).__name__, message=str(e)[:300], parts_sent=sent, parts=len(parts), via=via_of(chat))

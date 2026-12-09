@@ -44,11 +44,33 @@ async def _bounded(runner: AgentRunner, journal: Journal, prompt: str, seconds: 
         return Outcome("error", cost_usd=spent, detail="timeout")
 
 
+def _make_bg_runner(settings: Settings, journal: Journal, read_only_server: Any,
+                    client_factory: Callable[..., Any], *, model: str, system_prompt: str,
+                    allowed_tools: frozenset[str], db: Any = None, tracing: Any = None) -> Any:
+    """Use zero-subprocess `StatelessAgentRunner` when runtime is stateless and no custom SDK client_factory was passed."""
+    if getattr(settings, "runtime", "sdk") == "stateless" and client_factory is ClaudeSDKClient:
+        from .kernel.runtime import StatelessAgentRunner
+        return StatelessAgentRunner(
+            settings,
+            journal,
+            read_only_server,
+            model=model,
+            system_prompt=system_prompt,
+            persist=False,
+            db=db,
+            allowed_tools=allowed_tools,
+            router=None,
+            tracing=tracing,
+        )
+    return AgentRunner(settings, journal, read_only_server, client_factory, model=model,
+                       system_prompt=system_prompt, allowed_tools=allowed_tools)
+
+
 def make_routine_runner(settings: Settings, journal: Journal, read_only_server: Any, memory: MemoryStore,
                         now: Callable[[], datetime] = datetime.now,
                         client_factory: Callable[..., Any] = ClaudeSDKClient, with_apps: bool = False, services: Any = (), attio: Any = None,
                         model: str | None = None, program_tasks: bool = False, extra_tools: Any = (), own_files: Any = None, vouch: Any = None,
-                        browser: Any = None):
+                        browser: Any = None, db: Any = None, tracing: Any = None):
     # `vouch` (gate.RoutineAuthority) is given to the one agent that runs the owner's routines, with the same object its
     # tools hold. It is told the routine's instructions for the length of a run, and of nothing else.
     reads = "".join(s.routine_prompt() for s in services)
@@ -73,10 +95,18 @@ def make_routine_runner(settings: Settings, journal: Journal, read_only_server: 
         # This agent is handed tasks the program writes (the brief before a meeting), not routines the owner dictated.
         assert OWNERS_ROUTINE in base
         base = base.replace(OWNERS_ROUTINE, PROGRAMS_TASK)
-    runner = AgentRunner(settings, journal, read_only_server, client_factory, model=model or settings.background_model,
-                         system_prompt=base + (ROUTINE_APPS_PROMPT if with_apps else "") + reads,
-                         allowed_tools=routine_tools(with_apps, services, attio, extra_tools, own_files=own_files is not None,
-                                                     browser=browser is not None))
+    runner = _make_bg_runner(
+        settings,
+        journal,
+        read_only_server,
+        client_factory,
+        model=model or settings.background_model,
+        system_prompt=base + (ROUTINE_APPS_PROMPT if with_apps else "") + reads,
+        allowed_tools=routine_tools(with_apps, services, attio, extra_tools, own_files=own_files is not None,
+                                    browser=browser is not None),
+        db=db,
+        tracing=tracing,
+    )
 
     async def noop(text: str) -> None:
         pass
@@ -130,7 +160,7 @@ Write the draft as the answer itself: plain text, no links, at most 120 words, a
 
 def make_draft_runner(settings: Settings, journal: Journal, read_only_server: Any, memory: MemoryStore, now: Callable[[], datetime] = datetime.now,
                       client_factory: Callable[..., Any] = ClaudeSDKClient, with_apps: bool = False, services: Any = (), attio: Any = None,
-                      model: str | None = None):
+                      model: str | None = None, db: Any = None, tracing: Any = None):
     """The agent that drafts an answer to a colleague's assistant (peers.py).
 
     It reads a question another assistant wrote and the owner's private records in the same run, so it is given no way
@@ -138,8 +168,17 @@ def make_draft_runner(settings: Settings, journal: Journal, read_only_server: An
     writes goes to the owner, who decides.
     """
     from .tools import SEARCH_TOOL
-    runner = AgentRunner(settings, journal, read_only_server, client_factory, model=model or settings.model,
-                         system_prompt=DRAFT_PROMPT, allowed_tools=routine_tools(with_apps, services, attio) - {SEARCH_TOOL})
+    runner = _make_bg_runner(
+        settings,
+        journal,
+        read_only_server,
+        client_factory,
+        model=model or settings.model,
+        system_prompt=DRAFT_PROMPT,
+        allowed_tools=routine_tools(with_apps, services, attio) - {SEARCH_TOOL},
+        db=db,
+        tracing=tracing,
+    )
 
     async def draft(question: str) -> tuple[str, str, float]:
         await runner.forget_session()
@@ -168,7 +207,7 @@ You can read the owner's mail and calendar (mail_search, mail_read, calendar_lis
 
 
 def make_triage_runner(settings: Settings, journal: Journal, read_only_server: Any, now: Callable[[], datetime] = datetime.now,
-                       client_factory: Callable[..., Any] = ClaudeSDKClient):
+                       client_factory: Callable[..., Any] = ClaudeSDKClient, db: Any = None, tracing: Any = None):
     """The agent that judges incoming events for watches (watch.py).
 
     It reads mail from anyone, unattended, so it is given as little as possible: the owner's mail and calendar to
@@ -176,8 +215,17 @@ def make_triage_runner(settings: Settings, journal: Journal, read_only_server: A
     that what it reads cannot be written anywhere. Its prompt never presents the event as the owner's instructions.
     """
     from .apps import READ_TOOLS
-    runner = AgentRunner(settings, journal, read_only_server, client_factory, model=settings.background_model,
-                         system_prompt=TRIAGE_PROMPT, allowed_tools=frozenset(READ_TOOLS))
+    runner = _make_bg_runner(
+        settings,
+        journal,
+        read_only_server,
+        client_factory,
+        model=settings.background_model,
+        system_prompt=TRIAGE_PROMPT,
+        allowed_tools=frozenset(READ_TOOLS),
+        db=db,
+        tracing=tracing,
+    )
 
     async def noop(text: str) -> None:
         pass
