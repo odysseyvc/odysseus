@@ -454,7 +454,7 @@ async def _eval_ux_pending_approval_ambiguous_text(tmp: Path) -> tuple[str, dict
     s = _base_settings(tmp)
     j = Journal(tmp / "j.jsonl")
     gate = Gate(j, timeout_s=5.0)
-    gate.rule("mcp__odysseus__mail_send", ASK, lambda a: "Send mail to Aaryaman?", floor=True)
+    gate.rule("mcp__odysseus__mail_send", ASK, lambda a: "Send mail to Tara?", floor=True)
 
     async def asker(ap):
         pass
@@ -470,7 +470,7 @@ async def _eval_ux_pending_approval_ambiguous_text(tmp: Path) -> tuple[str, dict
         day_room = None
 
         async def run(self, prompt, on_text, preamble=None, images=None):
-            ok, _why, _ap = await gate.ask("mcp__odysseus__mail_send", {"to": ["aaryaman@acme.vc"], "body": "Hi"})
+            ok, _why, _ap = await gate.ask("mcp__odysseus__mail_send", {"to": ["tara@example.com"], "body": "Hi"})
             return SimpleNamespace(status="done", text="ok" if ok else "declined", cost_usd=0.0, turns=1, detail="", first_word_s=0.1, tokens={})
 
         async def forget_session(self):
@@ -481,12 +481,12 @@ async def _eval_ux_pending_approval_ambiguous_text(tmp: Path) -> tuple[str, dict
 
     conv = Conversation(s, j, Ledger(j), _Run(), MemoryStore(tmp / "m"), gate=gate)
     chat = _MemChat()
-    await conv.handle(1, "Email Aaryaman", chat)
+    await conv.handle(1, "Email Tara", chat)
     await asyncio.sleep(0.05)
     assert gate.pending()
 
-    # Owner types "Yes for Aaryaman" instead of tapping button -> must NOT silently approve!
-    await conv.handle(1, "Yes for Aaryaman", chat)
+    # Owner types "Yes for Tara" instead of tapping button -> must NOT silently approve!
+    await conv.handle(1, "Yes for Tara", chat)
     assert gate.pending(), "Pending approval must stay pending on free-text reply"
     assert any("tap Approve or Decline" in msg for msg in chat.sent)
     gate.cancel_all()
@@ -689,7 +689,7 @@ async def _eval_cos_morning_brief_8am_and_buttons(tmp: Path) -> tuple[str, dict[
     class _Apps:
         async def messages_for_code(self, _q: str, limit: int = 15):
             return [
-                {"id": "m1", "sender": "Aaryaman <aaryaman@acme.vc>", "subject": "Term sheet redlines"},
+                {"id": "m1", "sender": "Tara <tara@example.com>", "subject": "Term sheet redlines"},
                 {"id": "m2", "sender": "no-reply@alerts.com", "subject": "Noise"},
             ]
 
@@ -720,7 +720,7 @@ async def _eval_cos_morning_brief_8am_and_buttons(tmp: Path) -> tuple[str, dict[
         assert txt == ret_text and chosen_oid.startswith("mb_") and len(bullets) <= 5
         assert btns == ["Draft replies", "Prep next call", "Clear noise"]
         directory = pg.compact_directory_block()
-        assert "aaryaman@acme.vc" in directory and "priya@lumen.in" in directory
+        assert "tara@example.com" in directory and "priya@lumen.in" in directory
         mapped = eng.prompt_for_choice(chosen_oid, 1)
         assert mapped is not None and "Partner Pitch" in mapped[0]
         return f"Generated {len(bullets)}-bullet Morning Brief, 3 buttons, and enriched People Graph", {}
@@ -1246,7 +1246,7 @@ async def _eval_live_people_graph_turn1_resolution(tmp: Path, s: Settings) -> tu
     try:
         kg = KnowledgeGraph(db, "owner", j)
         pg = PeopleGraphIndexer(kg)
-        pg.ingest_mail_headers([{"from": "Aaryaman Mehta <aaryaman@acme.vc>", "subject": "Term sheet"}])
+        pg.ingest_mail_headers([{"from": "Tara Mehta <tara@example.com>", "subject": "Term sheet"}])
         block = pg.compact_directory_block()
 
         searches: list[str] = []
@@ -1260,12 +1260,12 @@ async def _eval_live_people_graph_turn1_resolution(tmp: Path, s: Settings) -> tu
         prov = AnthropicProvider(s.anthropic_api_key, fallback_model=s.fast_model)
         runner = StatelessAgentRunner(s, j, reg, db=db, provider=prov, persist=False)
         t0 = time.monotonic()
-        out = await runner.run("What is Aaryaman's email address?", lambda _t: asyncio.sleep(0), preamble=lambda _blank: block)
+        out = await runner.run("What is Tara's email address?", lambda _t: asyncio.sleep(0), preamble=lambda _blank: block)
         total_s = time.monotonic() - t0
         await prov.close()
-        assert "aaryaman@acme.vc" in out.text.lower()
+        assert "tara@example.com" in out.text.lower()
         assert not searches and total_s < 10.0
-        return f"Resolved Turn-1 contact `aaryaman@acme.vc` in {total_s:.2f}s with 0 search calls", {"total_s": round(total_s, 2)}
+        return f"Resolved Turn-1 contact `tara@example.com` in {total_s:.2f}s with 0 search calls", {"total_s": round(total_s, 2)}
     finally:
         db.close()
 

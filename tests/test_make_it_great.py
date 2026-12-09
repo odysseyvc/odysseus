@@ -257,7 +257,7 @@ async def test_morning_brief_buttons_and_402_credit_alert(tmp_path: Path):
     class _Apps:
         async def messages_for_code(self, q: str, limit: int = 15):
             return [
-                {"id": "m1", "sender": "Aaryaman <aaryaman@acme.in>", "subject": "Follow-up on Series A"},
+                {"id": "m1", "sender": "Tara <tara@example.com>", "subject": "Follow-up on Series A"},
                 {"id": "m2", "sender": "noreply@github.com", "subject": "Build passed"},
             ]
 
@@ -296,7 +296,7 @@ async def test_morning_brief_buttons_and_402_credit_alert(tmp_path: Path):
     assert "Morning Brief" in brief_txt and "Founder Sync" in brief_txt and "Needs reply (1)" in brief_txt
     assert btns == ["Draft replies", "Prep next call", "Clear noise"]
     # People Graph automatically captured sender + organizer from the Morning Brief pass
-    assert "aaryaman@acme.in" in pg.compact_directory_block()
+    assert "tara@example.com" in pg.compact_directory_block()
     assert "priya@lumen.in" in pg.compact_directory_block()
 
     # Tap button 1 ("Prep next call") -> maps cleanly and enqueues follow-up task
