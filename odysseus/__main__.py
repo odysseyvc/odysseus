@@ -1,5 +1,6 @@
 """Start Odysseus:  python -m odysseus"""
 from __future__ import annotations
+from typing import Any
 
 import time
 
@@ -92,7 +93,7 @@ from .linq import make_fetch
 from dataclasses import replace
 from types import SimpleNamespace
 
-from .config import ConfigError, Settings, imessage_on, limited, load, make_clock, vobiz_on, whatsapp_group_on
+from .config import ConfigError, NO_LIMIT, Settings, imessage_on, limited, load, make_clock, vobiz_on, whatsapp_group_on
 from .conversation import Conversation
 from .history import History
 from .journal import Journal, Ledger
