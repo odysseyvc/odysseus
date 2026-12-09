@@ -636,7 +636,7 @@ def test_concierge_playbooks_valid_and_loaded_alongside_vc_playbooks(tmp_path: P
 
     # Default SkillStore(builtin=PLAYBOOKS) keeps original 4; extra_builtins adds all 4 concierge playbooks
     vc_only = {s["name"] for s in SkillStore(tmp_path / "s1", builtin=PLAYBOOKS).all()}
-    assert vc_only == {"data-room", "founder-note", "investment-memo", "partner-pack"}
+    assert vc_only == {"daily-sourcing", "data-room", "founder-note", "investment-memo", "partner-pack"}
     combined = {s["name"] for s in SkillStore(tmp_path / "s2", builtin=PLAYBOOKS, extra_builtins=(CONCIERGE_PLAYBOOKS,)).all()}
     assert combined == vc_only | expected
 

@@ -371,7 +371,7 @@ def test_it_is_sent_once_on_its_day_and_the_tool_remembers_closed_stages(tmp_pat
 def test_playbooks_are_listed_read_replaced_and_turned_off(tmp_path):
     store = SkillStore(tmp_path / "skills", builtin=PLAYBOOKS)
     names = [s["name"] for s in store.all()]
-    assert names == ["data-room", "founder-note", "investment-memo", "partner-pack"]
+    assert names == ["daily-sourcing", "data-room", "founder-note", "investment-memo", "partner-pack"]
     assert "investment-memo (came with the program)" in store.listing_for_model() and "Skills that came with me" in store.listing()
     journal = Journal(tmp_path / "j.jsonl")
     h = store.handlers(journal)
