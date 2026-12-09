@@ -694,6 +694,7 @@ class StatelessAgentRunner:
         router: IntentToolRouter | None = None,
         saas: Any = None,
         tracing: Any = None,
+        reflexion: Any = None,
         **_ignored: Any,
     ):
         self._s = settings
@@ -711,6 +712,7 @@ class StatelessAgentRunner:
         self._router = router if router is not None else (IntentToolRouter() if getattr(settings, "tool_routing", True) else None)
         self._saas = saas
         self._tracing = tracing
+        self._reflexion = reflexion
         self._run_lock = asyncio.Lock()
 
         # AgentRunner-compatible public attributes
@@ -1059,8 +1061,24 @@ class StatelessAgentRunner:
             prompt = preamble(self._blank) + prompt
             self._blank = False
 
+        recalled_lessons: list[dict[str, Any]] = []
+        if self._reflexion is not None:
+            domains = self._router.classify_domains(raw_prompt) if self._router is not None else ()
+            recalled_lessons = self._reflexion.recall(raw_prompt, domains=domains, limit=3)
+            if recalled_lessons:
+                block = self._reflexion.format_prompt_block(recalled_lessons)
+                if block:
+                    prompt = block + "\n\n" + prompt
+                self._journal.write(
+                    "reflexion_recall",
+                    count=len(recalled_lessons),
+                    ids=[str(r.get("id") or "") for r in recalled_lessons],
+                )
+
         unlocked: set[str] = set()
         self.last_route = None
+        tool_failures: dict[str, int] = {}
+        had_tool_error = False
 
         if images:
             user_content: Any = [
@@ -1287,8 +1305,20 @@ class StatelessAgentRunner:
                             continue
                         results.append(await self._execute_one_tool(tc, on_step, on_back, unlocked=unlocked))
 
-                for r in results:
-                    progress.came_back(bool(r.get("is_error")))
+                for tc, r in zip(resp.tool_calls, results):
+                    is_err = bool(r.get("is_error"))
+                    progress.came_back(is_err)
+                    if not is_err:
+                        continue
+                    res_text = str(r.get("content") or "")
+                    if res_text == NOT_FINISHED or res_text.startswith("Denied:"):
+                        continue
+                    had_tool_error = True
+                    tool_failures[tc.name] = tool_failures.get(tc.name, 0) + 1
+                    if self._reflexion is not None:
+                        rec = self._reflexion.record_tool_failure(tc.name, tc.arguments, res_text)
+                        if rec and (tool_failures[tc.name] >= 2 or int(rec.get("hits", 1)) >= 2):
+                            r["content"] = res_text + f"\n[Reflexion hint: {rec['lesson']}]"
 
                 if cut_off:
                     results = results + [{"type": "text", "text": CUT_OFF}]
@@ -1306,6 +1336,8 @@ class StatelessAgentRunner:
 
                 self.stuck_why = progress.stuck()
                 if self.stuck_why:
+                    if self._reflexion is not None and resp.tool_calls:
+                        self._reflexion.record_stuck(resp.tool_calls[-1].name, self.stuck_why)
                     limit_hit = "stuck"
                     break
             else:
@@ -1325,5 +1357,7 @@ class StatelessAgentRunner:
             await self._condense(sound(self._db.load_messages(self._tenant_id, self.session_id, limit=100_000)))
 
         status = "stopped" if self._stopped else (limit_hit or "done")
+        if status == "done" and recalled_lessons and not had_tool_error and self._reflexion is not None:
+            self._reflexion.mark_helpful([str(r["id"]) for r in recalled_lessons if r.get("id")])
         text = last_text or (REFUSED if refused else "")
         return Outcome(status, text=text, cost_usd=round(sum(self._calls.values()), 6), turns=len(self._calls), first_word_s=first_word, tokens=totals)

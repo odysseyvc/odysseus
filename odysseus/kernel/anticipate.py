@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import secrets
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Callable
 
 from ..journal import Journal
@@ -41,6 +41,14 @@ CREATE TABLE IF NOT EXISTS attention_stats (
     dismissed INTEGER NOT NULL DEFAULT 0,
     snoozed INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (tenant_id, category)
+);
+
+CREATE TABLE IF NOT EXISTS anticipation_seen (
+    tenant_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    proposal_id TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, fingerprint)
 );
 """
 
@@ -114,6 +122,77 @@ class AnticipationEngine:
             ).fetchone()
         return int(row["c"]) if row else 0
 
+    def seen_recently(self, fingerprint: str) -> bool:
+        fp = str(fingerprint or "").strip()
+        if not fp:
+            return False
+        now_s = self._stamp()
+        with self._db._lock:
+            row = self._db._conn.execute(
+                "SELECT expires_at FROM anticipation_seen WHERE tenant_id = ? AND fingerprint = ?",
+                (self._tid, fp),
+            ).fetchone()
+        return row is not None and str(row["expires_at"]) > now_s
+
+    def mark_seen(self, fingerprint: str, proposal_id: str, cooldown_hours: float = 24.0) -> None:
+        fp = str(fingerprint or "").strip()[:180]
+        if not fp:
+            return
+        exp = (self._now() + timedelta(hours=max(0.25, float(cooldown_hours)))).replace(microsecond=0).isoformat()
+        with self._db._lock:
+            self._db._conn.execute(
+                "INSERT INTO anticipation_seen(tenant_id, fingerprint, proposal_id, expires_at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(tenant_id, fingerprint) DO UPDATE SET proposal_id=excluded.proposal_id, expires_at=excluded.expires_at",
+                (self._tid, fp, str(proposal_id or ""), exp),
+            )
+            self._db._conn.commit()
+
+    def get_proposal(self, proposal_id: str) -> dict[str, Any] | None:
+        with self._db._lock:
+            row = self._db._conn.execute(
+                "SELECT * FROM anticipation_proposals WHERE id = ? AND tenant_id = ?",
+                (str(proposal_id or "").strip(), self._tid),
+            ).fetchone()
+        if row is None:
+            return None
+        d = dict(row)
+        d["suggested_steps"] = json.loads(d.pop("suggested_steps_json") or "[]")
+        return d
+
+    def snooze(self, proposal_id: str, hours: float = 3.0) -> dict[str, Any]:
+        res = self.record_feedback(proposal_id, "snoozed")
+        exp = (self._now() + timedelta(hours=max(0.25, float(hours)))).replace(microsecond=0).isoformat()
+        with self._db._lock:
+            self._db._conn.execute(
+                "UPDATE anticipation_seen SET expires_at = ? WHERE tenant_id = ? AND proposal_id = ?",
+                (exp, self._tid, str(proposal_id or "").strip()),
+            )
+            self._db._conn.commit()
+        return res
+
+    def status_summary(self) -> dict[str, Any]:
+        with self._db._lock:
+            rows = self._db._conn.execute(
+                "SELECT category, approved, dismissed, snoozed FROM attention_stats WHERE tenant_id = ? ORDER BY category ASC",
+                (self._tid,),
+            ).fetchall()
+        cats = {
+            str(r["category"]): {
+                "approved": int(r["approved"]),
+                "dismissed": int(r["dismissed"]),
+                "snoozed": int(r["snoozed"]),
+                "threshold": self.category_threshold(str(r["category"])),
+            }
+            for r in rows
+        }
+        return {
+            "sent_today": self._sent_today(),
+            "daily_cap": self._daily_cap,
+            "quiet_hours": self._quiet_hours,
+            "in_quiet_hours": self._in_quiet_hours(),
+            "categories": cats,
+        }
+
     def evaluate_signal(
         self,
         category: str,
@@ -122,11 +201,26 @@ class AnticipationEngine:
         *,
         urgency: float = 0.7,
         suggested_steps: list[dict[str, Any]] | None = None,
+        fingerprint: str = "",
+        cooldown_hours: float = 24.0,
     ) -> dict[str, Any]:
-        """Score an incoming world signal against the Attention Budgeter; returns proposal with status pending|suppressed."""
+        """Score an incoming world signal against the Attention Budgeter; returns proposal with status pending|suppressed|duplicate."""
         cat = str(category or "general").strip().lower()[:40]
         urg = max(0.0, min(1.0, float(urgency)))
         threshold = self.category_threshold(cat)
+        fp = str(fingerprint or "").strip()[:180]
+        if fp and self.seen_recently(fp):
+            return {
+                "id": "",
+                "category": cat,
+                "urgency": urg,
+                "threshold": threshold,
+                "title": title[:160],
+                "summary": summary[:500],
+                "suggested_steps": suggested_steps or [],
+                "status": "duplicate",
+                "suppress_reason": "duplicate",
+            }
         sent = self._sent_today()
         quiet = self._in_quiet_hours() and urg < 0.95
 
@@ -148,6 +242,8 @@ class AnticipationEngine:
                 (pid, self._tid, cat, urg, title[:160], summary[:500], json.dumps(suggested_steps or [], ensure_ascii=False), status, ts, ts),
             )
             self._db._conn.commit()
+        if status == "pending" and fp:
+            self.mark_seen(fp, pid, cooldown_hours=cooldown_hours)
         self._journal.write("anticipation", id=pid, category=cat, urgency=urg, status=status, reason=suppress_reason)
         return {
             "id": pid,

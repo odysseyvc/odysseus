@@ -228,7 +228,7 @@ class Assistant:
                 self.journal.write("error", where="assistant.close", error=type(e).__name__)
 
 
-async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, marks: dict | None = None, *, firm: bool = False) -> Assistant:
+async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, marks: dict | None = None, *, firm: bool = False, group_firewall: Any = None) -> Assistant:
     """Build and start one person's assistant from their settings: `owner_id` is who they are and `data_dir` is their
     folder. `shared` holds what there is one of in the process: the bot, the tracing client, the keys' clients.
 
@@ -572,7 +572,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     # Sprint 1-3 + Frontier Engines (Goals, Toolsmith, Multi-Model, Imagine, Phone, Finance, Companion,
     # Native Persistent Playwright Browser, Parallel Specialist Swarm, Temporal Knowledge Graph).
     goals = toolsmith = model_router = studio = phone_concierge = finance_desk = companion_bridge = None
-    native_browser = subagent_swarm = knowledge_graph = people_graph = None
+    native_browser = subagent_swarm = knowledge_graph = people_graph = reflexion_store = group_firewall_bridge = None
     action_bundles = anticipation_engine = evolution_engine = a2a_hub = places_engine = sourcing_engine = None
     onboarding_concierge = saas_control = None
     web_app_box: dict[str, Any] = {}
@@ -583,12 +583,18 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
             me.closers.append(unified_db.close)
 
         from .kernel import browser_engine as browser_eng_mod
+        from .kernel import evolve as evo_mod
+        from .kernel import group_firewall as grp_fw_mod
         from .kernel import knowledge as kg_mod
         from .kernel import people_graph as pg_mod
+        from .kernel import reflexion as refl_mod
         from .kernel import swarm as swarm_mod
 
         knowledge_graph = kg_mod.KnowledgeGraph(unified_db, str(settings.owner_id), journal, now=now)
         people_graph = pg_mod.PeopleGraphIndexer(knowledge_graph)
+        evolution_engine = evo_mod.EvolutionEngine(unified_db, str(settings.owner_id), journal, skill_store=skills, now=now)
+        reflexion_store = refl_mod.ReflexionStore(unified_db, str(settings.owner_id), journal, evolution=evolution_engine, now=now)
+        group_firewall_bridge = grp_fw_mod.GroupFirewallBridge(unified_db, str(settings.owner_id), journal, owner_chat=own_chat, now=now)
         instructions += "\n\n" + kg_mod.PROMPT
 
         async def _on_browser_takeover(sid: str, url: str, reason: str, png: bytes) -> None:
@@ -598,12 +604,51 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
             if me.notify is not None:
                 await me.notify.send(f"Browser session `{sid}` paused for human verification ({reason}) on {url}.")
 
+        async def _on_checkout_handoff(payload: dict[str, Any], png: bytes) -> None:
+            wa = web_app_box.get("web")
+            sid = str(payload.get("session_id") or "")
+            url = str(payload.get("url") or "")
+            reason = str(payload.get("reason") or "checkout ready")
+            amt = str(payload.get("amount") or "").strip()
+            merchant = str(payload.get("merchant") or "Checkout").strip()
+            if wa is not None:
+                await wa.chat().takeover(sid, url, f"checkout: {reason}" + (f" ({amt})" if amt else ""), png)
+            target_chat = files_go_to()
+            shelf_id = str(payload.get("shelf_id") or "")
+            if png and target_chat is not None:
+                entry = shelf.get(shelf_id) if shelf_id else None
+                if entry is None:
+                    entry = shelf.add(png, f"checkout_{sid}.png", "image/png", len(png), source="browser_checkout", origin=url[:120])
+                if entry is not None:
+                    try:
+                        await deliver(shelf, entry, target_chat)
+                    except Exception as e:
+                        journal.write("error", where="checkout_handoff.deliver", error=type(e).__name__)
+            amt_line = f"\nAmount: {amt}" if amt else ""
+            msg = (
+                f"Checkout ready for your approval ({merchant}){amt_line}\n"
+                f"Reason: {reason}\n"
+                f"Link: {url}\n\n"
+                'Complete payment directly using the link above (reply "paid" when done so I can capture the receipt), '
+                "or ask me to create a single-use virtual card."
+            )
+            if target_chat is not None:
+                try:
+                    await target_chat.send(msg)
+                    return
+                except Exception as e:
+                    journal.write("error", where="checkout_handoff.send", error=type(e).__name__)
+            if me.notify is not None:
+                await me.notify.send(msg)
+
         native_browser = browser_eng_mod.NativeBrowserEngine(
             settings.data_dir / "browser_profiles",
             journal,
             shelf=shelf,
             taint=gate.taint,
             on_takeover=_on_browser_takeover,
+            on_checkout_handoff=_on_checkout_handoff,
+            reflexion=reflexion_store,
         )
         me.closers.append(native_browser.close_all)
         instructions += "\n\n" + browser_eng_mod.PROMPT
@@ -754,12 +799,16 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
         from .kernel import a2a as a2a_mod
         from .kernel import anticipate as ant_mod
         from .kernel import bundles as bnd_mod
-        from .kernel import evolve as evo_mod
         from .kernel import onboarding as onb_mod
         from .kernel import saas as saas_mod
 
-        anticipation_engine = ant_mod.AnticipationEngine(unified_db, str(settings.owner_id), journal, now=now)
-        evolution_engine = evo_mod.EvolutionEngine(unified_db, str(settings.owner_id), journal, skill_store=skills, now=now)
+        anticipation_engine = ant_mod.AnticipationEngine(
+            unified_db,
+            str(settings.owner_id),
+            journal,
+            daily_cap=settings.proactive_daily_cap,
+            now=now,
+        )
         action_bundles = bnd_mod.ActionBundleEngine(unified_db, str(settings.owner_id), journal, now=now)
         onboarding_concierge = onb_mod.OnboardingConcierge(
             unified_db, journal, tenant_id=str(settings.owner_id), bundles=action_bundles,
@@ -833,6 +882,12 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                 at=settings.sourcing_at,
                 tz=settings.tz,
                 default_limit=settings.sourcing_count,
+                github_token=settings.github_token,
+                knowledge=knowledge_graph,
+                attio=attio,
+                second_call=second_call,
+                sources=settings.sourcing_sources,
+                canvas_sink=(lambda title, html: web_app_box["web"].chat().canvas(title, html)) if (host and settings.web_token) else None,
             )
             me.closers.append(sourcing_engine.close)
             instructions += "\n\n" + sourcing_mod.PROMPT
@@ -847,6 +902,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
             bundles=action_bundles, anticipation=anticipation_engine, evolution=evolution_engine, a2a=a2a_hub,
             places=places_engine,
             sourcing=sourcing_engine,
+            reflexion=reflexion_store,
             tainted_fn=lambda text: _after_reading(gate.taint, text),
         )
         # Wire bundle executor directly to registered capability handlers so approved bundles execute cleanly.
@@ -861,6 +917,13 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
             return (not bool(out.get("is_error"))), txt
         action_bundles._executor = _exec_bundle_step
         sota_registry.bind(gate, register_rules=True)
+    elif group_firewall is not None:
+        from .kernel.core_capabilities import build_sota_registry
+        from .kernel.group_firewall import GROUP_FIREWALL_PROMPT
+
+        fw_registry = build_sota_registry(group_firewall=(group_firewall, settings.owner_id))
+        fw_registry.bind(gate, register_rules=True)
+        instructions += "\n\n" + GROUP_FIREWALL_PROMPT
 
     def research_for(who: dict):
         # For an owner who has set a figure for a day, a research run is refused when what is left of the day cannot
@@ -881,7 +944,8 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                                 native_browser=native_browser, swarm=subagent_swarm, knowledge=knowledge_graph,
                                 canvas_sink=(lambda title, html: web_app_box["web"].chat().canvas(title, html)) if (host and settings.web_token) else None,
                                 bundles=action_bundles, anticipation=anticipation_engine, evolution=evolution_engine, a2a=a2a_hub,
-                                places=places_engine, sourcing=sourcing_engine,
+                                places=places_engine, sourcing=sourcing_engine, reflexion=reflexion_store,
+                                group_firewall=(group_firewall, settings.owner_id) if (firm and group_firewall is not None) else None,
                                 include_round_maths=vc_on)
 
     shared_db = unified_db
@@ -897,7 +961,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
             who["agent"] = StatelessAgentRunner(
                 settings, journal, tools_for_a_conversation(who), gate=gate,
                 system_prompt=instructions, db=shared_db, tenant_id=str(settings.owner_id),
-                saas=saas_control, tracing=tracing, **more,
+                saas=saas_control, tracing=tracing, reflexion=reflexion_store, **more,
             )
         else:
             who["agent"] = AgentRunner(settings, journal, tools_for_a_conversation(who), gate=gate, system_prompt=instructions, **more)
@@ -946,6 +1010,8 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     conversation.goals = goals
     conversation.onboarding = onboarding_concierge
     conversation.people_graph = people_graph
+    conversation.reflexion = reflexion_store
+    conversation.group_firewall = group_firewall_bridge
     conversation.rules = rules
 
     async def small_pick(system: str, text: str) -> tuple[str, float]:
@@ -983,6 +1049,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
             saas=saas_control,
             bundles=action_bundles,
             goals=goals,
+            sourcing=sourcing_engine,
             public_url=settings.public_url,
             connections_provider=lambda: [
                 {"name": "Telegram", "connected": True, "detail": "Primary chat channel"},
@@ -1001,6 +1068,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                 "spent_usd": round(ledger.spent_today(), 4),
                 "open_goals": len(goals.list(include_closed=False)) if goals is not None else 0,
                 "devices": len(getattr(companion_bridge, "_devices", {})) if companion_bridge is not None else 0,
+                "sourcing_enabled": sourcing_engine is not None,
             },
         )
         me.closers.append(web_app.attach(shared.door))
@@ -1181,6 +1249,26 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
         conversation.morning = morning_brief
         if re.fullmatch(r"\d\d:\d\d", settings.morning_brief_at):
             me.tasks.append(asyncio.create_task(morning_brief.run_forever(own_chat)))
+        from .kernel.proactive import ProactiveDaemon
+        proactive_daemon = ProactiveDaemon(
+            unified_db,
+            str(settings.owner_id),
+            anticipation_engine,
+            journal,
+            apps=apps,
+            finance=finance_desk,
+            goals=goals,
+            owed=owed,
+            bundles=action_bundles,
+            people_graph=people_graph,
+            interval_s=settings.proactive_interval_s or 900,
+            tz=settings.tz,
+            now=now,
+            on_delivered=conversation.record_delivery,
+        )
+        conversation.proactive = proactive_daemon
+        if settings.proactive_interval_s > 0:
+            me.tasks.append(asyncio.create_task(proactive_daemon.run_forever(own_chat)))
     if sourcing_engine is not None:
         conversation.sourcing = sourcing_engine
         if re.fullmatch(r"\d\d:\d\d", settings.sourcing_at):
@@ -1350,7 +1438,7 @@ async def main() -> int:
                                settings.xai_api_key, settings.gemini_api_key, settings.openai_api_key,
                                settings.vapi_api_key, settings.vapi_webhook_secret, settings.twilio_auth_token,
                                settings.stripe_issuing_key, settings.privacy_api_key, settings.plaid_secret, settings.plaid_access_token,
-                               settings.companion_token, settings.web_token),
+                               settings.companion_token, settings.web_token, settings.github_token),
                       full_content=settings.langfuse_full_content)
     marks["tracing"] = round(time.monotonic() - _BEGAN, 1)
     second_call = anthropic_call(settings.anthropic_api_key)
@@ -1379,9 +1467,16 @@ async def main() -> int:
     async def build_firm(chat_id: int, attio: bool):
         # No way to or from any person's assistant: it is not on the switchboard, and connecting a service does not rebuild it.
         apart = SimpleNamespace(**{**vars(shared), "board": None, "rebuild": lambda user_id: None})
-        return await assemble(firm_settings(settings, chat_id, attio), apart, False, firm=True)
+        return await assemble(
+            firm_settings(settings, chat_id, attio),
+            apart,
+            False,
+            firm=True,
+            group_firewall=getattr(host.conversation, "group_firewall", None),
+        )
     house = House(settings.owner_id, people, host.journal, build, link, most=settings.people_max, board=board,
                   firm=build_firm, group_file=settings.data_dir / "group.json")
+    house.group_firewall = getattr(host.conversation, "group_firewall", None)
     house.add(settings.owner_id, host)
     shared.house = house        # the WhatsApp number asks it who may be heard
     wa_line = getattr(getattr(shared, "wa", None), "number", "")

@@ -31,6 +31,8 @@ def build_sota_registry(
     a2a: Any = None,
     places: Any = None,
     sourcing: Any = None,
+    reflexion: Any = None,
+    group_firewall: tuple[Any, int] | None = None,
     tainted_fn: Any = None,
 ) -> CapabilityRegistry:
     """Assemble all active Core SOTA Capabilities into one audited CapabilityRegistry."""
@@ -245,6 +247,13 @@ def build_sota_registry(
 
     if sourcing is not None:
         sourcing.register_into(reg, tainted_fn=tainted_fn)
+
+    if reflexion is not None:
+        reflexion.register_into(reg)
+
+    if group_firewall is not None:
+        bridge, group_chat_id = group_firewall
+        bridge.register_into(reg, group_chat_id=group_chat_id)
 
     reg.audit()
     return reg

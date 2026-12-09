@@ -250,8 +250,11 @@ class Conversation:
         self.goals: Any = None          # persistent multi-day goals (goals.py); set by the program
         self.onboarding: Any = None     # Life Sweep, Trust Ladder & /meet/<handle> (onboarding.py); set by the program
         self.morning: Any = None        # 8am WhatsApp Morning Brief engine (morning.py); set by the program
+        self.proactive: Any = None      # Live Proactive Chief-of-Staff daemon (proactive.py); set by the program
         self.sourcing: Any = None       # daily startup sourcing engine (sourcing.py); set by the program
         self.people_graph: Any = None   # Auto People Graph indexer (people_graph.py); set by the program
+        self.reflexion: Any = None      # Episodic Reflexion loop (kernel/reflexion.py); set by the program
+        self.group_firewall: Any = None # Isolated group share bridge (kernel/group_firewall.py); set by the program
         self._shown_goals: str = ""
         self.reading: Any = None        # reading notes for the owner's website (booknotes.py); set by the program when configured
 
@@ -674,6 +677,21 @@ class Conversation:
                 return
             await self.morning.send_brief(chat)
             return
+        if command == "/proactive" or command.startswith("/proactive "):
+            if self.proactive is None:
+                await chat.send("Proactive Chief-of-Staff monitoring is not enabled here yet.")
+                return
+            arg = text[len("/proactive"):].strip().lower()
+            if arg == "status":
+                await chat.send(self.proactive.format_status())
+                return
+            res = await self.proactive.scan_once(chat)
+            if res.get("surfaced", 0) == 0:
+                await chat.send(
+                    f"All clear right now (scanned {res.get('scanned', 0)} signal(s), "
+                    f"suppressed {res.get('suppressed', 0)}, deduped {res.get('duplicates', 0)})."
+                )
+            return
         if command == "/sourcing" or command.startswith("/sourcing "):
             if self.sourcing is None:
                 await chat.send("Startup sourcing is not enabled here yet.")
@@ -704,6 +722,73 @@ class Conversation:
                 )
                 return
             await self.sourcing.send_digest(chat, limit=int(getattr(self._s, "sourcing_count", 8) or 8))
+            return
+        if command == "/scout" or command.startswith("/scout "):
+            if self.sourcing is None:
+                await chat.send("Odysseus Scout is not enabled here yet (enable `ODYSSEUS_PACKS=vc`).")
+                return
+            arg = text[len("/scout"):].strip()
+            low_arg = arg.lower()
+            if low_arg == "sync":
+                res = await self.sourcing.sync()
+                srcs = ", ".join(f"{k}:{v}" for k, v in (res.get("sources") or {}).items() if v)
+                await chat.send(
+                    f"Scout synced {res.get('fetched', 0)} signals ({res.get('added', 0)} new, {res.get('updated', 0)} updated"
+                    + (f"; {srcs}" if srcs else "") + ")."
+                )
+                return
+            if not arg or low_arg == "breakouts":
+                rows = self.sourcing.list_breakouts(days=7, limit=10)
+                if not rows:
+                    await self.sourcing.send_digest(chat, limit=int(getattr(self._s, "sourcing_count", 8) or 8))
+                    return
+                lines = ["**Odysseus Scout — Breakout Radar**"]
+                for idx, p in enumerate(rows, 1):
+                    site = p.get("website") or p.get("source_url") or ""
+                    lines.append(f"{idx}. **{p['name']}** [{p['score']}] ({p.get('why_now') or ', '.join(p.get('sources') or [])}) - {(p.get('one_liner') or '')[:100]}" + (f" ({site})" if site else ""))
+                await chat.send("\n".join(lines))
+                return
+            if low_arg == "theses":
+                theses = self.sourcing.list_theses()
+                lines = ["**Saved Scout Theses**"]
+                for th in theses:
+                    lines.append(f"- **{th['name']}** (`{th['id']}`, {'active' if th['active'] else 'paused'}): {', '.join(th.get('include_keywords') or [])[:90]}")
+                await chat.send("\n".join(lines))
+                return
+            if low_arg.startswith("enrich "):
+                target = arg[7:].strip()
+                det = await self.sourcing.enrich(target, deep_web=True)
+                if det is None:
+                    await chat.send(f"Could not find `{target}` in Odysseus Scout.")
+                    return
+                lines = [
+                    f"**{det['name']}** — Conviction **{det['score']}/100** (Builder {det['builder_score']}/30, Velocity {det['velocity_score']}/30, Convergence {det['convergence_score']}/20)",
+                    det.get("conviction_summary") or det.get("one_liner") or "",
+                ]
+                if det.get("warm_paths"):
+                    wp = ", ".join(f"{w['contact']} ({w['relation']} {w['target']})" for w in det["warm_paths"][:4])
+                    lines.append(f"**Warm paths:** {wp}")
+                await chat.send("\n".join(x for x in lines if x))
+                return
+            if low_arg == "map" or low_arg.startswith("map "):
+                q = arg[3:].strip()
+                mm = await self.sourcing.market_map(q, limit=25)
+                lines = [f"**Odysseus Scout Market Map** ({mm['total']} startups)"]
+                for seg in mm.get("segments") or []:
+                    tops = ", ".join(f"{s['name']} ({s['score']})" for s in seg["startups"][:5])
+                    lines.append(f"- **{seg['name']}** ({seg['count']}, avg {seg['avg_score']}): {tops}")
+                await chat.send("\n".join(lines))
+                return
+            res = await self.sourcing.scout_search(arg, live=True, limit=8)
+            picks = res.get("results") or []
+            if not picks:
+                await chat.send(f"No startups matched `{arg}`.")
+                return
+            lines = [f"**Scout Results for** `{arg}` ({len(picks)} of {res.get('total_matched', len(picks))})"]
+            for idx, p in enumerate(picks, 1):
+                site = p.get("website") or p.get("source_url") or ""
+                lines.append(f"{idx}. **{p['name']}** [{p['score']}] ({p.get('why_now') or ', '.join(p.get('sources') or [])}) - {(p.get('one_liner') or '')[:100]}" + (f" ({site})" if site else ""))
+            await chat.send("\n".join(lines))
             return
         if command == "/traces" or command.startswith("/traces "):
             pub = str(getattr(self._s, "langfuse_public_key", "") or "").strip()
@@ -1450,6 +1535,31 @@ class Conversation:
             if target_chat is not None and payload:
                 asyncio.create_task(self.handle(user_id, payload, target_chat))
             return ack
+        if self.proactive is not None and str(offer_id or "").startswith("ant_"):
+            picked = self.proactive.resolve_choice(offer_id, index)
+            if picked is None:
+                return "This proactive alert is no longer open."
+            kind, payload, ack = picked
+            target_chat = self.chat_now or self.own_chat
+            if kind == "execute_bundle" and payload:
+                async def _run_proactive_bundle() -> None:
+                    ok, msg = await self.proactive.execute_bundle(payload)
+                    note = f"Proactive action {'done' if ok else 'hit an error'}: {msg}"
+                    self.record_delivery(note)
+                    if target_chat is not None:
+                        await target_chat.send(note)
+                asyncio.create_task(_run_proactive_bundle())
+                return ack
+            if kind == "run_prompt" and target_chat is not None and payload:
+                asyncio.create_task(self.handle(
+                    user_id,
+                    payload,
+                    target_chat,
+                    material="a proactive signal from your mail or calendar",
+                ))
+            return ack
+        if self.group_firewall is not None and str(offer_id or "").startswith("grp_"):
+            return await self.group_firewall.resolve_choice(offer_id, index)
         offer = self._offers.get(offer_id)
         if not isinstance(offer, dict):
             return "This question is no longer open."
@@ -1911,6 +2021,11 @@ class Conversation:
                 from .kernel.people_graph import detect_owner_rule
                 rule = detect_owner_rule(self._words(prompt))
                 if rule and not any(e.text.lower() == rule.lower() for e in self._memory.profile()):
+                    if self.reflexion is not None:
+                        try:
+                            self.reflexion.record_owner_correction("general", rule, context="conversation_rule")
+                        except Exception:
+                            pass
                     await self._offer_facts([rule], chat, "From what you just said.")
         except Exception as e:
             self._journal.write("error", where="reply", error=type(e).__name__, message=str(e)[:300], parts_sent=sent, parts=len(parts), via=via_of(chat))

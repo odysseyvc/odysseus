@@ -142,6 +142,7 @@ WEB_HTML = r"""<!doctype html>
     <button id="sweepBtn" class="btn-alt" style="display:none;padding:4px 10px;font-size:12px" type="button">Life Sweep</button>
     <button id="trustBtn" class="btn-alt" style="display:none;padding:4px 10px;font-size:12px" type="button">Trust Ladder</button>
     <button id="connBtn" class="btn-alt" style="display:none;padding:4px 10px;font-size:12px" type="button">Connections</button>
+    <a id="scoutBtn" class="btn-alt" href="/app/scout" style="display:none;padding:4px 10px;font-size:12px;text-decoration:none">Scout</a>
     <button id="cmdBtn" class="btn-alt" style="display:none;padding:4px 9px;font-size:12px" type="button" title="Command Palette (Ctrl+K)">⌘K</button>
     <button id="canvasToggle" class="btn-alt" style="display:none;padding:4px 10px;font-size:12px" type="button">Canvas</button>
     <span id="conn" class="pill">connecting</span>
@@ -589,6 +590,7 @@ async function refreshStatus(){
     if(!r.ok) return false;
     const d=await r.json();
     $('barText').textContent=`Runtime: ${d.runtime} | Open goals: ${d.open_goals} | Devices: ${d.devices}`;
+    if($('scoutBtn')) $('scoutBtn').style.display=d.sourcing_enabled?'inline-block':'none';
     return true;
   }catch{return false;}
 }
@@ -816,6 +818,7 @@ class WebAppChannel:
         saas: Any = None,
         bundles: Any = None,
         goals: Any = None,
+        sourcing: Any = None,
         connections_provider: Callable[[], list[dict[str, Any]]] | None = None,
         public_url: str = "",
         clock: Callable[[], float] = time.time,
@@ -832,6 +835,7 @@ class WebAppChannel:
         self._saas = saas
         self._bundles = bundles
         self._goals = goals
+        self._sourcing = sourcing
         self._connections_provider = connections_provider
         self._public_url = str(public_url or "").rstrip("/")
         self._clock = clock
@@ -902,6 +906,9 @@ class WebAppChannel:
                 door.route("GET", "/app/api/billing", self._handle_billing),
                 door.route("POST", "/webhooks/stripe", self._handle_stripe_webhook),
             ])
+        if self._sourcing is not None:
+            from ..scout_web import ScoutWeb
+            unsub.extend(ScoutWeb(self._sourcing, auth_check=self.is_authenticated, journal=self._journal).attach(door))
         return lambda: [u() for u in unsub]
 
     async def _handle_index(self, request: Any) -> Any:

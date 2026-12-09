@@ -185,6 +185,10 @@ class Settings:
     morning_brief_at: str = "off"
     sourcing_at: str = "off"
     sourcing_count: int = 8
+    github_token: str = ""
+    sourcing_sources: tuple[str, ...] = ()
+    proactive_interval_s: int = 0
+    proactive_daily_cap: int = 5
 
 
 def imessage_on(s: Settings) -> bool:
@@ -387,4 +391,10 @@ def load(env: Mapping[str, str] | None = None, env_file: Path = Path(".env")) ->
         morning_brief_at=(merged.get("ODYSSEUS_MORNING_BRIEF_AT", "08:00") or "08:00").strip().lower(),
         sourcing_at=(lambda v: "off" if v in ("0", "false", "no", "off", "") else v)((merged.get("ODYSSEUS_SOURCING_AT", "09:00") or "09:00").strip().lower()),
         sourcing_count=max(3, min(15, int(merged.get("ODYSSEUS_SOURCING_COUNT", "") or 8))),
+        github_token=merged.get("GITHUB_TOKEN", "").strip(),
+        sourcing_sources=tuple(s.strip().lower() for s in merged.get("ODYSSEUS_SOURCING_SOURCES", "").split(",") if s.strip()),
+        proactive_interval_s=(lambda v: 0 if v in ("0", "off", "false", "no") else max(60, int(v)))(
+            merged.get("ODYSSEUS_PROACTIVE_INTERVAL_S", "900").strip().lower() or "900"
+        ),
+        proactive_daily_cap=max(1, min(20, int(merged.get("ODYSSEUS_PROACTIVE_DAILY_CAP", "") or 5))),
     )

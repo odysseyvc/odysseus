@@ -278,7 +278,23 @@ def build_dispatcher(bot: Bot, conversation: Conversation) -> Dispatcher:
         text, addressed = addressed_to(message.text or "", me.username or "",
                                        bool(message.reply_to_message and message.reply_to_message.from_user
                                             and message.reply_to_message.from_user.id == me.id))
-        await conversation.handle_group(message.from_user.id, message.chat.id, text, TelegramChat(bot, message.chat.id), addressed=addressed)
+        gname = message.from_user.first_name or message.from_user.username or ""
+        await conversation.handle_group(
+            message.from_user.id, message.chat.id, text, TelegramChat(bot, message.chat.id),
+            addressed=addressed, guest_name=gname,
+        )
+
+    @dp.message(F.chat.type.in_({"group", "supergroup"}), F.new_chat_members)
+    async def on_group_new_members(message: Message) -> None:
+        if not hasattr(conversation, "handle_group_member_join"):
+            return
+        names = [
+            (u.first_name or u.username or "a new member")
+            for u in (message.new_chat_members or ())
+            if not getattr(u, "is_bot", False)
+        ]
+        if names:
+            await conversation.handle_group_member_join(message.chat.id, names)
 
     # Photos and documents. The file is fetched only for the owner; conversation.py decides everything else.
     @dp.message(F.chat.type == "private", F.photo | F.document)

@@ -66,7 +66,7 @@ DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
         re.compile(r"\b(calendar|meeting|meetings|schedule|reschedule|slot|availability|free|busy|invite|zoom|gmeet|clash|conflict|tomorrow|agenda|lunch|dinner|coffee)\b", re.I),
     ),
     "browser": (
-        ("browser_", "web_read", "browse"),
+        ("web_session_", "browser_", "web_read", "browse"),
         re.compile(r"\b(browse|browser|website|webpage|site|portal|login|sign\s*in|checkout|book|booking|reserve|reservation|ticket|flight|hotel|restaurant|form|click|fill|scrape|open\s+https?://|https?://)\b", re.I),
     ),
     "phone": (
@@ -82,7 +82,7 @@ DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
         re.compile(r"\b(goal|goals|project|track|remind|reminder|routine|follow\s*up|follow-up|open\s+loop|owed|promised|deadline|multi-day|plan|workflow|watch)\b", re.I),
     ),
     "memory": (
-        ("kg_", "remember", "recall", "note", "forget", "record_trajectory", "skill_"),
+        ("kg_", "reflexion_", "remember", "recall", "note", "forget", "record_trajectory", "skill_"),
         re.compile(r"\b(remember|recall|forgot|forget|memory|know\s+about|relationship|who\s+is|prefer|preference|fact|history|graph|learned|habit)\b", re.I),
     ),
     "swarm": (
@@ -90,7 +90,7 @@ DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
         re.compile(r"\b(research|deep\s+dive|compare|comparison|investigate|analyze|analysis|pros\s+and\s+cons|twitter|x\.com|grok|trending|breaking|news|sentiment|market|competitor|swarm|parallel)\b", re.I),
     ),
     "bundles": (
-        ("bundle_", "anticipat", "evolve_"),
+        ("bundle_", "anticipat", "evolve_", "reflexion_"),
         re.compile(r"\b(bundle|rollback|undo|revert|approve|proactive|anticipate|quiet\s+hours|trust|autonomy|evolve|upgrade|mistake|correction)\b", re.I),
     ),
     "a2a": (
@@ -110,12 +110,16 @@ DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
         re.compile(r"\b(file|files|folder|drive|doc|document|spreadsheet|csv|excel|pdf|code|script|python|calculate|custom\s+tool|sandbox|upload|attachment)\b", re.I),
     ),
     "crm": (
-        ("attio_", "portfolio_", "round_maths", "deal_", "pipeline_", "sourcing_"),
-        re.compile(r"\b(attio|crm|deal|pipeline|founder|portfolio|investor|round|valuation|cap\s+table|dilution|memo|term\s+sheet|data\s+room|sourcing|startups?|outreach|cohort|yc|combinator|surge|emergent|antler|fellowship)\b", re.I),
+        ("attio_", "portfolio_", "round_maths", "deal_", "pipeline_", "sourcing_", "scout_"),
+        re.compile(r"\b(attio|crm|deal|pipeline|founder|portfolio|investor|round|valuation|cap\s+table|dilution|memo|term\s+sheet|data\s+room|sourcing|startups?|outreach|cohort|yc|combinator|surge|emergent|antler|fellowship|harmonic|scout|github|arxiv|huggingface|show\s+hn|form\s+d|stealth|breakout|thesis|market\s+map|dossier|builder|enrich)\b", re.I),
     ),
     "places": (
         ("places_",),
         re.compile(r"\b(near|nearest|nearby|closest|distance|km|miles|drive|driving|directions|how\s+far|location|restaurant|restaurants|cafe|pg|zolo|gym|clinic|hospital|hotel|mall|airport)\b", re.I),
+    ),
+    "group": (
+        ("group_",),
+        re.compile(r"\b(group|availability|available|free|prefer|preferences|owner|share)\b", re.I),
     ),
 }
 
@@ -123,10 +127,10 @@ DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
 # never auto-injected merely because a common English word like "research" appears in the prompt.
 HEAVY_ON_DEMAND: frozenset[str] = frozenset({"research"})
 
-# Canonical dedup: if the preferred tool is present, suppress the overlapping legacy tool
+# Canonical dedup: if any preferred tool is present, suppress the overlapping legacy tool
 # unless the user's message explicitly asks for the legacy name.
-CANONICAL_PREFERENCES: dict[str, str] = {
-    "browse": "browser_open",
+CANONICAL_PREFERENCES: dict[str, str | tuple[str, ...]] = {
+    "browse": ("web_session_open", "browser_open"),
 }
 
 _WORD_RE = re.compile(r"[a-z0-9_]{2,}")
@@ -216,7 +220,8 @@ class IntentToolRouter:
         # Suppress redundant legacy tools when canonical v2 replacement exists (unless explicitly named or already in history).
         suppressed: list[str] = []
         for legacy, canonical in CANONICAL_PREFERENCES.items():
-            if legacy in by_name and canonical in by_name and legacy not in prompt_lower and legacy not in pinned_history:
+            candidates = (canonical,) if isinstance(canonical, str) else tuple(canonical)
+            if legacy in by_name and any(c in by_name for c in candidates) and legacy not in prompt_lower and legacy not in pinned_history:
                 suppressed.append(legacy)
         suppressed_set = set(suppressed)
 

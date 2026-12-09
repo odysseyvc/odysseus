@@ -176,6 +176,7 @@ class House:
         except (OSError, ValueError):
             pass
         self._board = board                       # the one way between two people's assistants (peers.py), if there is one
+        self.group_firewall: Any = None           # isolated 1:1 owner share bridge (kernel/group_firewall.py)
         self._most, self._clock = most, clock
         self._at: dict[int, Any] = {}             # the assistant of each person who may speak
         self._tries: dict[int, list[float]] = {}
@@ -492,6 +493,8 @@ class House:
             return                                  # anyone else typing it gets no reply
         if not self._group or chat_id != self._group.get("id") or self._firm is None or not stripped:
             return
+        if self.group_firewall is not None:
+            self.group_firewall.register_group_chat(chat_id, chat)
         is_member = user_id in self._at
         if not is_member:
             # Safe Open Group mode: guests are only heard when the host enabled `/firm guests on` and explicitly addressed.
@@ -524,6 +527,12 @@ class House:
         name = (self._people.members.get(str(user_id), {}).get("name") or ("the host" if user_id == self._host else "a member"))
         self._journal.write("firm", outcome="heard", user_id=user_id)
         await self._firm.conversation.handle(chat_id, command or f"[In the firm's group chat. {clean_name(name)} says:]\n{stripped}", chat)
+
+    async def handle_group_member_join(self, chat_id: int, names: list[str]) -> int:
+        """Auto-hold any pending owner share requests when a new person joins a group chat."""
+        if self.group_firewall is not None and names:
+            return int(await self.group_firewall.on_member_joined(chat_id, ", ".join(str(n) for n in names if n)))
+        return 0
 
     async def handle_group_decision(self, user_id: int, chat_id: int, approval_id: str, approved: bool, thread: bool = False) -> str:
         """A tap on one of the group assistant's questions. Any member here may answer; nobody else's tap does anything."""
