@@ -26,6 +26,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .storage import atomic_write_json
+
 RECENT_S = 15 * 60
 NOTICE = "I was restarted in the middle of your last message. Nothing had been changed yet, so I'm picking it up again now."
 # Tools that only read, by the name their journal record carries. Anything else is a change unless its record says "read".
@@ -37,13 +39,58 @@ READS = frozenset({
 
 
 def keep(path: Path, text: str, via: str, again: bool = False) -> bool:
-    """Write down the message now being worked on. True if it was written."""
+    """Write down the message now being worked on atomically. True if it was written."""
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"text": text, "via": via, "at": time.time(), "again": bool(again)}, ensure_ascii=False), encoding="utf-8")
+        atomic_write_json(path, {"text": text, "via": via, "at": time.time(), "again": bool(again)}, mode=0o600)
         return True
     except OSError:
         return False
+
+
+def record_boot(path: Path, now: float | None = None, *, max_keep: int = 12) -> list[float]:
+    """Append the current boot timestamp atomically so chained restart loops can be detected."""
+    ts = float(time.time() if now is None else now)
+    try:
+        existing = json.loads(path.read_text(encoding="utf-8"))
+        stamps = [float(x) for x in existing if isinstance(x, (int, float))] if isinstance(existing, list) else []
+    except (OSError, ValueError):
+        stamps = []
+    stamps.append(ts)
+    stamps = sorted(stamps)[-max(2, max_keep):]
+    try:
+        atomic_write_json(path, stamps, mode=0o600)
+    except OSError:
+        pass
+    return stamps
+
+
+def restart_loop_tripped(
+    path: Path,
+    *,
+    max_gap_s: float = 300.0,
+    max_restarts: int = 3,
+    now: float | None = None,
+) -> bool:
+    """Return True if consecutive boot gaps stay <= `max_gap_s` for at least `max_restarts` boots."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        stamps = sorted(float(x) for x in raw if isinstance(x, (int, float))) if isinstance(raw, list) else []
+    except (OSError, ValueError):
+        return False
+    if len(stamps) < max_restarts:
+        return False
+    ref = float(time.time() if now is None else now)
+    if ref - stamps[-1] > max_gap_s:
+        return False
+    chain = 1
+    for i in range(len(stamps) - 1, 0, -1):
+        if stamps[i] - stamps[i - 1] <= max_gap_s:
+            chain += 1
+            if chain >= max_restarts:
+                return True
+        else:
+            break
+    return chain >= max_restarts
 
 
 def done(path: Path) -> None:
@@ -79,8 +126,10 @@ def only_read(records: list[dict[str, Any]]) -> bool:
     return True
 
 
-def message(path: Path, records: list[dict[str, Any]], now: float) -> dict[str, Any] | None:
+def message(path: Path, records: list[dict[str, Any]], now: float, *, boots_path: Path | None = None) -> dict[str, Any] | None:
     """The message to pick up again, or None. `records` is the journal as the stopped program left it."""
+    if boots_path is not None and restart_loop_tripped(boots_path, now=now):
+        return None
     try:
         kept = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):

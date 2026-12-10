@@ -32,6 +32,7 @@ def build_sota_registry(
     places: Any = None,
     sourcing: Any = None,
     reflexion: Any = None,
+    clarify_broker: Any = None,
     group_firewall: tuple[Any, int] | None = None,
     tainted_fn: Any = None,
 ) -> CapabilityRegistry:
@@ -250,6 +251,9 @@ def build_sota_registry(
 
     if reflexion is not None:
         reflexion.register_into(reg)
+
+    if clarify_broker is not None:
+        clarify_broker.register_into(reg)
 
     if group_firewall is not None:
         bridge, group_chat_id = group_firewall

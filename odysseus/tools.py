@@ -155,7 +155,7 @@ READS = frozenset({"recall", "list_schedule", "checkin_list", "list_watches", "s
                    "web_session_snapshot", "web_session_extract", "web_session_checkout_handoff",
                    "kg_query", "canvas_render", "bundle_propose", "bundle_status",
                    "anticipation_digest", "anticipation_feedback", "evolution_report", "reflexion_list",
-                   "group_ask_owner",
+                   "group_ask_owner", "clarify",
                    "scout_search", "scout_enrich", "scout_market_map", "scout_breakouts"})
 _READING = ToolAnnotations(readOnlyHint=True)
 
@@ -576,6 +576,7 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
                      native_browser: Any = None, swarm: Any = None, knowledge: Any = None, canvas_sink: Any = None,
                      bundles: Any = None, anticipation: Any = None, evolution: Any = None, a2a: Any = None,
                      places: Any = None, sourcing: Any = None, reflexion: Any = None,
+                     clarify_broker: Any = None,
                      group_firewall: tuple[Any, int] | None = None,
                      pack_bundles: tuple[Any, ...] = (), include_round_maths: bool = True):
     """The full server for conversations, or (read_only) the small one for unattended routines.
@@ -1012,7 +1013,7 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
         tools += [tool("web_read", web_mod.SCHEMAS["web_read"][0], web_mod.SCHEMAS["web_read"][1])(read),
                   tool("web_search_many", web_mod.SCHEMAS["web_search_many"][0], web_mod.SCHEMAS["web_search_many"][1])(many),
                   tool("research", web_mod.SCHEMAS["research"][0], web_mod.SCHEMAS["research"][1])(research)]
-    if not read_only and any(x is not None for x in (goals, toolsmith, models, imagine, phone, finance, companion, native_browser, swarm, knowledge, canvas_sink, bundles, anticipation, evolution, a2a, places, sourcing, reflexion, group_firewall)):
+    if not read_only and any(x is not None for x in (goals, toolsmith, models, imagine, phone, finance, companion, native_browser, swarm, knowledge, canvas_sink, bundles, anticipation, evolution, a2a, places, sourcing, reflexion, clarify_broker, group_firewall)):
         # Declarative Two-Lock Security Kernel binding (odysseus/kernel/core_capabilities.py):
         # audits invariants and applies Lock 2 + readOnlyHint automatically for every SOTA capability.
         from .kernel.core_capabilities import build_sota_registry
@@ -1022,7 +1023,7 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
             phone=phone, finance=finance, companion=companion,
             native_browser=native_browser, swarm=swarm, knowledge=knowledge, canvas_sink=canvas_sink,
             bundles=bundles, anticipation=anticipation, evolution=evolution, a2a=a2a, places=places,
-            sourcing=sourcing, reflexion=reflexion, group_firewall=group_firewall,
+            sourcing=sourcing, reflexion=reflexion, clarify_broker=clarify_broker, group_firewall=group_firewall,
             tainted_fn=(lambda txt: _after_reading(taint_ref, txt)) if taint_ref is not None else None,
         )
         tools += sota_reg.bind(gate, register_rules=False)

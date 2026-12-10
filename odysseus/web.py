@@ -33,11 +33,77 @@ What is held by code, as for a search:
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
+import re
 import time
 from typing import Any
 
 from .config import NO_LIMIT
 from .journal import Journal
+
+_DATA_IMAGE_RE = re.compile(r"data:image/[^;\s]+;base64,[A-Za-z0-9+/=]{100,}", re.I)
+
+
+def _clip_head_tail(text: str, limit: int) -> tuple[str, bool]:
+    """Keep 75% head + 25% tail snapped near newlines so footers/pricing/tables survive."""
+    clean = _DATA_IMAGE_RE.sub("[inline image removed]", str(text or "")).strip()
+    if len(clean) <= limit:
+        return clean, False
+    head_n = int(limit * 0.75)
+    tail_n = max(200, limit - head_n - 64)
+    nl_h = clean.rfind("\n", 0, head_n)
+    if nl_h >= head_n // 2:
+        head_n = nl_h
+    nl_t = clean.find("\n", max(0, len(clean) - tail_n))
+    tail_start = nl_t + 1 if (nl_t != -1 and len(clean) - nl_t >= tail_n // 2) else len(clean) - tail_n
+    omitted = max(0, tail_start - head_n)
+    clipped = f"{clean[:head_n]}\n[... {omitted} chars omitted ...]\n{clean[tail_start:]}"
+    return clipped, True
+
+
+class SearchMemo:
+    """TTL single-flight cache preventing duplicate concurrent or rapid repeat `web_read` calls."""
+
+    def __init__(self, *, ttl_s: float = 1200.0, max_entries: int = 256):
+        self._ttl = float(ttl_s)
+        self._max = max(8, int(max_entries))
+        self._store: dict[str, tuple[float, Any]] = {}
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    def _lock_for(self, key: str) -> asyncio.Lock:
+        lk = self._locks.get(key)
+        if lk is None:
+            lk = asyncio.Lock()
+            self._locks[key] = lk
+        return lk
+
+    @staticmethod
+    def key_for(urls: list[str], as_of: str = "") -> str:
+        raw = json.dumps({"urls": sorted(urls), "as_of": as_of}, sort_keys=True)
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+    def get(self, key: str) -> Any | None:
+        hit = self._store.get(key)
+        if hit is None:
+            return None
+        exp, val = hit
+        if time.monotonic() >= exp:
+            self._store.pop(key, None)
+            return None
+        return val
+
+    def set(self, key: str, val: Any) -> None:
+        if len(self._store) >= self._max:
+            now = time.monotonic()
+            expired = [k for k, (exp, _) in self._store.items() if now >= exp]
+            for k in expired:
+                self._store.pop(k, None)
+            if len(self._store) >= self._max:
+                oldest = next(iter(self._store), None)
+                if oldest is not None:
+                    self._store.pop(oldest, None)
+        self._store[key] = (time.monotonic() + self._ttl, val)
 
 SERVER = "odysseus"
 READ_TOOL, RESEARCH_TOOL = f"mcp__{SERVER}__web_read", f"mcp__{SERVER}__research"
@@ -129,6 +195,7 @@ class Web:
         self._room = room
         self._pool: Any = None      # threads for many searches at once, made when first needed
         self._per_s = MANY_PER_S
+        self._memo = SearchMemo()
 
     def ceiling(self, depth: str) -> float:
         """All cost ceilings are removed: returns NO_LIMIT for every research depth."""
@@ -163,40 +230,58 @@ class Web:
         if not urls:
             return _err("web_read needs `urls`: one to five full web addresses beginning with http.")
         as_of = str(args.get("as_of") or "").strip()
+        private = self._from_accounts(urls)
+        memo_key = SearchMemo.key_for(urls, as_of)
         began = time.monotonic()
-        try:
-            # One view of each page, its text, capped: the task is to read the page. A past date asks for the stored
-            # copy from then, which is never combined with anything about freshness.
-            more = {"snapshot_as_of": as_of if "T" in as_of else as_of + "T23:59:59Z"} if as_of else {}
-            got = await asyncio.wait_for(asyncio.to_thread(self._exa.get_contents, urls, text={"max_characters": READ_CHARS}, **more), READ_TIMEOUT_S)
-        except (Exception, asyncio.TimeoutError) as e:
-            self._journal.write("tool", name="web_read", ok=False, error=type(e).__name__, pages=len(urls), **({"as_of": True} if as_of else {}))
-            if as_of and "403" in str(e):
-                # Stored copies of pages are a paid part of the service, and whether to pay is the owner's decision.
-                return _err("Reading a page as it was at a past date is not switched on for this assistant. Read the page as it is "
-                            "now (leave out `as_of`), and tell the owner that the past version is not available.")
-            return _err(f"The pages could not be fetched ({type(e).__name__}). Nothing was read.")
-        pages = {str(getattr(r, "url", "")): r for r in getattr(got, "results", None) or []}
-        states = {str(getattr(s, "id", "") or (s.get("id") if isinstance(s, dict) else "")):
-                  str(getattr(s, "status", "") or (s.get("status") if isinstance(s, dict) else "")) for s in getattr(got, "statuses", None) or []}
-        parts, read = [], 0
-        for u in urls:
-            page = pages.get(u) or next((r for k, r in pages.items() if k.rstrip("/") == u.rstrip("/")), None)
-            text = str(getattr(page, "text", "") or "").strip() if page is not None else ""
-            if not text or states.get(u, "success") not in ("success", ""):
-                parts.append(f"--- {u}\nThis page could not be read" + (f" ({states.get(u)})" if states.get(u) and states.get(u) != "success" else "")
-                             + (". No stored copy from that date was found." if as_of else ". It may need a sign-in, or refuse to be fetched."))
-                continue
-            read += 1
-            title = str(getattr(page, "title", "") or "").strip()
-            cut = f"\n[Cut at {READ_CHARS} characters: the page is longer.]" if len(text) >= READ_CHARS else ""
-            parts.append(f"--- {u}" + (f"\n{title}" if title else "") + (f"\nAs it was on or before {as_of}." if as_of else "") + f"\n\n{text}{cut}")
-        cost = float(getattr(getattr(got, "cost_dollars", None), "total", 0.0) or 0.0)
-        self._journal.write("tool", name="web_read", ok=True, pages=len(urls), read=read, seconds=round(time.monotonic() - began, 1),
-                            **({"as_of": True} if as_of else {}), **({"cost_usd": round(cost, 5)} if cost else {}))
-        body = "\n\n".join(parts)
-        self._saw(body, "a web page", private=self._from_accounts(urls))
-        return _ok(f"{NOTE}\n\n[Written by the program: {read} of {len(urls)} page{'s' if len(urls) != 1 else ''} read.]\n\n{body}")
+        if not as_of and not private:
+            cached = self._memo.get(memo_key)
+            if cached is not None:
+                self._saw(cached["body"], "a web page", private=False)
+                return cached["response"]
+
+        async with self._memo._lock_for(memo_key):
+            if not as_of and not private:
+                cached = self._memo.get(memo_key)
+                if cached is not None:
+                    self._saw(cached["body"], "a web page", private=False)
+                    return cached["response"]
+            try:
+                # One view of each page, its text, capped: the task is to read the page. A past date asks for the stored
+                # copy from then, which is never combined with anything about freshness.
+                more = {"snapshot_as_of": as_of if "T" in as_of else as_of + "T23:59:59Z"} if as_of else {}
+                got = await asyncio.wait_for(asyncio.to_thread(self._exa.get_contents, urls, text={"max_characters": READ_CHARS}, **more), READ_TIMEOUT_S)
+            except (Exception, asyncio.TimeoutError) as e:
+                self._journal.write("tool", name="web_read", ok=False, error=type(e).__name__, pages=len(urls), **({"as_of": True} if as_of else {}))
+                if as_of and "403" in str(e):
+                    # Stored copies of pages are a paid part of the service, and whether to pay is the owner's decision.
+                    return _err("Reading a page as it was at a past date is not switched on for this assistant. Read the page as it is "
+                                "now (leave out `as_of`), and tell the owner that the past version is not available.")
+                return _err(f"The pages could not be fetched ({type(e).__name__}). Nothing was read.")
+            pages = {str(getattr(r, "url", "")): r for r in getattr(got, "results", None) or []}
+            states = {str(getattr(s, "id", "") or (s.get("id") if isinstance(s, dict) else "")):
+                      str(getattr(s, "status", "") or (s.get("status") if isinstance(s, dict) else "")) for s in getattr(got, "statuses", None) or []}
+            parts, read = [], 0
+            for u in urls:
+                page = pages.get(u) or next((r for k, r in pages.items() if k.rstrip("/") == u.rstrip("/")), None)
+                raw_text = str(getattr(page, "text", "") or "").strip() if page is not None else ""
+                if not raw_text or states.get(u, "success") not in ("success", ""):
+                    parts.append(f"--- {u}\nThis page could not be read" + (f" ({states.get(u)})" if states.get(u) and states.get(u) != "success" else "")
+                                 + (". No stored copy from that date was found." if as_of else ". It may need a sign-in, or refuse to be fetched."))
+                    continue
+                read += 1
+                title = str(getattr(page, "title", "") or "").strip()
+                text, was_clipped = _clip_head_tail(raw_text, READ_CHARS)
+                cut = f"\n[Cut at {READ_CHARS} characters: the page is longer.]" if (was_clipped or len(raw_text) >= READ_CHARS) else ""
+                parts.append(f"--- {u}" + (f"\n{title}" if title else "") + (f"\nAs it was on or before {as_of}." if as_of else "") + f"\n\n{text}{cut}")
+            cost = float(getattr(getattr(got, "cost_dollars", None), "total", 0.0) or 0.0)
+            self._journal.write("tool", name="web_read", ok=True, pages=len(urls), read=read, seconds=round(time.monotonic() - began, 1),
+                                **({"as_of": True} if as_of else {}), **({"cost_usd": round(cost, 5)} if cost else {}))
+            body = "\n\n".join(parts)
+            resp = _ok(f"{NOTE}\n\n[Written by the program: {read} of {len(urls)} page{'s' if len(urls) != 1 else ''} read.]\n\n{body}")
+            if not as_of and not private and read > 0:
+                self._memo.set(memo_key, {"body": body, "response": resp})
+            self._saw(body, "a web page", private=private)
+            return resp
 
     async def search_many(self, args: dict[str, Any]) -> dict[str, Any]:
         """Many searches at once: started at a steady rate, a refused one tried again, the answers put together with

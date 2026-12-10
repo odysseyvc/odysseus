@@ -53,6 +53,7 @@ CORE_ALWAYS_ON: tuple[str, ...] = (
     "bundle_propose",
     "bundle_execute",
     "canvas_render",
+    "clarify",
 )
 
 # Domain -> (tool-name prefixes or exact names, intent regex patterns)

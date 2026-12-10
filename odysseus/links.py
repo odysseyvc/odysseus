@@ -33,6 +33,7 @@ import aiohttp
 from aiohttp.abc import AbstractResolver
 from aiohttp.resolver import ThreadedResolver
 
+from . import net_safety
 from .ocr import MAX_BYTES
 
 TIMEOUT_S = 60
@@ -47,28 +48,8 @@ class LinkError(Exception):
     """Why a file could not be fetched, in words the owner and the model can both read."""
 
 
-_NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
-_NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")
-
-
 def _public(ip: str) -> bool:
-    try:
-        addr = ipaddress.ip_address(ip.split("%")[0])
-    except ValueError:
-        return False
-    if isinstance(addr, ipaddress.IPv6Address):
-        if addr.ipv4_mapped is not None:
-            return _public(str(addr.ipv4_mapped))
-        if addr.sixtofour is not None:
-            return _public(str(addr.sixtofour))
-        if addr.teredo is not None:
-            return _public(str(addr.teredo[1]))
-        if addr in _NAT64_WELL_KNOWN or addr in _NAT64_LOCAL:
-            embedded = ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF)
-            return _public(str(embedded))
-    return (addr.is_global and not addr.is_multicast and not addr.is_private
-            and not addr.is_loopback and not addr.is_link_local
-            and not addr.is_reserved and not addr.is_unspecified)
+    return net_safety.is_public_ip(ip)
 
 
 class PublicOnly(AbstractResolver):
@@ -91,6 +72,8 @@ class PublicOnly(AbstractResolver):
 def target(url: str) -> str | None:
     """The address that returns this link's file as a PDF, or None if the link is not one code fetches."""
     url = url.rstrip(".,;:!?)")
+    if net_safety.check_authority_ambiguity(url):
+        return None
     u = urlsplit(url)
     host, path = (u.hostname or "").lower(), u.path
     if u.scheme != "https" or not host:
@@ -141,11 +124,13 @@ class Fetcher:
         self._allow, self._schemes, self._max, self._timeout = allow, schemes, max_bytes, timeout_s
 
     def _check(self, url: str) -> None:
+        if net_safety.check_authority_ambiguity(url):
+            raise LinkError("the link has an ambiguous or malformed address, which I do not open")
         u = urlsplit(url)
         if u.scheme not in self._schemes or not u.hostname:
             raise LinkError("the link does not lead to a secure web address")
         try:
-            literal = ipaddress.ip_address(u.hostname)
+            literal = ipaddress.ip_address(u.hostname.split("%", 1)[0])
         except ValueError:
             return                      # a name: checked when it is resolved, by PublicOnly
         if not self._allow(str(literal)):

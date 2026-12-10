@@ -45,9 +45,10 @@ import time
 from collections import deque
 from typing import Any, Awaitable, Callable
 
-from .conversation import Conversation, split_message
+from .conversation import STOP_WORDS, Conversation, split_message
 from . import fmt
 from .journal import Journal
+from .lease import SessionTurnLeaseRegistry
 from .ocr import MAX_BYTES
 
 GRAPH = "https://graph.facebook.com/v27.0"
@@ -290,6 +291,7 @@ class WhatsApp:
         self.template_lang: str = "en"
         self._seen: deque[str] = deque(maxlen=500)      # Meta retries for 36 hours, so the same message can arrive twice
         self._tasks: set[asyncio.Task] = set()
+        self._ingress_leases = SessionTurnLeaseRegistry()
         self._ids_file, self._owner_user = ids_file, ""       # the id Meta gives the owner, learned from a delivery that also had the number
         try:
             if ids_file is not None and ids_file.exists():
@@ -433,8 +435,16 @@ class WhatsApp:
                                     "I have not acted on it. Send it again if you still want it.")
                 return
             if kind == "text":
+                body_txt = (m.get("text") or {}).get("body", "")
                 chat.heard_id = str(m.get("id") or "")
-                await conv.handle(who, (m.get("text") or {}).get("body", ""), chat)
+                if body_txt.strip().lower() in STOP_WORDS:
+                    await conv.handle(who, body_txt, chat)
+                else:
+                    tok = await self._ingress_leases.acquire(f"wa:{number}", timeout_s=15.0)
+                    try:
+                        await conv.handle(who, body_txt, chat)
+                    finally:
+                        self._ingress_leases.release(tok)
             elif kind == "interactive":
                 inter = m.get("interactive") or {}
                 btn = inter.get("button_reply") or {}
@@ -450,16 +460,28 @@ class WhatsApp:
                 elif reply.startswith("opt:"):
                     chosen = reply_title or reply[4:]
                     if chosen:
-                        await conv.handle(who, chosen, chat)
+                        tok = await self._ingress_leases.acquire(f"wa:{number}", timeout_s=15.0)
+                        try:
+                            await conv.handle(who, chosen, chat)
+                        finally:
+                            self._ingress_leases.release(tok)
             elif kind in ("image", "document"):
                 item = m.get(kind) or {}
                 name = item.get("filename") or ("photo.jpg" if kind == "image" else "file")
                 data, size = await self._download(item.get("id", ""))
-                await conv.handle_file(who, data, name, item.get("mime_type"), size, item.get("caption") or "", chat)
+                tok = await self._ingress_leases.acquire(f"wa:{number}", timeout_s=15.0)
+                try:
+                    await conv.handle_file(who, data, name, item.get("mime_type"), size, item.get("caption") or "", chat)
+                finally:
+                    self._ingress_leases.release(tok)
             elif kind == "audio":
                 data, size = await self._download((m.get("audio") or {}).get("id", ""))
                 # WhatsApp does not say how long a recording is, so only its size is checked here.
-                await conv.handle_voice(who, data, "voice.ogg", size, 0, chat)
+                tok = await self._ingress_leases.acquire(f"wa:{number}", timeout_s=15.0)
+                try:
+                    await conv.handle_voice(who, data, "voice.ogg", size, 0, chat)
+                finally:
+                    self._ingress_leases.release(tok)
             elif kind == "system":
                 # Meta's own notice (the person changed their number or their id), not something the owner wrote.
                 self._journal.write("whatsapp", notice=str((m.get("system") or {}).get("type", ""))[:40])

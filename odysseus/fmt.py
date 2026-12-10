@@ -289,27 +289,46 @@ def plain(text: str) -> str:
 
 
 def settle(text: str) -> str:
-    """A reply still arriving, with a mark that has been opened and not yet closed taken off its end. Shown as typed, a
-    lone pair of asterisks sat in the chat for a moment before the bold word arrived behind it."""
+    """A reply still arriving, with open inline marks stripped and open code fences cleanly closed."""
     text = str(text or "")
-    if text.count("**") % 2:
-        at = text.rfind("**")
-        text = text[:at] + text[at + 2:]
-    if text.count("`") % 2:
-        at = text.rfind("`")
-        text = text[:at] + text[at + 1:]
-    return text
+    if text.count("```") % 2:
+        text = text + ("```" if text.endswith("\n") else "\n```")
+    segs = re.split(r"(```[\s\S]*?```)", text)
+
+    def _strip_last_unpaired(marker: str) -> None:
+        total = sum(segs[i].count(marker) for i in range(0, len(segs), 2))
+        if total % 2 == 0:
+            return
+        for i in range(len(segs) - 1 if (len(segs) - 1) % 2 == 0 else len(segs) - 2, -1, -2):
+            at = segs[i].rfind(marker)
+            if at != -1:
+                segs[i] = segs[i][:at] + segs[i][at + len(marker):]
+                return
+
+    _strip_last_unpaired("**")
+    _strip_last_unpaired("`")
+    return "".join(segs)
+
+
+def _active_fence_lang(chunk: str) -> str | None:
+    """Return opening fence language (possibly '') if `chunk` ends inside an unclosed ``` fence, else None."""
+    opened: str | None = None
+    for m in re.finditer(r"```([^\n`]*)", chunk):
+        if opened is None:
+            opened = m.group(1).strip()
+        else:
+            opened = None
+    return opened
 
 
 def parts(text: str, limit: int) -> list[str]:
-    """A long reply as several, each within `limit`, cut between blocks where it can be and never inside a mark's line.
-    The parts are still in the model's marks: turn each into a chat's form after cutting."""
+    """A long reply as several, each within `limit`, cut between blocks where it can and fence-safe on oversized blocks."""
     text = str(text or "")
     if len(text) <= limit:
         return [text] if text.strip() else []
     out, now = [], ""
     for para in re.split(r"\n{2,}", text):
-        if "```" in now and now.count("```") % 2:           # inside a kept block: never cut here
+        if "```" in now and now.count("```") % 2:           # inside a kept block: never cut here if it can fit
             now += "\n\n" + para
             continue
         if now and len(now) + 2 + len(para) > limit:
@@ -319,12 +338,25 @@ def parts(text: str, limit: int) -> list[str]:
     if now:
         out.append(now)
     done = []
-    for piece in out:                                        # one block longer than the limit: cut at a line, then anywhere
+    for piece in out:                                        # one block longer than the limit: cut at a line, preserving fences
         while len(piece) > limit:
-            cut = piece.rfind("\n", 0, limit)
-            if cut < limit // 2:
-                cut = limit
-            done.append(piece[:cut])
-            piece = piece[cut:].lstrip("\n")
+            close_reserve = 4 if "```" in piece and limit >= 24 else 0
+            search_lim = max(1, limit - close_reserve)
+            cut = piece.rfind("\n", 0, search_lim)
+            if cut < max(1, search_lim // 2):
+                cut = search_lim
+            chunk = piece[:cut]
+            open_lang = _active_fence_lang(chunk) if close_reserve else None
+            if open_lang is not None:
+                done.append(chunk + "\n```")
+                rest = piece[cut:].lstrip("\n")
+                reopen = f"```{open_lang}\n" if open_lang else "```\n"
+                if len(reopen) < limit // 2 and rest:
+                    piece = reopen + rest
+                else:
+                    piece = rest
+            else:
+                done.append(chunk)
+                piece = piece[cut:].lstrip("\n")
         done.append(piece)
     return [p for p in done if p.strip()]

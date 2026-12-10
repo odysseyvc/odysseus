@@ -18,14 +18,23 @@ a task that makes different calls each time and still goes round in circles. The
 """
 from __future__ import annotations
 
+from collections import deque
 import hashlib
 import json
 from typing import Any
 
 SAME_CALL = 3           # times the same call may be asked for
 FAILS_IN_A_ROW = 4      # tool results in a row that are errors
-WHY = {"repeating": "it was asking for the same thing over and over and getting nowhere",
-       "failing": "one step after another was failing"}
+WHY = {
+    "repeating": "it was asking for the same thing over and over and getting nowhere",
+    "failing": "one step after another was failing",
+    "cycling": "it was repeating the same sequence of steps in a loop",
+    "cap": "it hit the per-task call limit for a single tool",
+}
+_PER_TURN_CAPS = {
+    "web_search_many": 35,
+    "spawn_agents": 20,
+}
 
 
 class Progress:
@@ -33,20 +42,69 @@ class Progress:
         self._asked: dict[str, int] = {}
         self._fails = 0
         self.steps = 0
+        self._recent_outcomes: deque[bool] = deque(maxlen=10)
+        self._history: deque[tuple[str, str]] = deque(maxlen=16)
+        self._seen_outputs: dict[tuple[str, str], int] = {}
+        self._tool_counts: dict[str, int] = {}
+        self._last_key: str = ""
+        self._cycling = False
+        self._cap_hit = False
 
     def asked(self, tool: str, inputs: Any) -> None:
         """A tool was asked for. Reading the same thing twice is ordinary; a third time is a loop."""
         key = hashlib.sha256((str(tool) + json.dumps(inputs, sort_keys=True, default=str, ensure_ascii=False)).encode("utf-8")).hexdigest()
         self._asked[key] = self._asked.get(key, 0) + 1
+        self._last_key = key
         self.steps += 1
+        short = str(tool).rsplit("__", 1)[-1]
+        cnt = self._tool_counts.get(short, 0) + 1
+        self._tool_counts[short] = cnt
+        cap = _PER_TURN_CAPS.get(short)
+        if cap is not None and cnt >= cap:
+            self._cap_hit = True
 
-    def came_back(self, failed: bool) -> None:
+    def came_back(self, failed: bool, *, is_mutation: bool = False, rate_limited: bool = False) -> None:
+        if rate_limited:
+            return
+        if not failed and is_mutation:
+            # A successful mutation changes environment state; earlier reads/failed checks aren't a loop.
+            self._fails = 0
+            self._asked.clear()
+            self._recent_outcomes.clear()
+            self._history.clear()
+            return
         self._fails = self._fails + 1 if failed else 0
+        self._recent_outcomes.append(bool(failed))
+
+    def observe_result(self, tool: str, inputs: Any, result_text: str) -> str:
+        """Track (call, result) cycles and collapse exact duplicate >=512-char tool outputs."""
+        text = str(result_text or "")
+        call_key = hashlib.sha256((str(tool) + json.dumps(inputs, sort_keys=True, default=str, ensure_ascii=False)).encode("utf-8")).hexdigest()[:20]
+        res_hash = hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:20]
+        pair = (call_key, res_hash)
+        self._history.append(pair)
+        # Detect period 2..4 oscillation cycles (A,B,A,B or A,B,C,A,B,C)
+        hist = list(self._history)
+        for period in (2, 3, 4):
+            if len(hist) >= period * 2 and hist[-period:] == hist[-2 * period:-period]:
+                self._cycling = True
+                break
+        if len(text) >= 512:
+            seen_n = self._seen_outputs.get(pair, 0) + 1
+            self._seen_outputs[pair] = seen_n
+            if seen_n >= 2:
+                short = str(tool).rsplit("__", 1)[-1]
+                return f"[Identical result to earlier {short} call ({len(text)} chars) — reuse the previous output.]"
+        return text
 
     def stuck(self) -> str:
-        """"" while the task is getting somewhere; otherwise which sign says it is not."""
+        """'' while the task is getting somewhere; otherwise which sign says it is not."""
+        if self._cap_hit:
+            return "cap"
+        if self._cycling:
+            return "cycling"
         if any(n >= SAME_CALL for n in self._asked.values()):
             return "repeating"
-        if self._fails >= FAILS_IN_A_ROW:
+        if self._fails >= FAILS_IN_A_ROW or (len(self._recent_outcomes) >= 8 and sum(self._recent_outcomes) >= 7):
             return "failing"
         return ""

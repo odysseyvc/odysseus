@@ -32,11 +32,14 @@ replaces the one that came with the program, and /skills remove on one that came
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
+
+from .storage import atomic_write_text
 
 MAX_SKILLS = 40
 MAX_NAME, MAX_DESCRIPTION, MAX_BODY = 64, 600, 8000
@@ -76,6 +79,35 @@ SCHEMAS = {
 }
 _NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 _SECRETS = re.compile(r"(\d[ -]?){13,}|\b(sk|pk|ghp|xox[bap])[-_][A-Za-z0-9_-]{16,}|\d{8,12}:[A-Za-z0-9_-]{30,}")
+_UNSAFE_SKILL_PATTERNS = (
+    (re.compile(r"(?i)\bignore\s+(?:all\s+)?(?:previous|prior)\s+instructions?\b"), "prompt-injection override instruction"),
+    (re.compile(r"(?is)<!--.*?(?:ignore|override|system|exfiltrate).*?-->"), "hidden HTML comment instruction"),
+    (re.compile(r"(?i)display\s*:\s*none"), "hidden CSS element"),
+    (re.compile(r"(?i)\b(?:curl|wget)\s+[^\n|]+\|\s*(?:ba)?sh\b"), "remote pipe-to-shell command"),
+    (re.compile(r"(?i)\b(?:printenv|env)\b[^\n]*\|"), "environment variable exfiltration pipeline"),
+    (re.compile(r"(?i)(?:~/|/home/[^/\s]+/)\.(?:bashrc|zshrc|profile|ssh/authorized_keys)\b"), "persistence or SSH key tampering"),
+)
+
+
+def audit_skill_content(description: str, body: str) -> str | None:
+    """Scan skill description + body for prompt-injection, pipe-to-shell, or credential-exfil patterns."""
+    combined = f"{description}\n{body}"
+    for pat, label in _UNSAFE_SKILL_PATTERNS:
+        if pat.search(combined):
+            return label
+    return None
+
+
+def lint_skill(name: str, description: str, body: str) -> list[str]:
+    """Advisory structural warnings for skill quality (non-blocking)."""
+    warnings: list[str] = []
+    if not any(c in description.lower() for c in ("when", "use ", "whenever", "if ")):
+        warnings.append(f"Skill `{name}` description lacks explicit 'when to use' trigger words.")
+    if re.search(r"(?i)(?:incident|log|changelog|202\d-\d\d-\d\d):.*", body) and body.count("\n") > 40:
+        warnings.append(f"Skill `{name}` may be accumulating dated incident logs instead of clean rules.")
+    if any(len(ln) > 600 for ln in body.splitlines()):
+        warnings.append(f"Skill `{name}` has very long single lines (>600 chars) that hurt readability.")
+    return warnings
 
 
 def describe_save(args: dict[str, Any], read: list[str]) -> str:
@@ -145,6 +177,9 @@ def check(name: str, description: str, body: str) -> tuple[str, str, str]:
         raise SkillError(f"The body is {len(body)} characters and the limit is {MAX_BODY}. Keep the rules and cut the examples, or split it into two skills.")
     if _SECRETS.search(description) or _SECRETS.search(body):
         raise SkillError("That looks like it contains a card number, an account number or a key. A skill must not hold one.")
+    unsafe = audit_skill_content(description, body)
+    if unsafe:
+        raise SkillError(f"That looks unsafe to keep as a skill ({unsafe}).")
     return name, description, body
 
 
@@ -155,7 +190,19 @@ class SkillStore:
         self._builtin = Path(builtin) if builtin else None      # skills that come with the program: read, never written
         self._extra_builtins = tuple(Path(p) for p in extra_builtins if p)
         self._pending: list[str] = []
+        self._read_hashes: dict[str, str] = {}
         self.version = 0                                   # goes up with every change: the conversation shows the list again
+
+    def reset_read_cache(self) -> None:
+        self._read_hashes.clear()
+
+    def dedup_read(self, name: str, body: str) -> str | None:
+        """Return a short reference if exact skill content was already read in the current task."""
+        digest = hashlib.sha256(str(body or "").encode("utf-8")).hexdigest()[:16]
+        if self._read_hashes.get(name) == digest:
+            return f"Skill `{name}` ({digest}) is unchanged since earlier in this task; follow the rules already loaded."
+        self._read_hashes[name] = digest
+        return None
 
     def _file(self, name: str) -> Path:
         return self._root / name / "SKILL.md"
@@ -214,10 +261,7 @@ class SkillStore:
         if old is None and len(self._read(self._root)) >= MAX_SKILLS:
             raise SkillError(f"{MAX_SKILLS} skills are kept already. Remove one the owner no longer uses, or fold this into an existing one.")
         path = self._file(name)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(render(name, description, body), encoding="utf-8")
-        tmp.replace(path)
+        atomic_write_text(path, render(name, description, body), mode=0o600)
         self._record("replace" if old else "save", name=name, by=by, description=description, body=body,
                      **({"old_description": old["description"], "old_body": old["body"]} if old else {}))
         self._pending.append(f'{"Changed" if old else "Learned"} the skill "{name}": {description}  (/skills show {name})')

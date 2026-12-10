@@ -18,6 +18,8 @@ from .agent import AgentRunner, Outcome
 from .closing import SUMMARY_NOTE
 from .config import NO_LIMIT, Settings, limited
 from .journal import Journal, Ledger
+from .kernel.clarify import ClarifyResolutionKind
+from .lease import SessionTurnLeaseRegistry
 from .memory import MEMORY_NOTE, MemoryStore
 from .offers import Offers
 from . import deckview as deckview_mod
@@ -25,6 +27,7 @@ from . import fmt
 from . import limits
 from . import plain as plain_mod
 from . import react as react_mod
+from . import redact as redact_mod
 from . import resume
 from . import progress as progress_mod
 from . import shortlink
@@ -138,7 +141,7 @@ class Conversation:
                  schedule: ScheduleStore | None = None, gate: Gate | None = None, apps: Apps | None = None, browser: Browser | None = None,
                  ocr: OcrBackend | None = None, anyapp: AnyApp | None = None, tracing: Any = None, voice: VoiceBackend | None = None, watches: Any = None, attio: Any = None,
                  services: Any = (), pages: Any = None, links: Any = None, deckview: Any = None, history: Any = None, closer: Any = None,
-                 decisions: Any = None, worker: Any = None, checkins: Any = None, files: Any = None, skills: Any = None):
+                 decisions: Any = None, worker: Any = None, checkins: Any = None, files: Any = None, skills: Any = None, clarify: Any = None):
         self._s = settings
         # More agents, each for one job at a time in the background (see _run): a deck sent with no message, a document read
         # from a link, a filing the owner approved from a question. The owner's conversation stays free meanwhile. How
@@ -167,6 +170,8 @@ class Conversation:
         self._watches = watches
         self._delivered: deque[str] = deque(maxlen=10)   # what scheduled jobs sent the owner since the model last heard
         self._handle_lock = asyncio.Lock()               # serialises ingress across channels (Telegram/WhatsApp/Linq/internal)
+        self._leases = SessionTurnLeaseRegistry()      # serialises active runner execution & deferred replays by session_id
+        self.clarify: Any = clarify                    # live clarify tool broker (kernel/clarify.py)
         self.can_raise_day: bool = True                  # False for invited members: only the host may raise daily limits
         # A conversation is carried forward whole, and after a few idle minutes the model's maker charges for all of it
         # again. So after a long pause a new one is begun, with the last few exchanges written out by code (below).
@@ -505,6 +510,8 @@ class Conversation:
 
         # 2. Stop is handled here and never shown to the model.
         if command in STOP_WORDS:
+            if self.clarify is not None:
+                self.clarify.cancel("stopped")
             await self._stop(chat)
             return
         if command in ("/start", "/help"):
@@ -885,6 +892,17 @@ class Conversation:
             self._journal.write("command", name="signed in")
             return
 
+        if self.clarify is not None and getattr(self.clarify, "pending", False) and material is None and not background \
+                and not images and not command.startswith("/") and command not in STOP_WORDS:
+            ckind, cmsg = self.clarify.take_reply(text)
+            if ckind == ClarifyResolutionKind.RESOLVED:
+                self._journal.write("clarify", outcome="resolved")
+                return
+            if ckind == ClarifyResolutionKind.REJECTED_SELECTION:
+                await chat.send(cmsg)
+                return
+            self._journal.write("clarify", outcome="prose_cancelled")
+
         # 3. One task runs at a time. A message that arrives meanwhile waits its turn; it is not thrown away.
         # Serialise the busy-check + task creation across channels (Telegram/WhatsApp/Linq/internal) without blocking /stop.
         async with self._handle_lock:
@@ -1152,6 +1170,9 @@ class Conversation:
             return THREAD_APPROVED
         return "Approved." if approved else "Declined."
 
+    def _lease_key(self) -> str:
+        return str(getattr(self._runner, "session_id", None) or f"owner:{self._s.owner_id}")
+
     async def _run_deferred_approval(self, claimed: dict[str, Any]) -> None:
         chat = self.chat_now or self.own_chat
         tool_name = str(claimed.get("tool") or "")
@@ -1161,10 +1182,13 @@ class Conversation:
             if chat is not None:
                 await chat.send(f"Approved `{tool_name.rsplit('__', 1)[-1]}`, but deferred replay is unavailable on this runtime.")
             return
+        lease_tok = await self._leases.acquire(self._lease_key(), timeout_s=30.0)
         try:
             ok, text = await exec_fn(tool_name, args)
         except Exception as e:
             ok, text = False, f"{type(e).__name__}: {e}"
+        finally:
+            self._leases.release(lease_tok)
         self._journal.write("deferred_exec", tool=tool_name, ok=ok)
         short_tool = tool_name.rsplit("__", 1)[-1]
         msg = (f"Done (from your earlier approval of `{short_tool}`): {text[:1200]}" if ok
@@ -1656,6 +1680,19 @@ class Conversation:
                 self._journal.write("error", where="conversation.after_task", error=type(e).__name__)
 
     async def _run_one(self, prompt: str, chat: Chat, images: Any, material: str | None, bg: bool, runner: AgentRunner, key: str, alone: bool) -> None:
+        lease_tok = None if bg else await self._leases.acquire(self._lease_key(), timeout_s=30.0)
+        if not bg and self.clarify is not None:
+            self.clarify.set_sender(chat.send)
+        try:
+            await self._run_one_leased(prompt, chat, images, material, bg, runner, key, alone, lease_tok)
+        finally:
+            if not bg and self.clarify is not None:
+                self.clarify.cancel("task_ended")
+                self.clarify.set_sender(None)
+            if lease_tok is not None:
+                self._leases.release(self._leases.rebind(lease_tok, self._lease_key()))
+
+    async def _run_one_leased(self, prompt: str, chat: Chat, images: Any, material: str | None, bg: bool, runner: AgentRunner, key: str, alone: bool, lease_tok: Any = None) -> None:
         self._draft_seq += 1
         draft_id = self._draft_seq
         if self._gate is not None:
@@ -1766,18 +1803,34 @@ class Conversation:
             except Exception:
                 pass
 
+        stream_redactor = redact_mod.StreamingRedactor()
+        think_scrubber = redact_mod.StreamingThinkScrubber()
+        flood_until = 0.0
+
         async def on_text(text_so_far: str) -> None:
-            nonlocal last_draft
-            shown["words"] = shown["words"] or bool(text_so_far.strip())
-            shown["text"] = text_so_far
+            nonlocal last_draft, flood_until
+            clean = think_scrubber.feed(text_so_far)
+            if redact_mod.has_partial_silence_prefix(clean) or redact_mod.is_silence_sentinel(clean):
+                return
+            shown["words"] = shown["words"] or bool(clean.strip())
+            shown["text"] = clean
             now = time.monotonic()
-            if now - last_draft < DRAFT_INTERVAL_S:
+            if now < flood_until or now - last_draft < DRAFT_INTERVAL_S:
                 return
             last_draft = now
+            safe_draft = stream_redactor.feed(clean)
+            if not safe_draft.strip():
+                return
             try:
-                await chat.draft(draft_id, text_so_far[:TELEGRAM_LIMIT])
-            except Exception:
-                pass  # a failed preview must never end the task
+                await chat.draft(draft_id, safe_draft[:TELEGRAM_LIMIT])
+            except Exception as exc:
+                retry_after = getattr(exc, "retry_after", None)
+                if retry_after is not None or "RetryAfter" in type(exc).__name__:
+                    try:
+                        flood_until = time.monotonic() + min(30.0, max(1.0, float(retry_after or 2.0)))
+                    except (TypeError, ValueError):
+                        flood_until = time.monotonic() + 2.0
+                # a failed preview must never end the task
 
         stamp = f"\n\n[{self._now().strftime('%A %d %B %Y, %H:%M')}]"
         stamp += limits.note(prompt)        # a length the owner set, restated by code as a target the model can hit (limits.py)
@@ -1843,6 +1896,8 @@ class Conversation:
             self._journal.write("fresh", reason=why, tokens=self._runner.context_tokens, kept=len(self._recent), summary=bool(summary), proposed=len(facts))
             self._carry = (f"{SUMMARY_NOTE}\n{summary}\nEND\n\n" if summary else "") + self._recap()
             await self._runner.forget_session()
+            if lease_tok is not None:
+                lease_tok = self._leases.rebind(lease_tok, self._lease_key())
             await self._offer_facts(facts, chat, "From our earlier conversation.")
             await self._offer_tidying(chat)
         # The day's budget is a ceiling on this task too, not only a threshold for starting it: the task is ended when
@@ -1913,7 +1968,9 @@ class Conversation:
                           "What I have so far is above. Say \"carry on\" and I will continue from here.",
             "error": "Something went wrong and I could not finish. The details are in the log.",
         }
-        body = outcome.text.strip()
+        body = redact_mod.strip_think_tags(outcome.text.strip())
+        if body:
+            body = redact_mod.redact_secrets(body)
         too_long = limits.over(prompt, body) if outcome.status == "done" else ""
         if too_long:
             self._journal.write("over_limit", detail=too_long)       # counted; the reply is sent as it is
@@ -2005,9 +2062,20 @@ class Conversation:
         parts = split_message(body)
         sent = 0
         try:
-            for part in parts:
-                await chat.send(part)
-                sent += 1
+            handed_off_file = False
+            if len(parts) > 4 and hasattr(chat, "send_file") and not self._stopping:
+                try:
+                    await chat.send_file(body.encode("utf-8"), "reply.md", caption="Full reply attached as reply.md.")
+                    sent = 1
+                    handed_off_file = True
+                except Exception:
+                    handed_off_file = False
+            if not handed_off_file:
+                for part in parts:
+                    if self._stopping and outcome.status != "stopped":
+                        break
+                    await chat.send(part)
+                    sent += 1
             self._journal.write("reply", parts=sent, chars=len(body), via=via_of(chat))
             if not bg and outcome.status == "done" and voice_mod.VOICE_NOTE in prompt:
                 await self._speak(outcome.text, chat)       # the owner spoke, so the reply is spoken too, after it is written

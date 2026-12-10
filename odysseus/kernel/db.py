@@ -27,6 +27,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
+from ..redact import redact_secrets
+
 _TOKEN_RE = re.compile(r"[a-z0-9]{2,}")
 VECTOR_DIM = 128
 
@@ -49,9 +51,20 @@ CREATE TABLE IF NOT EXISTS messages (
     role TEXT NOT NULL,
     content_json TEXT NOT NULL,
     tokens INTEGER NOT NULL DEFAULT 0,
+    active INTEGER NOT NULL DEFAULT 1,
+    compacted INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id ASC);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+    message_id UNINDEXED,
+    session_id UNINDEXED,
+    tenant_id UNINDEXED,
+    role UNINDEXED,
+    text,
+    tokenize='porter unicode61'
+);
 
 CREATE TABLE IF NOT EXISTS memories (
     id TEXT PRIMARY KEY,
@@ -149,7 +162,9 @@ class UnifiedDB:
         self._now = now
         self._embed = embedder or hash_embed
         self._lock = threading.RLock()
-        if str(path) != ":memory:":
+        self._write_count = 0
+        self._is_memory = str(path) == ":memory:"
+        if not self._is_memory:
             self._path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(self._path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
@@ -159,12 +174,88 @@ class UnifiedDB:
             self._conn.execute("PRAGMA foreign_keys=ON")
             self._conn.execute("PRAGMA busy_timeout=5000")
             self._conn.executescript(SCHEMA_SQL)
+            cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(messages)").fetchall()}
+            if "active" not in cols:
+                self._conn.execute("ALTER TABLE messages ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
+            if "compacted" not in cols:
+                self._conn.execute("ALTER TABLE messages ADD COLUMN compacted INTEGER NOT NULL DEFAULT 0")
             self._conn.commit()
-        if str(path) != ":memory:":
+        self._chmod_sidecars()
+
+    def _chmod_sidecars(self) -> None:
+        if self._is_memory or os.name == "nt":
+            return
+        for suffix in ("", "-wal", "-shm"):
+            p = self._path if not suffix else self._path.with_name(self._path.name + suffix)
+            if p.exists():
+                try:
+                    os.chmod(p, 0o600)
+                except OSError:
+                    pass
+
+    def _write_tx(self, fn: Callable[[], Any], *, patience_s: float = 10.0) -> Any:
+        deadline = time.monotonic() + max(0.5, float(patience_s))
+        attempt = 0
+        while True:
             try:
-                os.chmod(self._path, 0o600)
-            except OSError:
-                pass
+                with self._lock:
+                    if not self._conn.in_transaction:
+                        self._conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        res = fn()
+                        self._conn.commit()
+                    except BaseException:
+                        try:
+                            if self._conn.in_transaction:
+                                self._conn.rollback()
+                        except sqlite3.Error:
+                            pass
+                        raise
+                    self._write_count += 1
+                    if not self._is_memory and self._write_count % 50 == 0:
+                        try:
+                            self._conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+                        except sqlite3.Error:
+                            pass
+                        self._chmod_sidecars()
+                    return res
+            except sqlite3.OperationalError as exc:
+                low = str(exc).lower()
+                if ("locked" in low or "busy" in low) and time.monotonic() < deadline:
+                    attempt += 1
+                    time.sleep(secrets.SystemRandom().uniform(0.015, min(0.25, 0.03 * attempt)))
+                    continue
+                raise
+
+    @staticmethod
+    def _plain_text(content: Any) -> str:
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            parts: list[str] = []
+            for b in content:
+                if not isinstance(b, dict):
+                    continue
+                btype = b.get("type")
+                if btype == "text":
+                    parts.append(str(b.get("text") or ""))
+                elif btype == "tool_result":
+                    c = b.get("content")
+                    parts.append(c if isinstance(c, str) else UnifiedDB._plain_text(c))
+            return "\n".join(p for p in parts if p)
+        return str(content or "")
+
+    def _index_message_fts(self, msg_id: int, tenant_id: str, session_id: str, role: str, content: Any) -> None:
+        plain = " ".join(self._plain_text(content).split())
+        if not plain or msg_id <= 0:
+            return
+        try:
+            self._conn.execute(
+                "INSERT INTO messages_fts(message_id, session_id, tenant_id, role, text) VALUES (?, ?, ?, ?, ?)",
+                (str(msg_id), session_id, str(tenant_id), role, plain[:12_000]),
+            )
+        except sqlite3.OperationalError:
+            pass
 
     def _stamp(self) -> str:
         return self._now().replace(microsecond=0).isoformat()
@@ -214,23 +305,29 @@ class UnifiedDB:
         self.create_session(tenant_id, session_id=session_id)
         ts = self._stamp()
         payload = json.dumps(content, ensure_ascii=False)
-        with self._lock:
+
+        def _do() -> int:
             cur = self._conn.execute(
-                "INSERT INTO messages(session_id, tenant_id, role, content_json, tokens, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO messages(session_id, tenant_id, role, content_json, tokens, active, compacted, created_at) "
+                "VALUES (?, ?, ?, ?, ?, 1, 0, ?)",
                 (session_id, str(tenant_id), role, payload, int(tokens), ts),
             )
+            msg_id = int(cur.lastrowid or 0)
+            self._index_message_fts(msg_id, str(tenant_id), session_id, role, content)
             self._conn.execute(
                 "UPDATE sessions SET updated_at = ? WHERE session_id = ? AND tenant_id = ?",
                 (ts, session_id, str(tenant_id)),
             )
-            self._conn.commit()
-            return int(cur.lastrowid or 0)
+            return msg_id
+
+        return int(self._write_tx(_do))
 
     def load_messages(self, tenant_id: str, session_id: str, limit: int = 80) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT role, content_json FROM ("
-                "  SELECT id, role, content_json FROM messages WHERE session_id = ? AND tenant_id = ? ORDER BY id DESC LIMIT ?"
+                "  SELECT id, role, content_json FROM messages "
+                "  WHERE session_id = ? AND tenant_id = ? AND active = 1 ORDER BY id DESC LIMIT ?"
                 ") ORDER BY id ASC",
                 (session_id, str(tenant_id), int(limit)),
             ).fetchall()
@@ -244,16 +341,108 @@ class UnifiedDB:
             return out
 
     def replace_messages(self, tenant_id: str, session_id: str, messages: list[dict[str, Any]]) -> None:
-        """Put these messages in place of everything saved for the conversation, in this order, in one transaction."""
+        """Put these active messages in place of currently active ones for the session, in one transaction."""
         self.create_session(tenant_id, session_id=session_id)
         ts = self._stamp()
-        with self._lock:
-            self._conn.execute("DELETE FROM messages WHERE session_id = ? AND tenant_id = ?", (session_id, str(tenant_id)))
-            self._conn.executemany(
-                "INSERT INTO messages(session_id, tenant_id, role, content_json, tokens, created_at) VALUES (?, ?, ?, ?, 0, ?)",
-                [(session_id, str(tenant_id), str(m.get("role")), json.dumps(m.get("content"), ensure_ascii=False), ts) for m in messages],
+
+        def _do() -> None:
+            old_ids = [
+                str(r["id"])
+                for r in self._conn.execute(
+                    "SELECT id FROM messages WHERE session_id = ? AND tenant_id = ? AND active = 1",
+                    (session_id, str(tenant_id)),
+                ).fetchall()
+            ]
+            self._conn.execute(
+                "DELETE FROM messages WHERE session_id = ? AND tenant_id = ? AND active = 1",
+                (session_id, str(tenant_id)),
             )
-            self._conn.commit()
+            if old_ids:
+                try:
+                    self._conn.executemany("DELETE FROM messages_fts WHERE message_id = ?", [(i,) for i in old_ids])
+                except sqlite3.OperationalError:
+                    pass
+            for m in messages:
+                cur = self._conn.execute(
+                    "INSERT INTO messages(session_id, tenant_id, role, content_json, tokens, active, compacted, created_at) "
+                    "VALUES (?, ?, ?, ?, 0, 1, 0, ?)",
+                    (session_id, str(tenant_id), str(m.get("role")), json.dumps(m.get("content"), ensure_ascii=False), ts),
+                )
+                self._index_message_fts(int(cur.lastrowid or 0), str(tenant_id), session_id, str(m.get("role")), m.get("content"))
+
+        self._write_tx(_do)
+
+    def archive_and_compact(self, tenant_id: str, session_id: str, new_messages: list[dict[str, Any]]) -> int:
+        """Archive currently active session rows (`active=0, compacted=1`) and store compacted rows."""
+        self.create_session(tenant_id, session_id=session_id)
+        ts = self._stamp()
+
+        def _do() -> int:
+            cur = self._conn.execute(
+                "UPDATE messages SET active = 0, compacted = 1 "
+                "WHERE session_id = ? AND tenant_id = ? AND active = 1",
+                (session_id, str(tenant_id)),
+            )
+            archived = int(cur.rowcount or 0)
+            for m in new_messages:
+                ins = self._conn.execute(
+                    "INSERT INTO messages(session_id, tenant_id, role, content_json, tokens, active, compacted, created_at) "
+                    "VALUES (?, ?, ?, ?, 0, 1, 0, ?)",
+                    (session_id, str(tenant_id), str(m.get("role")), json.dumps(m.get("content"), ensure_ascii=False), ts),
+                )
+                self._index_message_fts(int(ins.lastrowid or 0), str(tenant_id), session_id, str(m.get("role")), m.get("content"))
+            return archived
+
+        return int(self._write_tx(_do))
+
+    def search_sessions(
+        self,
+        tenant_id: str,
+        query: str,
+        *,
+        limit: int = 10,
+        session_id: str = "",
+        include_archived: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Full-text FTS5 recall over active and compaction-archived conversation transcripts."""
+        tokens = _TOKEN_RE.findall(str(query or "").lower())
+        if not tokens:
+            return []
+        match_expr = " OR ".join(f'"{t}"' for t in tokens[:10])
+        tid = str(tenant_id)
+        lim = max(1, min(30, int(limit or 10)))
+        clauses = ["f.tenant_id = ?", "messages_fts MATCH ?"]
+        params: list[Any] = [tid, match_expr]
+        if session_id:
+            clauses.append("f.session_id = ?")
+            params.append(session_id)
+        if not include_archived:
+            clauses.append("COALESCE(m.active, 1) = 1")
+        params.append(lim)
+        sql = (
+            "SELECT f.message_id, f.session_id, f.role, COALESCE(m.compacted, 0) AS compacted, "
+            "COALESCE(m.created_at, '') AS created_at, "
+            "snippet(messages_fts, 4, '[', ']', '...', 24) AS snippet "
+            "FROM messages_fts f LEFT JOIN messages m ON CAST(f.message_id AS INTEGER) = m.id "
+            f"WHERE {' AND '.join(clauses)} "
+            "ORDER BY bm25(messages_fts) LIMIT ?"
+        )
+        with self._lock:
+            try:
+                rows = self._conn.execute(sql, params).fetchall()
+            except sqlite3.OperationalError:
+                return []
+        return [
+            {
+                "message_id": r["message_id"],
+                "session_id": r["session_id"],
+                "role": r["role"],
+                "compacted": bool(r["compacted"]),
+                "created_at": r["created_at"],
+                "snippet": redact_secrets(str(r["snippet"] or ""))[:600],
+            }
+            for r in rows
+        ]
 
     def compact_session(self, tenant_id: str, session_id: str, keep_last: int = 12, summary: str = "") -> int:
         """Trim older messages while preserving recent context and an optional compaction summary."""

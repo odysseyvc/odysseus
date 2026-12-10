@@ -65,6 +65,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from fnmatch import fnmatchcase
 import json
 from pathlib import Path
 import secrets
@@ -76,6 +77,8 @@ from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
 from .journal import Journal
 from .storage import atomic_write_json
+
+DENIAL_BREAKER_LIMIT = 3
 
 ALLOW, ASK, REFUSE = "allow", "ask", "refuse"
 STANDING_NOTE = ("(The owner was NOT shown this before it went. It was sent under the approval they gave earlier today for replies in this "
@@ -190,8 +193,13 @@ class Gate:
         self._rules: dict[str, Rule] = {}
         self._asker: Asker | None = None
         self._pending: dict[str, Approval] = {}
+        self._pending_by_key: dict[str, Approval] = {}
         self._grants: list[str] = []       # approvals given and not yet used, one use each
         self._approved_now = False
+        self._deny_file: Path | None = None
+        self._deny_rules: set[str] = set()
+        self._deny_disk_baseline: set[str] = set()
+        self._consecutive_denials: int = 0
         # A second reading of what is about to leave (review.py). It can add lines under a question. It cannot answer one.
         self._second: Callable[[str, dict[str, Any], str, str], Awaitable[str]] | None = None
         self._second_tools: frozenset[str] = frozenset()
@@ -520,6 +528,7 @@ class Gate:
         messages first and the one that began this task last; never a file's text, a forwarded message or a reply."""
         if not self._tasks:
             self._unasked = 0               # a fresh count only when nothing else is running
+            self._consecutive_denials = 0
             self._covered.clear()
             self._said.clear()
             self._drop_authority()
@@ -562,6 +571,7 @@ class Gate:
     def new_task(self, request: str = "", said: Any = None) -> None:
         """The conversation is starting a task: what the owner asked, and a fresh count of changes made unasked."""
         self.request, self._unasked = request, 0
+        self._consecutive_denials = 0
         self._covered.clear()
         self._drop_authority()
         words = [" ".join(str(t).split()) for t in (said or []) if str(t).strip()][-SAID_KEPT:]
@@ -592,7 +602,91 @@ class Gate:
             return ""
         return note if note and len(text) + len(note) + 2 <= MAX_QUESTION else ""
 
+    # --- deterministic deny floor ----------------------------------------------
+
+    def set_deny_file(self, path: Path | None) -> None:
+        self._deny_file = Path(path) if path is not None else None
+        self._sync_deny_from_disk()
+
+    def _sync_deny_from_disk(self) -> None:
+        if self._deny_file is None or not self._deny_file.exists():
+            return
+        try:
+            raw = json.loads(self._deny_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(raw, list):
+            return
+        disk = {str(x).strip() for x in raw if str(x).strip()}
+        removed = self._deny_disk_baseline - disk
+        added = disk - self._deny_disk_baseline
+        self._deny_rules = (self._deny_rules - removed) | added
+        self._deny_disk_baseline = disk
+
+    def _save_deny_to_disk(self) -> None:
+        if self._deny_file is None:
+            return
+        self._sync_deny_from_disk()
+        try:
+            atomic_write_json(self._deny_file, sorted(self._deny_rules), mode=0o600, indent=2)
+            self._deny_disk_baseline = set(self._deny_rules)
+        except OSError:
+            pass
+
+    def add_deny_rule(self, pattern: str) -> None:
+        pat = str(pattern or "").strip()
+        if pat:
+            self._sync_deny_from_disk()
+            self._deny_rules.add(pat)
+            self._save_deny_to_disk()
+
+    def remove_deny_rule(self, pattern: str) -> None:
+        pat = str(pattern or "").strip()
+        if pat:
+            self._sync_deny_from_disk()
+            self._deny_rules.discard(pat)
+            self._save_deny_to_disk()
+
+    @staticmethod
+    def _iter_arg_strings(val: Any) -> list[str]:
+        if isinstance(val, dict):
+            out: list[str] = []
+            for v in val.values():
+                out.extend(Gate._iter_arg_strings(v))
+            return out
+        if isinstance(val, (list, tuple, set)):
+            out = []
+            for v in val:
+                out.extend(Gate._iter_arg_strings(v))
+            return out
+        return [str(val)] if val not in (None, "") else []
+
+    def _matches_deny_floor(self, tool: str, args: dict[str, Any]) -> bool:
+        self._sync_deny_from_disk()
+        if not self._deny_rules:
+            return False
+        short = str(tool).rsplit("__", 1)[-1].lower()
+        full = str(tool).lower()
+        arg_vals = [v.lower() for v in self._iter_arg_strings(args)]
+        blob = json.dumps(args or {}, ensure_ascii=False, sort_keys=True, default=str).lower()
+        for pat in self._deny_rules:
+            p = pat.strip().lower()
+            if not p:
+                continue
+            if ":" in p:
+                t_pat, a_pat = p.split(":", 1)
+                if not (fnmatchcase(short, t_pat) or fnmatchcase(full, t_pat)):
+                    continue
+                if any(fnmatchcase(v, a_pat) for v in arg_vals) or fnmatchcase(blob, a_pat):
+                    return True
+            else:
+                if fnmatchcase(short, p) or fnmatchcase(full, p):
+                    return True
+        return False
+
     def decide(self, tool: str, args: dict[str, Any]) -> str:
+        if self._matches_deny_floor(tool, args):
+            return REFUSE
         rule = self._rules.get(tool)
         if rule is None:
             return REFUSE          # a tool the gate has never heard of does not run
@@ -641,12 +735,36 @@ class Gate:
             return PermissionResultAllow(updated_input=copy.deepcopy(approval.args))
         return PermissionResultDeny(message=why)
 
-    async def ask(self, tool: str, args: dict[str, Any], note: str = "", text: str | None = None) -> tuple[bool, str, Approval | None]:
+    async def ask(self, tool: str, args: dict[str, Any], note: str = "", text: str | None = None, *, _coalesced: bool = False) -> tuple[bool, str, Approval | None]:
         """`text`: the question for exactly these inputs, when it was written a moment ago for the judge."""
         if self._asker is None:
             self._journal.write("gate", tool=tool, verdict="refused", reason="nobody to ask")
             return False, "This needs the owner's approval and nobody is here to give it. It was not done.", None
         frozen = copy.deepcopy(args)
+        req_key = _key(tool, frozen)
+
+        # Coalesce duplicate concurrent asks for identical `(tool, frozen)` into one card
+        existing = self._pending_by_key.get(req_key)
+        if existing is not None and not existing.answer.done():
+            try:
+                ans = await asyncio.wait_for(asyncio.shield(existing.answer), self._timeout_s)
+            except asyncio.TimeoutError:
+                ans = "expired"
+            except Exception:
+                ans = "unasked"
+            if ans == "approved":
+                if _coalesced:
+                    return False, "Duplicate simultaneous action needs separate single-use confirmation.", existing
+                return await self.ask(tool, frozen, note=note, text=text, _coalesced=True)
+            deny_reason = getattr(existing, "_deny_reason", "")
+            why = {
+                "declined": f"The owner declined{': ' + deny_reason if deny_reason else '.'} It was not done. Do not try again unless the owner asks.",
+                "expired": "The owner did not answer in time. It was not done.",
+                "cancelled": "The owner stopped the task. It was not done.",
+                "unasked": "The request could not be shown to the owner. It was not done.",
+            }.get(ans, "The owner declined. It was not done.")
+            return False, why, existing
+
         rule = self._rules[tool]
         try:
             if text is None:
@@ -666,6 +784,7 @@ class Gate:
         approval = Approval(secrets.token_hex(4), tool, frozen, text, asyncio.get_running_loop().create_future(),
                             offer_thread=tool == self._thread_tool and self._clean is not None and self._thread_of is not None)
         self._pending[approval.id] = approval
+        self._pending_by_key[req_key] = approval
         self._journal.write("gate", tool=tool, verdict="asked", approval=approval.id, args=frozen, **({"second_reading": True} if note else {}))
         try:
             await self._asker(approval)
@@ -677,12 +796,17 @@ class Gate:
             answer = "unasked"
         finally:
             self._pending.pop(approval.id, None)
+            if self._pending_by_key.get(req_key) is approval:
+                self._pending_by_key.pop(req_key, None)
         self._journal.write("gate", tool=tool, verdict=answer, approval=approval.id)
         if answer == "approved":
-            self._grants.append(_key(tool, frozen))
+            self._consecutive_denials = 0
+            self._grants.append(req_key)
             if rule.after is not None:
                 rule.after(frozen)
             return True, "", approval
+        if answer == "declined":
+            self._consecutive_denials += 1
         if answer == "expired" and self._deferred_file is not None:
             now_ts = time.time()
             data = self._load_deferred()
@@ -695,11 +819,17 @@ class Gate:
                 "expires_ts": now_ts + self._deferred_ttl_s,
             }
             self._save_deferred(data)
-        why = {"declined": "The owner declined. It was not done. Do not try again unless the owner asks.",
+        deny_reason = getattr(approval, "_deny_reason", "")
+        why = {"declined": f"The owner declined{': ' + deny_reason if deny_reason else '.'} It was not done. Do not try again unless the owner asks.",
                "expired": ("The owner did not answer in time. It was not done."
                            + (" The request is held for 24 hours if they tap Approve later." if self._deferred_file is not None else "")),
                "cancelled": "The owner stopped the task. It was not done.",
                "unasked": "The request could not be shown to the owner. It was not done."}[answer]
+        if answer == "declined" and self._consecutive_denials >= DENIAL_BREAKER_LIMIT:
+            why += (
+                f"\nCIRCUIT BREAKER: {self._consecutive_denials} consecutive actions were declined. "
+                "Stop attempting variations of this action and ask the owner how to proceed."
+            )
         return False, why, approval
 
     def _load_deferred(self) -> dict[str, dict[str, Any]]:
@@ -752,14 +882,13 @@ class Gate:
     def pending(self) -> list[Approval]:
         return list(self._pending.values())
 
-    def resolve(self, approval_id: str, approved: bool, thread: bool = False) -> Approval | None:
-        """Record the owner's tap. Returns None if nothing with that id is waiting.
-
-        `thread`: the owner tapped the third button, so later replies in this thread to these people go without a
-        question until midnight (see _standing_covers). Only an approval that offered it can be widened."""
+    def resolve(self, approval_id: str, approved: bool, thread: bool = False, *, reason: str = "") -> Approval | None:
+        """Record the owner's tap. Returns None if nothing with that id is waiting."""
         approval = self._pending.get(approval_id)
         if approval is None or approval.answer.done():
             return None
+        if not approved and reason:
+            setattr(approval, "_deny_reason", " ".join(str(reason).split())[:200])
         if approved and thread and approval.offer_thread:
             try:
                 self._standing[self._thread_of(approval.args)] = {"people": self._people_of(approval.args), "until": self._midnight(), "sent": 0}

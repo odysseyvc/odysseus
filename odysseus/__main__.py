@@ -2,12 +2,21 @@
 from __future__ import annotations
 from typing import Any
 
+import os  # noqa: E402
 import time
 
 _BEGAN = time.monotonic()      # before the heavy imports below, so that start-up can be timed whole
+if os.getenv("ODYSSEUS_STARTUP_WATCHDOG_TIMEOUT_S"):
+    try:
+        _wd_s = float(os.environ["ODYSSEUS_STARTUP_WATCHDOG_TIMEOUT_S"])
+        if _wd_s > 0:
+            from pathlib import Path as _WdPath
+            from . import startup_watchdog as _startup_wd
+            _startup_wd.arm(_wd_s, log_path=_WdPath("data") / "logs" / "startup-watchdog.log")
+    except Exception:
+        pass
 
 import asyncio  # noqa: E402
-import os  # noqa: E402
 import re  # noqa: E402
 import sys  # noqa: E402
 
@@ -893,7 +902,9 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
             instructions += "\n\n" + sourcing_mod.PROMPT
 
         # Bind Lock 1 rules declaratively via the v2 Two-Lock Security Kernel (audited at startup).
+        from .kernel.clarify import ClarifyBroker
         from .kernel.core_capabilities import build_sota_registry
+        clarify_broker = ClarifyBroker()
         sota_registry = build_sota_registry(
             goals=goals, toolsmith=toolsmith, models=model_router, imagine=studio,
             phone=phone_concierge, finance=finance_desk, companion=companion_bridge,
@@ -903,6 +914,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
             places=places_engine,
             sourcing=sourcing_engine,
             reflexion=reflexion_store,
+            clarify_broker=clarify_broker,
             tainted_fn=lambda text: _after_reading(gate.taint, text),
         )
         # Wire bundle executor directly to registered capability handlers so approved bundles execute cleanly.
@@ -945,6 +957,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                                 canvas_sink=(lambda title, html: web_app_box["web"].chat().canvas(title, html)) if (host and settings.web_token) else None,
                                 bundles=action_bundles, anticipation=anticipation_engine, evolution=evolution_engine, a2a=a2a_hub,
                                 places=places_engine, sourcing=sourcing_engine, reflexion=reflexion_store,
+                                clarify_broker=locals().get("clarify_broker"),
                                 group_firewall=(group_firewall, settings.owner_id) if (firm and group_firewall is not None) else None,
                                 include_round_maths=vc_on)
 
@@ -985,6 +998,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                                 browser=browser, ocr=ocr, anyapp=anyapp, tracing=tracing, voice=voice, watches=watches, attio=attio, services=services,
                                 pages=pages, links=Fetcher() if ocr is not None else None, history=history, decisions=decisions, worker=workers, checkins=checkins,
                                 closer=make_closer(journal, second_call, settings.background_model), files=shelf, skills=skills,
+                                clarify=locals().get("clarify_broker"),
                                 deckview=DeckViewer(browser._b, apps.messages_for_code, viewer_address, journal, NO_LIMIT)
                                 if vc_on and browser is not None and apps is not None else None)
     late["c"] = conversation
@@ -1517,6 +1531,11 @@ async def main() -> int:
                 host.journal.write("error", where="people.park", error=type(e).__name__)
     parking = asyncio.create_task(park_the_idle())
     dispatcher = build_dispatcher(bot, house)
+    try:
+        from . import startup_watchdog as _startup_wd
+        _startup_wd.disarm()
+    except Exception:
+        pass
     try:
         # Long polling: the bot asks Telegram for messages, so no public address is needed.
         await dispatcher.start_polling(bot, allowed_updates=["message", "callback_query", "stopped_message_generation"])
