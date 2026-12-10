@@ -10,8 +10,10 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 COPY requirements.txt .
-RUN pip install -r requirements.txt \
-    && apt-get update \
+RUN pip install -r requirements.txt
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
     && python -m playwright install-deps chromium \
     && python -m playwright install chromium \
     && chmod -R a+rX /ms-playwright \
