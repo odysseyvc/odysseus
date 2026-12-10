@@ -245,10 +245,48 @@ class BrowserUseBackend:
         return True
 
 
-def describe_browse(args: dict[str, Any]) -> str:
+def _summarize_browser_task(task: str, site_label: str = "") -> str:
+    """Render a scannable Executive Approval Card when a browser task is verbose or multi-target."""
+    targets = [
+        m.strip(" .;,-")
+        for m in re.findall(
+            r"(?:^|\s)\d{1,2}\.\s+([^\n]+?)(?=(?:\s+\d{1,2}\.\s+|\s+Allowed:|\s+NOT allowed:|\s+Bring back|$))",
+            task,
+        )
+        if m.strip()
+    ]
+    if len(task) <= 280 and len(targets) < 4:
+        return ""
+    lead = re.split(r"\b1\.\s+|\bPeople\s*\(", task, maxsplit=1)[0].strip()
+    lead = " ".join(lead.split())[:180].rstrip(" ,:")
+    lines: list[str] = []
+    if site_label:
+        lines.append(f"Site: {site_label} (signed in as you)")
+    lines.append(f"Action: {lead}" + ("…" if len(task) > 180 and len(lead) >= 175 else ""))
+    if targets:
+        preview = "; ".join(targets[:4])
+        more = f" (+{len(targets) - 4} more)" if len(targets) > 4 else ""
+        lines.append(f"Targets ({len(targets)}): {preview}{more}")
+    if len(targets) > 8 and ("linkedin" in site_label.lower() or "linkedin" in task.lower()):
+        lines.append(
+            f"Note: {len(targets)} automated requests in one run can hit LinkedIn weekly limits — "
+            "decline if you'd prefer batching 5–8 at a time."
+        )
+    return "\n".join(lines)
+
+
+def describe_browse(args: dict[str, Any], rules: dict[str, dict[str, Any]] | None = None) -> str:
     task = " ".join(str(args.get("task", "")).split())
     if not task:
         raise ValueError("no task")
+    host = host_of(args.get("site"), rules)
+    site_label = site_name(rules or {}, host) if host else str(args.get("site") or "").strip()
+    card = _summarize_browser_task(task, site_label)
+    if card:
+        who = "signed in as you" if args.get("signed_in") else "in the browser"
+        return (f"Run this {who}?\n\n"
+                "It will work automatically until finished without asking before individual clicks.\n\n"
+                f"{card}")
     return ("Run this in a browser that is signed in as you?\n\n"
             "It will work by itself, using your saved logins, until the task is finished. "
             "It will not ask before individual clicks.\n\n"
@@ -357,17 +395,19 @@ def add_rules(gate: Gate, ask_signed_in: bool = True, taint: Any = None, rules: 
     def describe(a: dict[str, Any]) -> str:
         found = leak(a)
         task = " ".join(str(a.get("task", "")).split())
-        if not found and spill(a):
+        if found:
+            if not task:
+                raise ValueError("no task")
+            return ("Give this task to the browser? It contains details that came from your mail, calendar or apps, and the "
+                    f"browser may type them into websites.\n\nDetails recognised: {', '.join(found)}\n\nTask it will be given:\n{task}")
+        if a.get("signed_in"):
+            return describe_read(a, rules) if reads(a) else describe_browse(a, rules=rules)
+        if spill(a):
             if not task:
                 raise ValueError("no task")
             return ("Give this task to the browser? I have read your mail, calendar or apps, and "
                     f"{spill(a)}. The browser may type it into websites.\n\nTask it will be given:\n{task}")
-        if not found:
-            return describe_read(a, rules) if reads(a) else describe_browse(a)
-        if not task:
-            raise ValueError("no task")
-        return ("Give this task to the browser? It contains details that came from your mail, calendar or apps, and the "
-                f"browser may type them into websites.\n\nDetails recognised: {', '.join(found)}\n\nTask it will be given:\n{task}")
+        return describe_browse(a, rules=rules)
 
     def floor(a: dict[str, Any]) -> bool:
         # On the floor (gate.py), asked about every time and never put to the authority judge: a signed-in run that may
@@ -443,7 +483,8 @@ SCHEMA = (
     "browser is signed in to nothing. Set signed_in=true only when the task needs the owner's own account on a site, and then "
     "give `site` and `mode`. The browsing agent then acts as the owner, with nobody asked before any click, so say precisely "
     "what it may and may not do. If the site wants a sign-in, the program hands the browser to the owner and carries on when "
-    "they have signed in: that is not yours to arrange, and you never ask the owner for a password or a code.",
+    "they have signed in: that is not yours to arrange, and you never ask the owner for a password or a code. "
+    "For high-volume outreach on rate-limited sites (such as LinkedIn connections), batch 5-8 targets per run so the owner's account stays safe.",
     {"type": "object",
      "properties": {"task": {"type": "string"}, "signed_in": {"type": "boolean", "description": "Default false."},
                     "site": {"type": "string", "description": "With signed_in: the one site the run is for, as a bare address such as example.com."},

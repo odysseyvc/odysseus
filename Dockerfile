@@ -11,8 +11,11 @@ WORKDIR /app
 
 COPY requirements.txt .
 RUN pip install -r requirements.txt \
-    && playwright install --with-deps chromium \
-    && chmod -R a+rX /ms-playwright
+    && apt-get update \
+    && python -m playwright install-deps chromium \
+    && python -m playwright install chromium \
+    && chmod -R a+rX /ms-playwright \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY odysseus ./odysseus
 COPY scripts/doctor.py ./scripts/doctor.py

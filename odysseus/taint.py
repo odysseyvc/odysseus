@@ -68,6 +68,7 @@ _CODE = re.compile(r"\b(?=[a-z0-9-]*\d)(?=[a-z0-9-]*[a-z])[a-z0-9]{6,}\b")
 _WORD = re.compile(r"[a-z0-9]+")
 _ADDRESS = re.compile(r"https?://[^\s<>\"'`\]\[(){}|\\^]+")
 MAX_FOUND = 50_000       # addresses the public web handed back, kept in memory only; the oldest go first
+MAX_PUBLIC_WORDS = 50_000  # non-sensitive words from public web search/pages so researching names doesn't trip spill
 _ANY_WORD = re.compile(r"[^\W_]+")      # a word in any script: a check that saw only Latin letters could be walked round in another
 
 # How much a search may carry that the owner did not say (spill). Set from the real searches on record, with room to
@@ -92,6 +93,7 @@ funding funded raise raised raising round seed series valuation revenue customer
 sector product products launch launched announced announcement acquisition acquired startup startups business overview
 background history headquarters location based review reviews pricing price report reports interview article press release
 january february march april may june july august september october november december today year years month week
+button buttons click clicking connect connected connection headline matches pending request requests search searching send sending sent signed holder status stop url urls weekly limit note without follow following withdraw accepting ignoring dismiss already check choose exact matching
 """.split())
 
 
@@ -198,15 +200,22 @@ class Taint:
         return u.rstrip(".,;:!?").rstrip("/")
 
     def found(self, text: str) -> None:
-        """Note every web address in something the public web returned: a search result, a page, a piece of research.
-        Opening one of these afterwards carries nothing of the owner's out. The model did not compose it, and whoever
-        wrote the page it stood on cannot know what is in the owner's accounts, so no private detail can be inside it.
-        Never called with anything read from the accounts or from behind a link that came out of them."""
+        """Note every web address (and non-secret public words) in something the public web returned.
+        Opening a public address or referencing public researched names/companies afterwards carries nothing private
+        from the owner's accounts out. Never called with anything read from the owner's private accounts."""
         found = self.__dict__.setdefault("_found", {})
         for u in _ADDRESS.findall(text):
             found[_h("u", self._address(u))] = None
         for h in list(islice(found, max(0, len(found) - MAX_FOUND))):
             del found[h]
+
+        pub = self.__dict__.setdefault("_public_words", {})
+        for w in _ANY_WORD.findall(text.lower()):
+            if w.isdigit() or len(w) >= LONG_WORD or w in ORDINARY:
+                continue
+            pub[_h("w", w)] = None
+        for h in list(islice(pub, max(0, len(pub) - MAX_PUBLIC_WORDS))):
+            del pub[h]
 
     def beyond_found(self, text: str) -> str:
         """`text` without the addresses in it that the public web handed back, exactly as it handed them back. What is
@@ -217,9 +226,12 @@ class Taint:
     # --- what would leave, counted ------------------------------------------------------
     def new_words(self, text: str) -> list[str]:
         """The words in `text` that the owner did not type and that are not ordinary search vocabulary, each once."""
+        pub = self.__dict__.get("_public_words") or {}
         seen: dict[str, None] = {}
         for w in _ANY_WORD.findall(text.lower()):
             if w in ORDINARY or (w.isdigit() and len(w) < LONG_NUMBER) or _h("w", w) in self._said:
+                continue
+            if len(w) < LONG_WORD and _h("w", w) in pub:
                 continue
             seen[w] = None
         return list(seen)
