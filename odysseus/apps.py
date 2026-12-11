@@ -630,6 +630,8 @@ class Apps:
         self._each: dict[Any, tuple[float, str, list[str]]] = {}     # the last few readings of many messages, kept for their later parts
         self._shown: dict[Any, frozenset[str]] = {}      # the messages the owner was last shown for a search to be archived, by search and account
         self._wrote: set[tuple[str, str]] = set()        # addresses the owner's own mail shows they have written to, or that are on a thread
+        self.events_cache_ttl_s: float = 300.0           # covering-window TTL cache for code-driven events_between polling
+        self._events_cache: dict[str, list[tuple[float, datetime, datetime, list[dict[str, Any]]]]] = {}
 
     # --- archiving everything a search matches (tidy.py) ---------------------------------------------------------
     @staticmethod
@@ -920,6 +922,7 @@ class Apps:
         data = await self._call("calendar_list", "GOOGLECALENDAR_EVENTS_LIST", {
             "calendarId": "primary", "timeMin": self._rfc3339(before["start"] - timedelta(minutes=1)),
             "timeMax": self._rfc3339(before["end"] + timedelta(minutes=1)), "singleEvents": True, "orderBy": "startTime", "maxResults": 40})
+        self._events_cache.clear()
         self._events.pop(event_id, None)
         self._remember_events(data)
         now = self.event(event_id)
@@ -1009,15 +1012,83 @@ class Apps:
         return parse_busy(await self._call("calendar_busy", "GOOGLECALENDAR_FREE_BUSY_QUERY", {
             "timeMin": start.isoformat(), "timeMax": end.isoformat(), "items": [{"id": "primary"}]}))
 
+    def _event_overlaps(self, ev: dict[str, Any], start: datetime, end: datetime) -> bool:
+        """Return whether an event overlaps [start, end]; returns True conservatively if bounds are unparseable."""
+        s_obj = ev.get("start")
+        e_obj = ev.get("end")
+        s_raw = (s_obj.get("dateTime") or s_obj.get("date") or "") if isinstance(s_obj, dict) else str(s_obj or "")
+        e_raw = (e_obj.get("dateTime") or e_obj.get("date") or "") if isinstance(e_obj, dict) else str(e_obj or "")
+        if not s_raw and not e_raw:
+            return True
+        zone_obj = None
+        if self._tz:
+            try:
+                from zoneinfo import ZoneInfo
+                zone_obj = ZoneInfo(self._tz)
+            except Exception:
+                zone_obj = None
+
+        def _parse(raw: str, is_end: bool) -> datetime | None:
+            raw = str(raw or "").strip()
+            if not raw:
+                return None
+            try:
+                if raw.endswith("Z"):
+                    raw = raw[:-1] + "+00:00"
+                dt = datetime.fromisoformat(raw)
+                if is_end and len(raw) == 10 and "T" not in raw:
+                    # All-day Google Calendar end date is exclusive midnight
+                    return dt
+                return dt
+            except ValueError:
+                return None
+
+        ev_s = _parse(s_raw, False)
+        ev_e = _parse(e_raw, True)
+        if ev_s is None and ev_e is None:
+            return True
+
+        def _align(dt: datetime, ref: datetime) -> datetime:
+            if dt.tzinfo is not None and ref.tzinfo is not None:
+                return dt.astimezone(ref.tzinfo)
+            if dt.tzinfo is not None and ref.tzinfo is None:
+                return (dt.astimezone(zone_obj) if zone_obj is not None else dt).replace(tzinfo=None)
+            if dt.tzinfo is None and ref.tzinfo is not None:
+                return dt.replace(tzinfo=ref.tzinfo)
+            return dt
+
+        if ev_e is not None:
+            if _align(ev_e, start) <= start:
+                return False
+        if ev_s is not None:
+            if _align(ev_s, end) >= end:
+                return False
+        return True
+
     async def events_between(self, start: datetime, end: datetime) -> list[dict[str, Any]]:
         """The calendar's events in a stretch of time, as the service gives them. For code (brief.py), not for the model."""
+        ttl = float(getattr(self, "events_cache_ttl_s", 0.0) or 0.0)
+        acct = _ACCOUNT.get() or ""
+        now_m = time.monotonic()
+        if ttl > 0:
+            entries = [ent for ent in self._events_cache.get(acct, []) if now_m - ent[0] <= ttl]
+            self._events_cache[acct] = entries
+            for _ts, c_start, c_end, cached_items in reversed(entries):
+                tz_ok = (c_start.tzinfo is None) == (start.tzinfo is None) and (c_end.tzinfo is None) == (end.tzinfo is None)
+                if tz_ok and c_start <= start and end <= c_end:
+                    return [dict(e) for e in cached_items if self._event_overlaps(e, start, end)]
         data = await self._call("calendar_list", "GOOGLECALENDAR_EVENTS_LIST", {
             "calendarId": "primary", "timeMin": self._rfc3339(start), "timeMax": self._rfc3339(end),
             "singleEvents": True, "orderBy": "startTime", "maxResults": 20})
         self._remember_events(data)
         data = _unwrap(data)
         items = data if isinstance(data, list) else _first(data, "items", "events", default=[]) if isinstance(data, dict) else []
-        return [e for e in items if isinstance(e, dict)]
+        out = [e for e in items if isinstance(e, dict)]
+        if ttl > 0 and len(out) < 20:
+            bucket = [ent for ent in self._events_cache.get(acct, []) if now_m - ent[0] <= ttl]
+            bucket.append((time.monotonic(), start, end, [dict(e) for e in out]))
+            self._events_cache[acct] = bucket[-8:]
+        return out
 
     def _rfc3339(self, local: datetime) -> str:
         from zoneinfo import ZoneInfo
@@ -1244,6 +1315,7 @@ class Apps:
             if str(a.get("description", "")).strip():
                 args["description"] = str(a["description"]).strip()
             await self._call("calendar_create", "GOOGLECALENDAR_CREATE_EVENT", args)
+            self._events_cache.clear()
             self._pending.append(f"created \"{_clip(title, 60)}\" on {start:%a %d %b %Y at %H:%M}"
                                  + (f", inviting {', '.join(guests)}" if guests else ""))
             return "Created."
@@ -1260,6 +1332,7 @@ class Apps:
             if title != event["title"]:
                 args["summary"] = title
             await self._call("calendar_change", "GOOGLECALENDAR_PATCH_EVENT", args)
+            self._events_cache.clear()
             self._pending.append(f"changed \"{_clip(event['title'], 60)}\" from {event['start']:%a %d %b at %H:%M} to {start:%a %d %b %Y at %H:%M}"
                                  + (f", {minutes} minutes" if minutes != int((event['end'] - event['start']).total_seconds() // 60) else "")
                                  + (f", renamed \"{_clip(title, 60)}\"" if title != event["title"] else "")
@@ -1273,6 +1346,7 @@ class Apps:
             event = await self._fresh(event_id)             # what the owner approved must still be what is there
             await self._call("calendar_delete", "GOOGLECALENDAR_DELETE_EVENT",
                              {"calendar_id": "primary", "event_id": event_id, "send_updates": "all" if event["guests"] else "none"})
+            self._events_cache.clear()
             self._pending.append(f"deleted \"{_clip(event['title'], 60)}\"" + (f" on {event['start']:%a %d %b %Y at %H:%M}" if event["start"] else "")
                                  + (f", telling {', '.join(event['guests'])}" if event["guests"] else ""))
             self._events.pop(event_id, None)

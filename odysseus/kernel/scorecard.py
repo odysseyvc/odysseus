@@ -1,8 +1,10 @@
 """Live Langfuse Trace Scorecard aggregator for weekly latency & reliability audits."""
 from __future__ import annotations
 
+import collections
 from datetime import datetime, timedelta, timezone
 import math
+import time
 from typing import Any
 
 
@@ -45,13 +47,14 @@ def compute_scorecard(
         level = str(o.get("level") or "").upper()
         status_msg = str(o.get("statusMessage") or "")
         out_str = str(o.get("output") or "")
+        is_approval_expired = "did not answer in time" in out_str or "approval timed out" in out_str.lower()
 
         if name == "task" and dur is not None:
             task_durs.append(dur)
         elif "ClaudeSDKClient" in name or name.startswith("llm.turn_"):
             if name.startswith("ClaudeAgentSDK"):
                 bg_runs += 1
-        elif otype == "TOOL" and dur is not None:
+        elif otype == "TOOL" and dur is not None and not is_approval_expired:
             short = name.rsplit("__", 1)[-1]
             tool_stats.setdefault(short, []).append(dur)
 
@@ -59,7 +62,7 @@ def compute_scorecard(
             error_count += 1
         if "TimeoutError" in status_msg or "TimeoutError" in out_str:
             timeout_count += 1
-        if "did not answer in time" in out_str or "approval timed out" in out_str.lower():
+        if is_approval_expired:
             approval_expired_count += 1
 
     for s in scores or []:
@@ -157,3 +160,105 @@ def fetch_live_scorecard(
         scores = sr.json().get("data") or []
 
     return compute_scorecard(obs, scores)
+
+
+def compute_journal_scorecard(
+    records: list[dict[str, Any]],
+    *,
+    days: int = 7,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    """Compute latency, TTFT, prompt-cache hit rate, tool usage, gate stats, and errors from journal records."""
+    now = time.time() if now_ts is None else float(now_ts)
+    cutoff = now - max(1, int(days)) * 86400.0
+    statuses: collections.Counter[str] = collections.Counter()
+    task_secs: list[float] = []
+    ttft_secs: list[float] = []
+    total_cost = 0.0
+    model_calls = 0
+    inp = cache_r = cache_w = 0
+    tool_counts: collections.Counter[str] = collections.Counter()
+    tool_errs: collections.Counter[str] = collections.Counter()
+    gate_asked = gate_approved = gate_expired = 0
+    error_count = 0
+
+    for rec in records or ():
+        if not isinstance(rec, dict):
+            continue
+        ts = float(rec.get("ts") or 0.0)
+        if ts < cutoff:
+            continue
+        kind = rec.get("kind")
+        if kind == "task_end":
+            st = str(rec.get("status") or "unknown")
+            statuses[st] += 1
+            if rec.get("cost_usd") is not None:
+                total_cost += float(rec["cost_usd"])
+            if rec.get("seconds") is not None:
+                task_secs.append(float(rec["seconds"]))
+            if rec.get("first_word_s") is not None:
+                ttft_secs.append(float(rec["first_word_s"]))
+        elif kind == "model_call":
+            model_calls += 1
+            inp += int(rec.get("tokens_in") or 0)
+            cache_r += int(rec.get("tokens_cache_read") or 0)
+            cache_w += int(rec.get("tokens_cache_write") or 0)
+        elif kind == "tool":
+            tname = str(rec.get("name") or "?")
+            tool_counts[tname] += 1
+            if rec.get("ok") is False or rec.get("error"):
+                tool_errs[tname] += 1
+        elif kind == "gate":
+            v = rec.get("verdict")
+            if v == "asked":
+                gate_asked += 1
+            elif v == "approved":
+                gate_approved += 1
+            elif v == "expired":
+                gate_expired += 1
+        elif kind == "error":
+            error_count += 1
+
+    task_secs.sort()
+    ttft_secs.sort()
+    tot_prompt = inp + cache_r + cache_w
+    cache_hit_pct = round(100.0 * cache_r / tot_prompt, 1) if tot_prompt > 0 else 0.0
+    return {
+        "total_tasks": sum(statuses.values()),
+        "statuses": dict(statuses),
+        "cost_usd": round(total_cost, 4),
+        "p50_s": _percentile(task_secs, 0.50),
+        "p90_s": _percentile(task_secs, 0.90),
+        "max_s": round(task_secs[-1], 2) if task_secs else 0.0,
+        "ttft_p50_s": _percentile(ttft_secs, 0.50),
+        "ttft_p90_s": _percentile(ttft_secs, 0.90),
+        "model_calls": model_calls,
+        "input_tokens": inp,
+        "cache_read_tokens": cache_r,
+        "cache_write_tokens": cache_w,
+        "cache_hit_pct": cache_hit_pct,
+        "top_tools": [{"tool": k, "calls": n} for k, n in tool_counts.most_common(10)],
+        "tool_errors": [{"tool": k, "errors": n} for k, n in tool_errs.most_common(10)],
+        "gate_asked": gate_asked,
+        "gate_approved": gate_approved,
+        "gate_expired": gate_expired,
+        "error_count": error_count,
+    }
+
+
+def format_journal_scorecard(report: dict[str, Any], days: int = 7) -> str:
+    """Render a compact journal scorecard for WhatsApp / CLI output."""
+    lines = [
+        f"**Journal Scorecard (last {days}d)**",
+        f"- Tasks: **{report.get('total_tasks', 0)}** | Cost: **${report.get('cost_usd', 0.0):.2f}** | Errors: **{report.get('error_count', 0)}**",
+        f"- Latency: p50 **{report.get('p50_s', 0)}s** | p90 **{report.get('p90_s', 0)}s** | TTFT p50 **{report.get('ttft_p50_s', 0)}s**",
+        f"- Model calls: **{report.get('model_calls', 0)}** | Prompt cache hit: **{report.get('cache_hit_pct', 0.0)}%**",
+        f"- Gate approvals: **{report.get('gate_asked', 0)}** asked, **{report.get('gate_approved', 0)}** approved, **{report.get('gate_expired', 0)}** expired",
+    ]
+    top = report.get("top_tools") or []
+    if top:
+        lines.append("- Top tools: " + ", ".join(f"`{r['tool']}` ({r['calls']})" for r in top[:6]))
+    errs = report.get("tool_errors") or []
+    if errs:
+        lines.append("- Tool errors: " + ", ".join(f"`{r['tool']}` ({r['errors']})" for r in errs[:6]))
+    return "\n".join(lines)

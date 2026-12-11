@@ -196,7 +196,7 @@ class Conversation:
         self._closed_early: tuple[Any, tuple[str, list[str]]] | None = None      # (the end it was made after, (summary, facts))
         # After a restart the saved conversation is picked up again, so the pause must be measured from before the
         # restart too: the time of the last task the journal holds. Without this the rule never fires after a restart.
-        last = next((r.get("ts") for r in reversed(journal.read()) if r.get("kind") == "task_end" and not any(k in r for k in ("routine", "brief", "leads"))), None)
+        last = next((r.get("ts") for r in reversed(journal.read_tail(2000)) if r.get("kind") == "task_end" and not any(k in r for k in ("routine", "brief", "leads"))), None)
         if last:
             self._last_end = self._now() - timedelta(seconds=max(0.0, time.time() - float(last)))
         self._carry = ""
@@ -228,7 +228,7 @@ class Conversation:
         self._day_told: Any = None       # the day on which the owner was told that it had gone past its expected cost
         self._day_raised: tuple[Any, float] = (None, 0.0)     # the day, and how much the owner has added to its wall in words
         self.just_sent: list[tuple[float, str]] = []     # files the owner sent in the last few minutes: when, and the file's name
-        self._thread_from = max((float(r.get("ts", 0)) for r in journal.read() if r.get("kind") in ("fresh", "new_conversation")), default=0.0)
+        self._thread_from = max((float(r.get("ts", 0)) for r in journal.read_tail(2000) if r.get("kind") in ("fresh", "new_conversation")), default=0.0)
         self._gate = gate
         self._apps = apps
         self._browser = browser
@@ -1960,6 +1960,10 @@ class Conversation:
             except Exception as e:
                 self._journal.write("error", where="tracing.end", error=type(e).__name__)
 
+        err_notes = {
+            "billing": "I could not finish because the model API credit balance is depleted. Top up credits (or add a fallback provider key) and try again.",
+            "auth": "I could not finish because the model API key was rejected. Check the API key in settings and try again.",
+        }
         notes = {
             "stopped": "Stopped.",
             "stuck": "I stopped this because " + progress_mod.WHY.get(getattr(runner, "stuck_why", ""), "it was not getting anywhere")
@@ -1969,7 +1973,7 @@ class Conversation:
             "day_budget": self._day_full() + ". What I have so far is above.",
             "turn_limit": f"I ended this task after {int(self._s.max_turns * getattr(self._s, 'task_stretch', 1.0))} steps, the most one task may take. "
                           "What I have so far is above. Say \"carry on\" and I will continue from here.",
-            "error": "Something went wrong and I could not finish. The details are in the log.",
+            "error": err_notes.get(getattr(outcome, "detail", ""), "Something went wrong and I could not finish. The details are in the log."),
         }
         body = redact_mod.strip_think_tags(outcome.text.strip())
         if body:

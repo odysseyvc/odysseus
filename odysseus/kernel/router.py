@@ -50,6 +50,9 @@ CORE_ALWAYS_ON: tuple[str, ...] = (
     "remember",
     "note",
     "schedule",
+    "skill_read",
+    "session_search",
+    "tool_result_read",
     "bundle_propose",
     "bundle_execute",
     "canvas_render",
@@ -79,7 +82,7 @@ DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
         re.compile(r"\b(card|virtual\s+card|pay|payment|spend|budget|bill|bills|subscription|subscriptions|charge|charges|invoice|bank|balance|transaction|transactions|refund|expense|money|\$|usd|inr)\b", re.I),
     ),
     "commitments": (
-        ("goal_", "workflow_", "owed_", "schedule", "routine"),
+        ("goal_", "workflow_", "owed_", "schedule", "routine", "checkin_", "list_schedule", "rule_keep"),
         re.compile(r"\b(goal|goals|project|track|remind|reminder|routine|follow\s*up|follow-up|open\s+loop|owed|promised|deadline|multi-day|plan|workflow|watch)\b", re.I),
     ),
     "memory": (
@@ -87,7 +90,7 @@ DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
         re.compile(r"\b(remember|recall|forgot|forget|memory|know\s+about|relationship|who\s+is|prefer|preference|fact|history|graph|learned|habit)\b", re.I),
     ),
     "swarm": (
-        ("spawn_agents", "ask_grok", "ask_specialist", "web_search", "web_search_many", "web_read"),
+        ("spawn_agents", "ask_grok", "ask_specialist", "web_search", "web_search_many", "web_read", "x_find", "x_run"),
         re.compile(r"\b(research|deep\s+dive|compare|comparison|investigate|analyze|analysis|pros\s+and\s+cons|twitter|x\.com|grok|trending|breaking|news|sentiment|market|competitor|swarm|parallel)\b", re.I),
     ),
     "bundles": (
@@ -107,8 +110,12 @@ DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
         re.compile(r"\b(image|picture|photo|generate\s+an?\s+image|edit\s+image|video|clip|poster|slide|deck|pdf|diagram|chart|dashboard|visual|canvas|itinerary|shareable|page)\b", re.I),
     ),
     "files": (
-        ("files_", "drive_", "sandbox_", "custom_tool_", "ocr_"),
+        ("files_", "drive_", "sandbox_", "custom_tool_", "ocr_", "run_code", "drive_put", "kept_file", "template"),
         re.compile(r"\b(file|files|folder|drive|doc|document|spreadsheet|csv|excel|pdf|code|script|python|calculate|custom\s+tool|sandbox|upload|attachment)\b", re.I),
+    ),
+    "apps": (
+        ("app_find", "app_run", "app_run_many"),
+        re.compile(r"\b(app|apps|sheet|sheets|doc|docs|notion|slack|linear|jira|hubspot|airtable|spreadsheet|integration|connected)\b", re.I),
     ),
     "crm": (
         ("attio_", "portfolio_", "round_maths", "deal_", "pipeline_", "sourcing_", "scout_"),
@@ -275,6 +282,7 @@ class IntentToolRouter:
                     kept.append(n)
             chosen_names = kept
 
+        chosen_names.sort()
         scoped = [by_name[n] for n in chosen_names]
         if FIND_CAPABILITY_NAME not in by_name:
             scoped.append(FIND_CAPABILITY_SCHEMA)

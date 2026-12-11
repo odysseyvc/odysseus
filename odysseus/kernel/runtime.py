@@ -1850,7 +1850,13 @@ class StatelessAgentRunner:
         except Exception as e:
             spent = round(sum(self._calls.values()), 5)
             self._journal.write("error", where="stateless.run", error=type(e).__name__, message=str(e)[:400])
-            return Outcome("stopped" if self._stopped else "error", text=last_text, cost_usd=spent, turns=len(self._calls), detail=type(e).__name__)
+            cls = classify_llm_error(0, str(e))
+            err_detail = (
+                cls.reason.value
+                if cls.reason in (FailoverReason.BILLING, FailoverReason.AUTH, FailoverReason.RATE_LIMIT, FailoverReason.OVERLOADED)
+                else type(e).__name__
+            )
+            return Outcome("stopped" if self._stopped else "error", text=last_text, cost_usd=spent, turns=len(self._calls), detail=err_detail)
         finally:
             self._running = False
 
