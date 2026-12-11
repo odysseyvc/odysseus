@@ -279,7 +279,7 @@ class Conversation:
         today = self._now().date()
         try:
             told = any(r.get("kind") == "day_mark" and datetime.fromtimestamp(float(r.get("ts", 0)), self._now().tzinfo).date() == today
-                       for r in self._journal.read()[-5000:])
+                       for r in self._journal.read_tail(2000))
         except Exception:
             told = False
         if told:
@@ -1749,7 +1749,7 @@ class Conversation:
                     await chat.status(line)
                 else:
                     # Under the words already written, if any: the draft is all the owner sees of a reply in the making.
-                    before = shown["text"].strip()
+                    before = redact_mod.redact_secrets(redact_mod.strip_think_tags(shown["text"])).strip()
                     await chat.draft(draft_id, (before[:TELEGRAM_LIMIT - len(line) - 2] + "\n\n" + line) if before else line)
             except Exception:
                 return          # a line that did not arrive is not counted and not recorded
@@ -1809,12 +1809,15 @@ class Conversation:
 
         async def on_text(text_so_far: str) -> None:
             nonlocal last_draft, flood_until
+            shown["text"] = text_so_far
+            now = time.monotonic()
+            if shown["words"] and (now < flood_until or now - last_draft < DRAFT_INTERVAL_S):
+                return
             clean = think_scrubber.feed(text_so_far)
             if redact_mod.has_partial_silence_prefix(clean) or redact_mod.is_silence_sentinel(clean):
                 return
             shown["words"] = shown["words"] or bool(clean.strip())
             shown["text"] = clean
-            now = time.monotonic()
             if now < flood_until or now - last_draft < DRAFT_INTERVAL_S:
                 return
             last_draft = now

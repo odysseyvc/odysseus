@@ -199,6 +199,7 @@ class Gate:
         self._deny_file: Path | None = None
         self._deny_rules: set[str] = set()
         self._deny_disk_baseline: set[str] = set()
+        self._deny_file_stat: tuple[int, int] | None = None
         self._consecutive_denials: int = 0
         # A second reading of what is about to leave (review.py). It can add lines under a question. It cannot answer one.
         self._second: Callable[[str, dict[str, Any], str, str], Awaitable[str]] | None = None
@@ -606,10 +607,18 @@ class Gate:
 
     def set_deny_file(self, path: Path | None) -> None:
         self._deny_file = Path(path) if path is not None else None
+        self._deny_file_stat = None
         self._sync_deny_from_disk()
 
     def _sync_deny_from_disk(self) -> None:
-        if self._deny_file is None or not self._deny_file.exists():
+        if self._deny_file is None:
+            return
+        try:
+            st = self._deny_file.stat()
+        except OSError:
+            return
+        sig = (st.st_mtime_ns, st.st_size)
+        if sig == self._deny_file_stat:
             return
         try:
             raw = json.loads(self._deny_file.read_text(encoding="utf-8"))
@@ -622,6 +631,7 @@ class Gate:
         added = disk - self._deny_disk_baseline
         self._deny_rules = (self._deny_rules - removed) | added
         self._deny_disk_baseline = disk
+        self._deny_file_stat = sig
 
     def _save_deny_to_disk(self) -> None:
         if self._deny_file is None:
@@ -630,6 +640,8 @@ class Gate:
         try:
             atomic_write_json(self._deny_file, sorted(self._deny_rules), mode=0o600, indent=2)
             self._deny_disk_baseline = set(self._deny_rules)
+            st = self._deny_file.stat()
+            self._deny_file_stat = (st.st_mtime_ns, st.st_size)
         except OSError:
             pass
 

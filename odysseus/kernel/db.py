@@ -14,10 +14,12 @@ scoped by `tenant_id` so one user can never read or mutate another tenant's rows
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import json
 import math
 import os
+import queue
 import re
 import secrets
 import sqlite3
@@ -25,7 +27,7 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from ..redact import redact_secrets
 
@@ -162,6 +164,10 @@ class UnifiedDB:
         self._now = now
         self._embed = embedder or hash_embed
         self._lock = threading.RLock()
+        self._ro_lock = threading.Lock()
+        self._ro_pool: queue.LifoQueue[sqlite3.Connection] = queue.LifoQueue(maxsize=8)
+        self._ro_all: list[sqlite3.Connection] = []
+        self._mem_cache: dict[str, list[tuple[dict[str, Any], list[float]]]] = {}
         self._write_count = 0
         self._is_memory = str(path) == ":memory:"
         if not self._is_memory:
@@ -260,8 +266,59 @@ class UnifiedDB:
     def _stamp(self) -> str:
         return self._now().replace(microsecond=0).isoformat()
 
-    def close(self) -> None:
+    @contextmanager
+    def _read_conn(self) -> Iterator[sqlite3.Connection]:
+        if self._is_memory or not self._path.exists():
+            with self._lock:
+                yield self._conn
+            return
+        conn: sqlite3.Connection | None = None
+        from_pool = False
+        try:
+            conn = self._ro_pool.get_nowait()
+            from_pool = True
+        except queue.Empty:
+            with self._ro_lock:
+                if len(self._ro_all) < 8:
+                    try:
+                        conn = sqlite3.connect(
+                            self._path.resolve().as_uri() + "?mode=ro",
+                            uri=True,
+                            check_same_thread=False,
+                        )
+                        conn.row_factory = sqlite3.Row
+                        conn.execute("PRAGMA busy_timeout=3000")
+                        self._ro_all.append(conn)
+                        from_pool = True
+                    except sqlite3.Error:
+                        conn = None
+        if conn is not None and from_pool:
+            try:
+                yield conn
+            finally:
+                try:
+                    self._ro_pool.put_nowait(conn)
+                except queue.Full:
+                    pass
+            return
         with self._lock:
+            yield self._conn
+
+    def close(self) -> None:
+        with self._ro_lock:
+            while not self._ro_pool.empty():
+                try:
+                    self._ro_pool.get_nowait()
+                except queue.Empty:
+                    break
+            for rc in self._ro_all:
+                try:
+                    rc.close()
+                except sqlite3.Error:
+                    pass
+            self._ro_all.clear()
+        with self._lock:
+            self._mem_cache.clear()
             self._conn.close()
 
     # --- Sessions & Messages (Stateless Agent Runtime) --------------------------------------------
@@ -278,8 +335,8 @@ class UnifiedDB:
         return sid
 
     def get_session(self, tenant_id: str, session_id: str) -> dict[str, Any] | None:
-        with self._lock:
-            row = self._conn.execute(
+        with self._read_conn() as conn:
+            row = conn.execute(
                 "SELECT * FROM sessions WHERE session_id = ? AND tenant_id = ?",
                 (session_id, str(tenant_id)),
             ).fetchone()
@@ -323,8 +380,8 @@ class UnifiedDB:
         return int(self._write_tx(_do))
 
     def load_messages(self, tenant_id: str, session_id: str, limit: int = 80) -> list[dict[str, Any]]:
-        with self._lock:
-            rows = self._conn.execute(
+        with self._read_conn() as conn:
+            rows = conn.execute(
                 "SELECT role, content_json FROM ("
                 "  SELECT id, role, content_json FROM messages "
                 "  WHERE session_id = ? AND tenant_id = ? AND active = 1 ORDER BY id DESC LIMIT ?"
@@ -427,9 +484,9 @@ class UnifiedDB:
             f"WHERE {' AND '.join(clauses)} "
             "ORDER BY bm25(messages_fts) LIMIT ?"
         )
-        with self._lock:
+        with self._read_conn() as conn:
             try:
-                rows = self._conn.execute(sql, params).fetchall()
+                rows = conn.execute(sql, params).fetchall()
             except sqlite3.OperationalError:
                 return []
         return [
@@ -483,6 +540,7 @@ class UnifiedDB:
             self._conn.execute("DELETE FROM memories_fts WHERE id = ? AND tenant_id = ?", (mid, str(tenant_id)))
             self._conn.execute("INSERT INTO memories_fts(id, tenant_id, text) VALUES (?, ?, ?)", (mid, str(tenant_id), clean))
             self._conn.commit()
+            self._mem_cache.pop(str(tenant_id), None)
         return mid
 
     def delete_memory(self, tenant_id: str, memory_id: str) -> bool:
@@ -490,10 +548,11 @@ class UnifiedDB:
             cur = self._conn.execute("DELETE FROM memories WHERE id = ? AND tenant_id = ?", (memory_id, str(tenant_id)))
             self._conn.execute("DELETE FROM memories_fts WHERE id = ? AND tenant_id = ?", (memory_id, str(tenant_id)))
             self._conn.commit()
+            self._mem_cache.pop(str(tenant_id), None)
             return cur.rowcount > 0
 
     def search_memory(self, tenant_id: str, query: str, *, limit: int = 8) -> list[dict[str, Any]]:
-        """Hybrid search fusing FTS5 BM25 lexical rank and vector cosine similarity via Reciprocal Rank Fusion."""
+        """Hybrid search fusing FTS5 BM25 lexical rank and cached vector cosine similarity via RRF."""
         q = " ".join(str(query or "").split())
         if not q:
             return []
@@ -501,11 +560,11 @@ class UnifiedDB:
         fts_tokens = _TOKEN_RE.findall(q.lower())
         fts_ranks: dict[str, int] = {}
 
-        with self._lock:
+        with self._read_conn() as conn:
             if fts_tokens:
                 match_expr = " OR ".join(f'"{t}"' for t in fts_tokens[:12])
                 try:
-                    fts_rows = self._conn.execute(
+                    fts_rows = conn.execute(
                         "SELECT id FROM memories_fts WHERE tenant_id = ? AND memories_fts MATCH ? ORDER BY bm25(memories_fts) LIMIT 40",
                         (tid, match_expr),
                     ).fetchall()
@@ -513,21 +572,32 @@ class UnifiedDB:
                 except sqlite3.OperationalError:
                     fts_ranks = {}
 
-            rows = self._conn.execute(
-                "SELECT id, kind, text, embedding_json, updated_at FROM memories WHERE tenant_id = ?",
-                (tid,),
-            ).fetchall()
+            with self._lock:
+                cached = self._mem_cache.get(tid)
+            if cached is None:
+                rows = conn.execute(
+                    "SELECT id, kind, text, embedding_json, updated_at FROM memories WHERE tenant_id = ?",
+                    (tid,),
+                ).fetchall()
+                decoded: list[tuple[dict[str, Any], list[float]]] = []
+                for r in rows:
+                    item = {"id": r["id"], "kind": r["kind"], "text": r["text"], "updated_at": r["updated_at"]}
+                    try:
+                        emb = json.loads(r["embedding_json"])
+                    except ValueError:
+                        emb = []
+                    decoded.append((item, emb))
+                with self._lock:
+                    if len(self._mem_cache) >= 256:
+                        self._mem_cache.clear()
+                    self._mem_cache[tid] = decoded
+                cached = decoded
 
         qvec = self._embed(q)
         scored_vec: list[tuple[float, dict[str, Any]]] = []
         by_id: dict[str, dict[str, Any]] = {}
-        for r in rows:
-            item = {"id": r["id"], "kind": r["kind"], "text": r["text"], "updated_at": r["updated_at"]}
-            by_id[r["id"]] = item
-            try:
-                emb = json.loads(r["embedding_json"])
-            except ValueError:
-                emb = []
+        for item, emb in cached:
+            by_id[item["id"]] = item
             sim = cosine_sim(qvec, emb)
             if sim > 0.05:
                 scored_vec.append((sim, item))
@@ -582,38 +652,38 @@ class UnifiedDB:
         return self.get_workflow(tenant_id, wid) or {}
 
     def get_workflow(self, tenant_id: str, workflow_id: str) -> dict[str, Any] | None:
-        with self._lock:
-            row = self._conn.execute(
+        with self._read_conn() as conn:
+            row = conn.execute(
                 "SELECT * FROM workflows WHERE id = ? AND tenant_id = ?",
                 (workflow_id, str(tenant_id)),
             ).fetchone()
             return self._row_to_wf(row) if row else None
 
     def list_workflows(self, tenant_id: str, *, include_closed: bool = False) -> list[dict[str, Any]]:
-        with self._lock:
+        with self._read_conn() as conn:
             if include_closed:
-                rows = self._conn.execute(
+                rows = conn.execute(
                     "SELECT * FROM workflows WHERE tenant_id = ? ORDER BY updated_at DESC",
                     (str(tenant_id),),
                 ).fetchall()
             else:
-                rows = self._conn.execute(
+                rows = conn.execute(
                     "SELECT * FROM workflows WHERE tenant_id = ? AND status NOT IN ('completed', 'cancelled') ORDER BY updated_at DESC",
                     (str(tenant_id),),
                 ).fetchall()
             return [self._row_to_wf(r) for r in rows]
 
     def due_workflows(self, now_iso: str) -> list[dict[str, Any]]:
-        with self._lock:
-            rows = self._conn.execute(
+        with self._read_conn() as conn:
+            rows = conn.execute(
                 "SELECT * FROM workflows WHERE status IN ('waiting', 'scheduled') AND next_wake_at != '' AND next_wake_at <= ? ORDER BY next_wake_at ASC",
                 (now_iso,),
             ).fetchall()
             return [self._row_to_wf(r) for r in rows]
 
     def matching_event_workflows(self, tenant_id: str, event_kind: str) -> list[dict[str, Any]]:
-        with self._lock:
-            rows = self._conn.execute(
+        with self._read_conn() as conn:
+            rows = conn.execute(
                 "SELECT * FROM workflows WHERE tenant_id = ? AND status IN ('waiting', 'watching') AND (match_kind = ? OR match_kind = 'any')",
                 (str(tenant_id), event_kind),
             ).fetchall()
@@ -639,8 +709,8 @@ class UnifiedDB:
             self._conn.commit()
 
     def spent_since(self, tenant_id: str, since_ts: float) -> float:
-        with self._lock:
-            row = self._conn.execute(
+        with self._read_conn() as conn:
+            row = conn.execute(
                 "SELECT COALESCE(SUM(cost_usd), 0.0) AS total FROM audit_log WHERE tenant_id = ? AND ts >= ?",
                 (str(tenant_id), float(since_ts)),
             ).fetchone()

@@ -18,6 +18,8 @@ import asyncio
 import base64
 from contextlib import nullcontext
 from datetime import datetime, timezone
+import importlib.util
+import inspect
 import json
 import re
 import time
@@ -59,6 +61,22 @@ OPENAI_URL = "https://api.openai.com/v1/chat/completions"
 XAI_URL = "https://api.x.ai/v1/chat/completions"
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 GEMINI_OAI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+
+_HTTP2_AVAILABLE = importlib.util.find_spec("h2") is not None
+_SHARED_HTTP_CLIENT: Any = None
+
+
+def get_shared_http_client() -> Any:
+    """Process-wide pooled HTTP/2+keepalive AsyncClient shared across providers and workers."""
+    global _SHARED_HTTP_CLIENT
+    if _SHARED_HTTP_CLIENT is None or getattr(_SHARED_HTTP_CLIENT, "is_closed", False):
+        import httpx
+        _SHARED_HTTP_CLIENT = httpx.AsyncClient(
+            timeout=120.0,
+            http2=_HTTP2_AVAILABLE,
+            limits=httpx.Limits(max_connections=100, max_keepalive_connections=40, keepalive_expiry=60.0),
+        )
+    return _SHARED_HTTP_CLIENT
 
 
 @dataclass
@@ -285,19 +303,22 @@ class AnthropicProvider:
         self._fallback = fallback_model
         self._cache_1h = cache_1h
         self._client = http_client
+        self._using_shared = False
         self._pause_s = retry_pause_s
         self._cooldowns = cooldowns or RouteCooldownRegistry()
 
     async def _http(self):
         if self._client is None:
-            import httpx
-            self._client = httpx.AsyncClient(timeout=120.0)
+            self._client = get_shared_http_client()
+            self._using_shared = True
         return self._client
 
     async def close(self) -> None:
         if self._client is not None:
-            await self._client.aclose()
+            if not self._using_shared:
+                await self._client.aclose()
             self._client = None
+            self._using_shared = False
 
     async def _post(
         self,
@@ -382,9 +403,12 @@ class AnthropicProvider:
             "accept": "text/event-stream",
         }
         client = await self._http()
-        full_text = ""
+        text_chunks: list[str] = []
         blocks: dict[int, dict[str, Any]] = {}
-        tool_json_buf: dict[int, str] = {}
+        block_text_chunks: dict[int, list[str]] = {}
+        tool_json_chunks: dict[int, list[str]] = {}
+        thinking_chunks: dict[int, list[str]] = {}
+        sig_chunks: dict[int, list[str]] = {}
         usage: dict[str, int] = {}
         stop_reason = "end_turn"
         used_model = model
@@ -420,7 +444,7 @@ class AnthropicProvider:
                     cb = ev.get("content_block") or {}
                     blocks[idx] = dict(cb)
                     if cb.get("type") == "tool_use":
-                        tool_json_buf[idx] = ""
+                        tool_json_chunks[idx] = []
                 elif etype == "content_block_delta":
                     idx = int(ev.get("index") or 0)
                     delta = ev.get("delta") or {}
@@ -428,21 +452,21 @@ class AnthropicProvider:
                     if dtype == "text_delta":
                         chunk = str(delta.get("text") or "")
                         if chunk:
-                            full_text += chunk
+                            text_chunks.append(chunk)
                             blocks.setdefault(idx, {"type": "text", "text": ""})
-                            blocks[idx]["text"] = blocks[idx].get("text", "") + chunk
+                            block_text_chunks.setdefault(idx, []).append(chunk)
                             if rep_watch.feed(chunk):
                                 stop_reason = "repetition_loop"
                                 break
-                            await on_delta(full_text)
+                            await on_delta("".join(text_chunks))
                     elif dtype == "input_json_delta":
-                        tool_json_buf[idx] = tool_json_buf.get(idx, "") + str(delta.get("partial_json") or "")
+                        tool_json_chunks.setdefault(idx, []).append(str(delta.get("partial_json") or ""))
                     elif dtype == "thinking_delta":
-                        b = blocks.setdefault(idx, {"type": "thinking"})
-                        b["thinking"] = str(b.get("thinking") or "") + str(delta.get("thinking") or "")
+                        blocks.setdefault(idx, {"type": "thinking"})
+                        thinking_chunks.setdefault(idx, []).append(str(delta.get("thinking") or ""))
                     elif dtype == "signature_delta":
-                        b = blocks.setdefault(idx, {"type": "thinking"})
-                        b["signature"] = str(b.get("signature") or "") + str(delta.get("signature") or "")
+                        blocks.setdefault(idx, {"type": "thinking"})
+                        sig_chunks.setdefault(idx, []).append(str(delta.get("signature") or ""))
                 elif etype == "message_delta":
                     d = ev.get("delta") or {}
                     if d.get("stop_reason"):
@@ -462,9 +486,11 @@ class AnthropicProvider:
         calls: list[ToolCall] = []
         for idx in sorted(blocks):
             b = blocks[idx]
+            if idx in block_text_chunks:
+                b["text"] = str(b.get("text") or "") + "".join(block_text_chunks[idx])
             if b.get("type") == "tool_use":
                 try:
-                    parsed = json.loads(tool_json_buf.get(idx, "") or "{}")
+                    parsed = json.loads("".join(tool_json_chunks.get(idx, ())) or "{}")
                 except ValueError:
                     # A step whose details did not arrive whole (the reply hit its length limit) is not a step with no
                     # details. It is left out, and the runner tells the model it was cut off.
@@ -472,12 +498,16 @@ class AnthropicProvider:
                 b["input"] = parsed if isinstance(parsed, dict) else {}
                 calls.append(ToolCall(id=str(b.get("id") or ""), name=str(b.get("name") or ""), arguments=b["input"]))
             elif b.get("type") == "thinking":
+                if idx in thinking_chunks:
+                    b["thinking"] = str(b.get("thinking") or "") + "".join(thinking_chunks[idx])
+                if idx in sig_chunks:
+                    b["signature"] = str(b.get("signature") or "") + "".join(sig_chunks[idx])
                 b.setdefault("thinking", "")
                 if not b.get("signature"):
                     continue        # a block that cannot be verified is left out; the API accepts a turn without it
             raw_content.append(b)
         return 200, LLMResponse(
-            text=full_text.strip(),
+            text="".join(text_chunks).strip(),
             tool_calls=calls,
             stop_reason=stop_reason,
             usage=usage,
@@ -603,18 +633,21 @@ class OpenAICompatProvider:
         self._api_key = api_key
         self._url = base_url
         self._client = http_client
+        self._using_shared = False
         self._pause_s = retry_pause_s
 
     async def _http(self):
         if self._client is None:
-            import httpx
-            self._client = httpx.AsyncClient(timeout=120.0)
+            self._client = get_shared_http_client()
+            self._using_shared = True
         return self._client
 
     async def close(self) -> None:
         if self._client is not None:
-            await self._client.aclose()
+            if not self._using_shared:
+                await self._client.aclose()
             self._client = None
+            self._using_shared = False
 
     @staticmethod
     def _to_oai_messages(system: str, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -655,8 +688,8 @@ class OpenAICompatProvider:
         on_delta: Callable[[str], Awaitable[None]],
     ) -> tuple[int, LLMResponse | None, str, dict[str, Any]]:
         client = await self._http()
-        full_text = ""
-        tc_acc: dict[int, dict[str, str]] = {}
+        text_chunks: list[str] = []
+        tc_acc: dict[int, dict[str, Any]] = {}
         usage: dict[str, int] = {}
         used_model = model
         rep_watch = RunawayStreamWatch()
@@ -687,35 +720,37 @@ class OpenAICompatProvider:
                 delta = choice.get("delta") or {}
                 if delta.get("content"):
                     chunk = str(delta["content"])
-                    full_text += chunk
+                    text_chunks.append(chunk)
                     if rep_watch.feed(chunk):
                         break
-                    await on_delta(strip_think_tags(full_text))
+                    await on_delta(strip_think_tags("".join(text_chunks)))
                 for tc in delta.get("tool_calls") or []:
                     idx = int(tc.get("index") or 0)
-                    slot = tc_acc.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+                    slot = tc_acc.setdefault(idx, {"id": "", "name": [], "arguments": []})
                     if tc.get("id"):
                         slot["id"] = str(tc["id"])
                     fn = tc.get("function") or {}
                     if fn.get("name"):
-                        slot["name"] += str(fn["name"])
+                        slot["name"].append(str(fn["name"]))
                     if fn.get("arguments"):
-                        slot["arguments"] += str(fn["arguments"])
+                        slot["arguments"].append(str(fn["arguments"]))
 
-        clean_text = strip_think_tags(full_text).strip()
+        clean_text = strip_think_tags("".join(text_chunks)).strip()
         calls: list[ToolCall] = []
         raw_blocks: list[dict[str, Any]] = []
         if clean_text:
             raw_blocks.append({"type": "text", "text": clean_text})
         for idx in sorted(tc_acc):
             slot = tc_acc[idx]
+            sname = "".join(slot["name"])
+            sargs = "".join(slot["arguments"])
             try:
-                args = json.loads(slot["arguments"] or "{}")
+                args = json.loads(sargs or "{}")
             except ValueError:
                 args = {}
             t_args = args if isinstance(args, dict) else {}
-            calls.append(ToolCall(id=slot["id"], name=slot["name"], arguments=t_args))
-            raw_blocks.append({"type": "tool_use", "id": slot["id"], "name": slot["name"], "input": t_args})
+            calls.append(ToolCall(id=slot["id"], name=sname, arguments=t_args))
+            raw_blocks.append({"type": "tool_use", "id": slot["id"], "name": sname, "input": t_args})
         return 200, LLMResponse(
             text=clean_text,
             tool_calls=calls,
@@ -870,6 +905,7 @@ class FallbackLLMProvider:
     ):
         self._routes = list(routes)
         self._cooldowns = cooldowns or RouteCooldownRegistry()
+        self._route_params = [set(inspect.signature(prov.complete).parameters) for _rn, prov, _m in self._routes]
 
     async def complete(
         self,
@@ -882,8 +918,6 @@ class FallbackLLMProvider:
         on_delta: Callable[[str], Awaitable[None]] | None = None,
         cache: bool = True,
     ) -> LLMResponse:
-        import inspect as _inspect
-
         active_indices = [i for i, (rname, _p, _m) in enumerate(self._routes) if not self._cooldowns.is_cooling(rname)]
         if not active_indices:
             active_indices = list(range(len(self._routes)))
@@ -897,7 +931,7 @@ class FallbackLLMProvider:
                 if idx == 0
                 else without_thinking([_strip_cache_control(m) for m in messages])
             )
-            params = _inspect.signature(prov.complete).parameters
+            params = self._route_params[idx]
             kw: dict[str, Any] = {}
             if "on_delta" in params and on_delta is not None:
                 kw["on_delta"] = on_delta
@@ -1079,9 +1113,18 @@ class StatelessAgentRunner:
         self._rename_maps: dict[str, dict[str, str]] = {}
         self._session_tools: set[str] = set()
         self._thinking_guard = ThinkingReplayGuard()
+        self._cached_provider_id: int = 0
+        self._cached_provider_params: set[str] = set()
         self._init_tools()
         if self._persist:
             self._load_last_session()
+
+    def _provider_param_names(self) -> set[str]:
+        pid = id(self._provider)
+        if pid != self._cached_provider_id:
+            self._cached_provider_params = set(inspect.signature(self._provider.complete).parameters)
+            self._cached_provider_id = pid
+        return self._cached_provider_params
 
     def _tool_allowed(self, tname: str) -> bool:
         if self._allowed is None:
@@ -1265,10 +1308,9 @@ class StatelessAgentRunner:
         if cut <= 0 or len(as_text(messages[cut:], each=4000)) > 20_000:
             cut = len(messages)                          # one long task: all of it becomes notes
         older, kept = messages[:cut], messages[cut:]
-        import inspect as _inspect
         transcript = redact_secrets(as_text(older))[-400_000:]
         cond_kw: dict[str, Any] = {}
-        if "cache" in _inspect.signature(self._provider.complete).parameters:
+        if "cache" in self._provider_param_names():
             cond_kw["cache"] = False
         try:
             resp = await self._provider.complete(
@@ -1294,7 +1336,7 @@ class StatelessAgentRunner:
         last = redact_secrets(as_text(kept, each=4000))
         new = [{"role": "user", "content": CONDENSED + cleaned_sum + ("\n\nTHE LAST EXCHANGE, WORD FOR WORD\n" + last if last else "") + "\nEND\n"}]
         if self._persist and self.session_id:
-            self._db.archive_and_compact(self._tenant_id, self.session_id, new)
+            await asyncio.to_thread(self._db.archive_and_compact, self._tenant_id, self.session_id, new)
         self.compacted = True
         self._session_tools.clear()
         self._journal.write("compact", dropped_messages=len(older), kept_messages=len(kept), notes_chars=len(cleaned_sum))
@@ -1369,7 +1411,8 @@ class StatelessAgentRunner:
             )
             return {"type": "tool_result", "tool_use_id": tc.id, "content": txt}
         if tc.name == "session_search":
-            hits = self._db.search_sessions(
+            hits = await asyncio.to_thread(
+                self._db.search_sessions,
                 self._tenant_id,
                 str(tc.arguments.get("query") or ""),
                 limit=int(tc.arguments.get("limit") or 10),
@@ -1465,7 +1508,7 @@ class StatelessAgentRunner:
         totals = {"tokens_in": 0, "tokens_out": 0, "tokens_cache_read": 0, "tokens_cache_write": 0}
 
         if self.session_id is None:
-            self.session_id = self._db.create_session(self._tenant_id, self._model)
+            self.session_id = await asyncio.to_thread(self._db.create_session, self._tenant_id, self._model)
             self._blank = True
             self._save_session()
 
@@ -1507,17 +1550,22 @@ class StatelessAgentRunner:
         # Everything saved is loaded, and put into a form the API accepts whatever state it was left in (see sound()).
         messages = []
         if self._persist:
-            saved = self._db.load_messages(self._tenant_id, self.session_id, limit=100_000)
+            saved = await asyncio.to_thread(self._db.load_messages, self._tenant_id, self.session_id, limit=100_000)
             messages = sound(saved)
             if messages != saved:
                 # It had to be repaired. The repaired form is what is saved from here on, without the model's reasoning,
                 # which is tied to the conversation as it was.
                 messages = without_thinking(messages)
-                self._db.replace_messages(self._tenant_id, self.session_id, messages)
+                await asyncio.to_thread(self._db.replace_messages, self._tenant_id, self.session_id, messages)
                 self._journal.write("repaired", where="stateless.history", before=len(saved), after=len(messages))
-        messages = sound(messages + [{"role": "user", "content": user_content}])
+        prev_len = len(messages)
+        next_messages = sound(messages + [{"role": "user", "content": user_content}])
         if self._persist:
-            self._db.replace_messages(self._tenant_id, self.session_id, messages)
+            if len(next_messages) == prev_len + 1 and next_messages[:prev_len] == messages:
+                await asyncio.to_thread(self._db.append_message, self._tenant_id, self.session_id, "user", user_content)
+            else:
+                await asyncio.to_thread(self._db.replace_messages, self._tenant_id, self.session_id, next_messages)
+        messages = next_messages
 
         last_text = ""
         said = ""          # what was said before a reply was cut off at its length limit, so the reply is whole
@@ -1577,10 +1625,9 @@ class StatelessAgentRunner:
                     has_images=bool(images),
                     turn=turn,
                 )
-                import inspect
-                sig = inspect.signature(self._provider.complete)
-                extra_kw = {"on_delta": _on_stream_delta} if "on_delta" in sig.parameters else {}
-                if "max_tokens" in sig.parameters:
+                prov_params = self._provider_param_names()
+                extra_kw = {"on_delta": _on_stream_delta} if "on_delta" in prov_params else {}
+                if "max_tokens" in prov_params:
                     default_out = int(getattr(self._s, "max_output_tokens", 0) or 32_000)
                     extra_kw["max_tokens"] = min(default_out, max_tokens_override) if max_tokens_override else default_out
                 gen_cm = (
@@ -1629,7 +1676,7 @@ class StatelessAgentRunner:
                             if reclaimed >= 8_000:
                                 messages = sound(pruned)
                                 if self._persist:
-                                    self._db.replace_messages(self._tenant_id, self.session_id, messages)
+                                    await asyncio.to_thread(self._db.replace_messages, self._tenant_id, self.session_id, messages)
                                 self._journal.write("repaired", where="stateless.prune_overflow", reclaimed_chars=reclaimed)
                                 continue
                             shorter = await self._condense(messages)
@@ -1648,7 +1695,7 @@ class StatelessAgentRunner:
                             self._thinking_guard.remember_all(messages)
                             messages = sound(messages)
                             if self._persist:
-                                self._db.replace_messages(self._tenant_id, self.session_id, messages)
+                                await asyncio.to_thread(self._db.replace_messages, self._tenant_id, self.session_id, messages)
                             self._journal.write("repaired", where="stateless.http400", message=err_s[:240])
                             continue
                         raise
@@ -1694,7 +1741,7 @@ class StatelessAgentRunner:
                         ("tokens_cache_write", "cache_creation_input_tokens"),
                     )},
                 )
-                self._db.audit(self._tenant_id, "model_call", cost_usd=call_cost, meta={"model": resp.model, "turn": turn})
+                await asyncio.to_thread(self._db.audit, self._tenant_id, "model_call", cost_usd=call_cost, meta={"model": resp.model, "turn": turn})
                 if self._saas is not None:
                     self._saas.debit_usage(self._tenant_id, call_cost, reason="model_call", ref_id=f"{self.session_id}:t{turn}")
 
@@ -1709,9 +1756,9 @@ class StatelessAgentRunner:
                 if assistant_content not in (None, "", []):
                     messages.append({"role": "assistant", "content": assistant_content})
                     if self._persist:
-                        self._db.append_message(self._tenant_id, self.session_id, "assistant", assistant_content, tokens=int(resp.usage.get("output_tokens") or 0))
+                        await asyncio.to_thread(self._db.append_message, self._tenant_id, self.session_id, "assistant", assistant_content, tokens=int(resp.usage.get("output_tokens") or 0))
                 if self._persist:
-                    self._db.update_session(self._tenant_id, self.session_id, context_tokens=self.context_tokens, cost_delta=call_cost)
+                    await asyncio.to_thread(self._db.update_session, self._tenant_id, self.session_id, context_tokens=self.context_tokens, cost_delta=call_cost)
 
                 if resp.stop_reason == "refusal":
                     refused = True
@@ -1726,7 +1773,7 @@ class StatelessAgentRunner:
                         said = last_text
                         messages.append({"role": "user", "content": CUT_OFF})
                         if self._persist:
-                            self._db.append_message(self._tenant_id, self.session_id, "user", CUT_OFF)
+                            await asyncio.to_thread(self._db.append_message, self._tenant_id, self.session_id, "user", CUT_OFF)
                         continue
                     break
 
@@ -1775,7 +1822,7 @@ class StatelessAgentRunner:
                     results = results + [{"type": "text", "text": CUT_OFF}]
                 messages.append({"role": "user", "content": results})
                 if self._persist:
-                    self._db.append_message(self._tenant_id, self.session_id, "user", results)
+                    await asyncio.to_thread(self._db.append_message, self._tenant_id, self.session_id, "user", results)
 
                 if self.context_tokens > self._condense_above and not self._stopped:
                     # Two-stage compaction: first try deterministic zero-LLM pruning; only call LLM _condense if needed.
@@ -1783,7 +1830,7 @@ class StatelessAgentRunner:
                     if reclaimed >= 40_000:
                         messages = sound(pruned)
                         if self._persist:
-                            self._db.replace_messages(self._tenant_id, self.session_id, messages)
+                            await asyncio.to_thread(self._db.replace_messages, self._tenant_id, self.session_id, messages)
                         self._journal.write("prune_context", reclaimed_chars=reclaimed)
                     else:
                         shorter = await self._condense(messages)
@@ -1812,7 +1859,8 @@ class StatelessAgentRunner:
         # alone nearly reach: that happened after almost every task, lost the earlier conversation with no notes, and
         # could cut between a step and its result, after which every message was refused.
         if self._persist and self.context_tokens > self._condense_above and not self._stopped:
-            await self._condense(sound(self._db.load_messages(self._tenant_id, self.session_id, limit=100_000)))
+            loaded_end = await asyncio.to_thread(self._db.load_messages, self._tenant_id, self.session_id, limit=100_000)
+            await self._condense(sound(loaded_end))
 
         status = "stopped" if self._stopped else (limit_hit or "done")
         if status == "done" and recalled_lessons and not had_tool_error and self._reflexion is not None:

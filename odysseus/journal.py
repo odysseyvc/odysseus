@@ -98,12 +98,19 @@ class Journal:
             print(f"odysseus {kind} {shown}".rstrip(), flush=True)
 
     def read_tail(self, limit: int = 1000) -> list[dict[str, Any]]:
-        """Recent records from an in-memory ring buffer, avoiding repeated full-file scans on the event loop."""
+        """Recent records from an in-memory ring buffer, avoiding full-file scans on cold load."""
         with self._lock:
             if not self._tail_loaded:
                 self._tail.clear()
                 if self.path.exists():
-                    for line in self.path.read_text(encoding="utf-8").splitlines():
+                    tail_bytes = 512 * 1024
+                    size = self.path.stat().st_size
+                    with self.path.open("rb") as f:
+                        if size > tail_bytes:
+                            f.seek(size - tail_bytes)
+                            f.readline()  # discard partial first line after seek
+                        raw_lines = f.read().decode("utf-8", errors="replace").splitlines()
+                    for line in raw_lines:
                         try:
                             rec = json.loads(line)
                             if isinstance(rec, dict):
