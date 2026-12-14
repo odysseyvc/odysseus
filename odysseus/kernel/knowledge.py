@@ -157,10 +157,18 @@ class KnowledgeGraph:
                 ).fetchall()
         edges = [dict(r) for r in rows]
         if len(edges) < limit:
-            # Supplement with hybrid semantic + FTS5 recall from UnifiedDB
+            # Supplement with hybrid semantic + FTS5 recall from UnifiedDB, excluding superseded edges when include_history=False
             seen_ids = {e["id"] for e in edges}
+            superseded_ids: set[str] = set()
+            if not include_history:
+                with self._db._lock:
+                    sup_rows = self._db._conn.execute(
+                        "SELECT id FROM kg_edges WHERE tenant_id = ? AND valid_until != ''",
+                        (self._tid,),
+                    ).fetchall()
+                superseded_ids = {r["id"] for r in sup_rows}
             for hit in self._db.search_memory(self._tid, entity_or_query, limit=limit):
-                if hit["id"] not in seen_ids:
+                if hit["id"] not in seen_ids and hit["id"] not in superseded_ids:
                     edges.append({"id": hit["id"], "subject": hit["kind"], "predicate": "note", "object": hit["text"], "valid_from": hit["updated_at"], "valid_until": ""})
                     seen_ids.add(hit["id"])
         return edges[:limit]

@@ -71,7 +71,10 @@ class MistralVoice:
 
 def speakable(text: str, most: int = SPEAK_MAX) -> str:
     """The part of a reply worth saying aloud: plain sentences from its start, no links, no list marks, cut at a sentence."""
-    plain = re.sub(r"(?:https?://|www\.)\S+", "", str(text))
+    plain = re.sub(r"\[([^\]\n]+)\]\((?:https?://|www\.)[^)\s]+\)", r"\1", str(text))
+    plain = re.sub(r"\(\s*(?:https?://|www\.)[^)\s]+\s*\)", "", plain)
+    plain = re.sub(r"(?:https?://|www\.)\S+", "", plain)
+    plain = re.sub(r"\(\s*\)", "", plain)
     plain = re.sub(r"(?m)^\s*(?:[-*•]|\d+[.)])\s+", "", plain)
     plain = " ".join(re.sub(r"[*_`#>|]", "", plain).split())
     if len(plain) <= most:

@@ -1542,7 +1542,9 @@ async def main() -> int:
     except Exception:
         pass
     try:
-        # Long polling: the bot asks Telegram for messages, so no public address is needed.
+        # Populate Telegram's slash command menu and start long polling.
+        from .telegram import register_commands
+        await register_commands(bot)
         await dispatcher.start_polling(bot, allowed_updates=["message", "callback_query", "stopped_message_generation"])
     finally:
         parking.cancel()

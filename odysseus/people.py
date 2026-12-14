@@ -552,25 +552,31 @@ class House:
         if user_id in self._rebuilding:
             await chat.send("One moment: I am picking up what you just connected. Send that again in a few seconds.")
             return
+        cmd_parts = stripped.split()
+        cmd0 = cmd_parts[0].lower().split("@", 1)[0] if cmd_parts and cmd_parts[0].startswith("/") else ""
+        cmd_norm = f"{cmd0} {' '.join(cmd_parts[1:])}".strip() if cmd0 else stripped
         if self._board is not None:
             desk = self._board.desk(user_id)
             if desk is not None and not desk.name and getattr(chat, "who", ""):
                 desk.name = clean_name(chat.who)        # the host never joined by a link, so their name is learned here
             # What colleagues' assistants may ask this person's: shown and changed by the person, in code. No model.
-            if stripped.lower().split()[:1] == ["/trust"]:
-                self._journal.write("command", name="/trust", user_id=user_id)
-                await chat.send(self._board.trust_command(user_id, stripped))
-                return
-            if stripped.lower().split()[:1] == ["/edit"]:
+            if cmd0 == "/trust":
+                is_tier_cmd = (len(cmd_parts) == 2 and cmd_parts[1] in ("1", "2", "3")
+                               and getattr(a.conversation, "onboarding", None) is not None)
+                if not is_tier_cmd:
+                    self._journal.write("command", name="/trust", user_id=user_id)
+                    await chat.send(self._board.trust_command(user_id, cmd_norm))
+                    return
+            if cmd0 == "/edit":
                 # Their own wording for an answer to a colleague's assistant (peers.py). It reaches no model.
                 self._journal.write("command", name="/edit", user_id=user_id)
-                await chat.send(await self._board.edit(user_id, stripped))
+                await chat.send(await self._board.edit(user_id, cmd_norm))
                 return
-        if stripped.lower().split()[:1] == ["/firm"]:
+        if cmd0 == "/firm":
             # A command for a group chat. Here it reaches no model, which would only guess at what it means.
             await chat.send(FIRM_HERE if user_id == self._host else "That is a command for the person who runs this assistant.")
             return
-        if stripped.lower().split()[:1] == ["/report"]:
+        if cmd0 == "/report":
             # "That last answer was wrong." The person's last exchange goes to the host, with what they add. It is the one
             # way anyone's words reach the host, and it happens only because the person sent this. No model is involved.
             from . import insight
@@ -580,17 +586,17 @@ class House:
                 return
             who = "the host" if user_id == self._host else (self._people.members.get(str(user_id), {}).get("name") or f"id {user_id}")
             signal = next((r for r in reversed(a.journal.read()[-200:]) if r.get("kind") == "signal"), None)
-            insight.file_report(Path(self._journal.path).parent, who, last[0], last[1], stripped[len("/report"):], signal)
+            insight.file_report(Path(self._journal.path).parent, who, last[0], last[1], cmd_norm[len("/report"):], signal)
             self._journal.write("report", by_host=user_id == self._host)
             await chat.send("Reported. Your last message and my reply to it" + ("" if user_id == self._host else " have gone to the person who runs this assistant")
                             + ", with what you wrote, so that it can be fixed. Nothing else of yours was sent.")
             if user_id != self._host:
                 await self._tell_host(f"{who} reported an answer as wrong. It is in reports.jsonl in the data folder; /insights shows the counts.")
             return
-        if user_id == self._host and stripped.startswith("/") and await self._hosting(stripped, chat):
+        if user_id == self._host and cmd0 and await self._hosting(cmd_norm, chat):
             return
         await a.conversation.handle(user_id, text, chat, **more)
-        if user_id == self._host and stripped.lower() in ("/start", "/help"):
+        if user_id == self._host and cmd0 in ("/start", "/help"):
             await chat.send(HOST_HELP)
 
     async def handle_file(self, user_id: int, *args: Any, **more: Any) -> None:

@@ -304,6 +304,10 @@ class Conversation:
         text = (text or "").strip()
         if not text:
             return
+        if text.startswith("/"):
+            _cmd_parts = text.split(None, 1)
+            _cmd_head = _cmd_parts[0].split("@", 1)[0]
+            text = f"{_cmd_head} {_cmd_parts[1]}" if len(_cmd_parts) > 1 else _cmd_head
         command = text.lower()
         if material is None and not background and not images and not command.startswith("/") and command not in STOP_WORDS:
             self._typed.append(text)        # the owner's own words, kept apart from everything code adds below
@@ -638,11 +642,12 @@ class Conversation:
             report = await self.onboarding.run_life_sweep_async()
             await chat.send(report.format_chat())
             return
-        if command == "/trust" or command.startswith("/trust "):
+        if command == "/trust" or command.startswith("/trust ") or command == "/tier" or command.startswith("/tier "):
             if self.onboarding is None:
                 await chat.send("Trust Ladder is not set up here yet.")
                 return
-            arg = text[len("/trust"):].strip()
+            _tparts = text.split(None, 1)
+            arg = _tparts[1].strip() if len(_tparts) > 1 else ""
             if arg:
                 try:
                     state = self.onboarding.update_profile(trust_tier=int(arg))
@@ -1808,6 +1813,13 @@ class Conversation:
         stream_redactor = redact_mod.StreamingRedactor()
         think_scrubber = redact_mod.StreamingThinkScrubber()
         flood_until = 0.0
+        typing_task: asyncio.Task[None] | None = None
+
+        def stop_typing() -> None:
+            nonlocal typing_task
+            if typing_task is not None:
+                typing_task.cancel()
+                typing_task = None
 
         async def on_text(text_so_far: str) -> None:
             nonlocal last_draft, flood_until
@@ -1819,6 +1831,8 @@ class Conversation:
             if redact_mod.has_partial_silence_prefix(clean) or redact_mod.is_silence_sentinel(clean):
                 return
             shown["words"] = shown["words"] or bool(clean.strip())
+            if shown["words"]:
+                stop_typing()
             shown["text"] = clean
             if now < flood_until or now - last_draft < DRAFT_INTERVAL_S:
                 return
@@ -1922,6 +1936,16 @@ class Conversation:
                 await chat.typing()                 # "typing..." at once, before the first call to the model has come back
             except Exception:
                 pass
+
+            async def _keep_typing() -> None:
+                try:
+                    while True:
+                        await asyncio.sleep(4.5)
+                        await chat.typing()
+                except (asyncio.CancelledError, Exception):
+                    pass
+
+            typing_task = asyncio.create_task(_keep_typing())
         try:
             if bg:
                 await runner.forget_session()       # each job in the background starts clean
@@ -1935,6 +1959,7 @@ class Conversation:
                 trace.__exit__(None, None, None)
             raise
         finally:
+            stop_typing()
             stop_timer()                         # no line about a call may arrive after the task has ended
             if self._gate is not None:
                 if hasattr(self._gate, "end_task"):
@@ -2074,7 +2099,7 @@ class Conversation:
             handed_off_file = False
             if len(parts) > 4 and hasattr(chat, "send_file") and not self._stopping:
                 try:
-                    await chat.send_file(body.encode("utf-8"), "reply.md", caption="Full reply attached as reply.md.")
+                    await chat.send_file("reply.md", body.encode("utf-8"), caption="Full reply attached as reply.md.")
                     sent = 1
                     handed_off_file = True
                 except Exception:

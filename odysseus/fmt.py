@@ -306,7 +306,11 @@ def settle(text: str) -> str:
                 return
 
     _strip_last_unpaired("**")
+    _strip_last_unpaired("~~")
     _strip_last_unpaired("`")
+    last_idx = len(segs) - 1 if (len(segs) - 1) % 2 == 0 else len(segs) - 2
+    if last_idx >= 0:
+        segs[last_idx] = re.sub(r"\[([^\]\n]*)\]\([^)\n]*$", r"\1", segs[last_idx])
     return "".join(segs)
 
 
