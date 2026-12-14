@@ -113,7 +113,7 @@ from .ocr import LocalFirstOcr, MistralOcr
 from .pages import make_page_reader
 from .people import House, People
 from .review import OUTGOING, anthropic_call, make_escalator, make_judge, make_second_reader
-from .routines import make_routine_runner, make_triage_runner
+from .routines import OutageAlerter, make_routine_runner, make_triage_runner
 from .schedule import Scheduler, ScheduleStore
 from .telegram import TelegramChat, build_dispatcher
 from .tools import empty_server, make_gate, make_tool_server
@@ -1028,11 +1028,13 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     conversation.group_firewall = group_firewall_bridge
     conversation.rules = rules
 
+    small_model = settings.fast_model or "claude-haiku-5-5"
+
     async def small_pick(system: str, text: str) -> tuple[str, float]:
         # One plain call to the small model for the reaction on a message (react.py): a few tokens back.
         from .agent import estimate_usd
-        said, usage = await second_call(settings.background_model, system, text, 200)
-        return said, estimate_usd(settings.background_model, usage)
+        said, usage = await second_call(small_model, system, text, 200)
+        return said, estimate_usd(small_model, usage)
     conversation.small = small_pick
     if inbox is not None:
         me.tasks.append(asyncio.create_task(inbox.run_forever()))
@@ -1043,8 +1045,8 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
         async def small_reader(system: str, text: str) -> tuple[str, float]:
             # One plain call to the small model, with no tools: it reads one message and says what it found (apps.mail_each).
             from .agent import estimate_usd
-            said, usage = await second_call(settings.background_model, system, text, 6000)      # a long review names many people
-            return said, estimate_usd(settings.background_model, usage)
+            said, usage = await second_call(small_model, system, text, 6000)      # a long review names many people
+            return said, estimate_usd(small_model, usage)
         apps.small = small_reader
         apps.keep = lambda data, name, mime, text, origin: conversation._keep(data, name, mime, len(data), "", text, source="mail", origin=origin)
     if attio is not None:
@@ -1121,6 +1123,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
         shared.wa = line_with_a_number(vobiz, whatsapp) or by_whatsapp
     on_whatsapp = by_whatsapp is not None and settings.notify_on == "whatsapp"
     notify = me.notify = by_whatsapp.chat() if on_whatsapp else telegram
+    outage_alerter = OutageAlerter(notify.send, journal)
     # Optional: iMessage as a third channel, through Linq (linq.py). It only answers: reminders stay where they are.
     # A question it cannot put as a poll is asked and answered in words (typed.py).
     imessage = None
@@ -1146,7 +1149,8 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                                                                            services=services, portfolio=portfolio, reviewer=reviewer,
                                                                            own_files=routine_files, vouch=vouch, browser=browser),
                                       memory, now, with_apps=apps is not None, services=services, attio=attio, extra_tools=reads_too,
-                                      own_files=routine_files, vouch=vouch, browser=browser, db=shared_db, tracing=tracing)
+                                      own_files=routine_files, vouch=vouch, browser=browser, db=shared_db, tracing=tracing,
+                                      on_outage=outage_alerter.notify)
     scheduler = Scheduler(schedule, notify, journal, ledger, settings.daily_usd,
                           run_routine, now=now, on_delivered=conversation.record_delivery,
                           fallback=telegram if on_whatsapp else None, history_file=settings.data_dir / "routine_history.json",     # WhatsApp refuses messages outside its 24-hour window
@@ -1162,7 +1166,8 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
         brief_runner = make_routine_runner(settings, journal, make_tool_server(search, journal, memory, read_only=True, apps=apps, attio=attio,
                                                                                 services=services, own_files=brief_files),
                                            memory, now, with_apps=True, services=services, attio=attio, model=settings.model,
-                                           program_tasks=True, own_files=brief_files, db=shared_db, tracing=tracing)
+                                           program_tasks=True, own_files=brief_files, db=shared_db, tracing=tracing,
+                                           on_outage=outage_alerter.notify)
         briefer = Briefer(apps.events_between, brief_runner, notify.send, journal, ledger, settings.daily_usd, now=now,
                           state_file=settings.data_dir / "briefed.json", search=make_search_handler(search, journal), taint=gate.taint,
                           on_delivered=conversation.record_delivery,
@@ -1173,7 +1178,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     watcher = triage = None
     if watches is not None:
         # Its own read-only agent, so that a check of an incoming email never waits behind a routine or the conversation.
-        triage = make_triage_runner(settings, journal, make_tool_server(search, journal, memory, read_only=True, apps=apps, mail_only=True), now, db=shared_db, tracing=tracing)
+        triage = make_triage_runner(settings, journal, make_tool_server(search, journal, memory, read_only=True, apps=apps, mail_only=True), now, db=shared_db, tracing=tracing, on_outage=outage_alerter.notify)
         # Mail that needs the owner soon, noticed without a watch (urgent.py): one more fixed question in the same check.
         # What it keeps for later goes into the evening's message (owed.py).
         from .urgent import Urgent
@@ -1300,7 +1305,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     # Opt-in VC pack background loops (`ODYSSEUS_PACKS=vc`): passwatch, checkins, capture, pipeline, portfolio updates.
     watch_runner = None
     if vc_on and decisions is not None:
-        watch_runner = make_routine_runner(settings, journal, make_tool_server(search, journal, memory, read_only=True, include_round_maths=False), memory, now, program_tasks=True, db=shared_db, tracing=tracing)
+        watch_runner = make_routine_runner(settings, journal, make_tool_server(search, journal, memory, read_only=True, include_round_maths=False), memory, now, program_tasks=True, db=shared_db, tracing=tracing, on_outage=outage_alerter.notify)
         passwatch = PassWatch(decisions, watch_runner, notify.send, journal, ledger, settings.daily_usd, now=now,
                               state_file=settings.data_dir / "passwatch.json", on_delivered=conversation.record_delivery)
         me.tasks.append(asyncio.create_task(passwatch.run_forever()))

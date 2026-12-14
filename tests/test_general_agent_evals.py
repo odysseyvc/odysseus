@@ -124,6 +124,6 @@ def test_group_firewall_bridge_house_and_conversation_choices(tmp_path: Path):
 
 def test_general_agent_eval_suite_passes_10_of_10():
     results = ga_evals.run_all()
-    assert len(results) == 10
+    assert len(results) == 13
     failures = [f"{r.id}: {r.detail}" for r in results if not r.passed]
     assert not failures, "\n".join(failures)

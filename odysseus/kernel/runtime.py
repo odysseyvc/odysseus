@@ -1044,6 +1044,20 @@ def extract_tool_map(tool_source: Any) -> tuple[list[dict[str, Any]], dict[str, 
     return schemas, handlers
 
 
+def _inline_recovery_hint(tool_name: str, error_text: str) -> str:
+    """Deterministic first-try recovery hints for recurring live tool failure modes."""
+    low = (error_text or "").lower()
+    if "credits depleted" in low or "payment required" in low or ("402" in low and ("credit" in low or "billing" in low)):
+        return "This external service's API credits are depleted. Do not retry it; tell the owner directly."
+    if "does not correspond to a google sheets" in low or "not a spreadsheet" in low:
+        return "This Drive file is not a native Google Sheet (likely Excel/PDF/Doc). Check its file type or inspect it via files/run_code instead."
+    if tool_name == "run_code" and "filenotfounderror" in low:
+        return "File not found in sandbox. Pass kept file IDs via the 'files' parameter or verify paths before reading."
+    if "sign-in has lapsed" in low or "connected again" in low:
+        return "Connector sign-in has lapsed. Do not retry; tell the owner to reconnect via /apps."
+    return ""
+
+
 class _NoopSpan:
     def finish(self, **_: Any) -> None:
         return None
@@ -1812,6 +1826,10 @@ class StatelessAgentRunner:
                         continue
                     had_tool_error = True
                     tool_failures[tc.name] = tool_failures.get(tc.name, 0) + 1
+                    hint = _inline_recovery_hint(tc.name, res_text)
+                    if hint and "[Recovery hint:" not in res_text:
+                        res_text = res_text + f"\n[Recovery hint: {hint}]"
+                        r["content"] = res_text
                     if self._reflexion is not None:
                         rec = self._reflexion.record_tool_failure(tc.name, tc.arguments, res_text)
                         if rec and (tool_failures[tc.name] >= 2 or int(rec.get("hits", 1)) >= 2):

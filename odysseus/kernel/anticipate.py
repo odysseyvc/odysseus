@@ -80,6 +80,8 @@ class AnticipationEngine:
         self._daily_cap = max(1, int(daily_cap))
         self._quiet_hours = quiet_hours
         self._now = now
+        self._suppressed_recent: dict[tuple[str, str], datetime] = {}
+        self._suppress_dedup_hours: float = 6.0
         with self._db._lock:
             self._db._conn.executescript(ANTICIPATE_SCHEMA_SQL)
             self._db._conn.commit()
@@ -232,6 +234,22 @@ class AnticipationEngine:
         elif urg < threshold:
             suppress_reason = f"below_threshold({urg:.2f}<{threshold:.2f})"
 
+        if suppress_reason and fp:
+            now_dt = self._now()
+            last_sup = self._suppressed_recent.get((fp, suppress_reason))
+            if last_sup is not None and (now_dt - last_sup) < timedelta(hours=self._suppress_dedup_hours):
+                return {
+                    "id": "",
+                    "category": cat,
+                    "urgency": urg,
+                    "threshold": threshold,
+                    "title": title[:160],
+                    "summary": summary[:500],
+                    "suggested_steps": suggested_steps or [],
+                    "status": "suppressed",
+                    "suppress_reason": suppress_reason,
+                }
+
         pid = "ant_" + secrets.token_hex(4)
         ts = self._stamp()
         status = "suppressed" if suppress_reason else "pending"
@@ -244,6 +262,10 @@ class AnticipationEngine:
             self._db._conn.commit()
         if status == "pending" and fp:
             self.mark_seen(fp, pid, cooldown_hours=cooldown_hours)
+        elif suppress_reason and fp:
+            self._suppressed_recent[(fp, suppress_reason)] = self._now()
+            while len(self._suppressed_recent) > 512:
+                self._suppressed_recent.pop(next(iter(self._suppressed_recent)))
         self._journal.write("anticipation", id=pid, category=cat, urgency=urg, status=status, reason=suppress_reason)
         return {
             "id": pid,
@@ -284,6 +306,9 @@ class AnticipationEngine:
             )
             self._db._conn.commit()
         new_thresh = self.category_threshold(cat)
+        now_dt = self._now()
+        cutoff = now_dt - timedelta(hours=self._suppress_dedup_hours)
+        self._suppressed_recent = {k: v for k, v in self._suppressed_recent.items() if v > cutoff}
         self._journal.write("anticipation_feedback", id=proposal_id, category=cat, verdict=v, new_threshold=new_thresh)
         return {"id": proposal_id, "category": cat, "verdict": v, "new_threshold": new_thresh}
 

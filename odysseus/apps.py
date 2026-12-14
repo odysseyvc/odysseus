@@ -76,7 +76,7 @@ _ID_KEYS = ("messageId", "message_id", "threadId", "thread_id", "id", "eventId",
 # main model is handed the extracts and a count, written by code, of what was read. What gets read is code's decision.
 EACH_MOST = 80              # messages gone through in one call
 EACH_DEFAULT = 40
-EACH_AT_ONCE = 6            # read at the same time
+EACH_AT_ONCE = 12           # read at the same time
 EACH_BODY = 60000           # characters of one message given to the small reader; a longer one is said to be cut
 EACH_EXTRACT = 8000         # characters kept of what it pulls from one message
 EACH_PART = 45000           # characters of extracts handed over at a time: eighty long reviews came to three times this
@@ -630,8 +630,11 @@ class Apps:
         self._each: dict[Any, tuple[float, str, list[str]]] = {}     # the last few readings of many messages, kept for their later parts
         self._shown: dict[Any, frozenset[str]] = {}      # the messages the owner was last shown for a search to be archived, by search and account
         self._wrote: set[tuple[str, str]] = set()        # addresses the owner's own mail shows they have written to, or that are on a thread
-        self.events_cache_ttl_s: float = 300.0           # covering-window TTL cache for code-driven events_between polling
+        self.events_cache_ttl_s: float = 900.0           # covering-window TTL cache for code-driven events_between polling
         self._events_cache: dict[str, list[tuple[float, datetime, datetime, list[dict[str, Any]]]]] = {}
+        self.mail_cache_ttl_s: float = 240.0             # TTL cache for background non-verbose messages_for_code scans
+        self._mail_cache: dict[tuple[str, str, int, bool], tuple[float, list[dict[str, Any]]]] = {}
+        self._thread_to_msg: dict[str, str] = {}         # maps Gmail threadId -> messageId for mail_read fallback
 
     # --- archiving everything a search matches (tidy.py) ---------------------------------------------------------
     @staticmethod
@@ -993,12 +996,39 @@ class Apps:
             self._address = str((data or {}).get("emailAddress") or "").strip().lower() if isinstance(data, dict) else ""
         return self._address
 
-    async def messages_for_code(self, query: str, limit: int = 5) -> list[dict[str, Any]]:
+    def _remember_messages(self, data: Any) -> None:
+        raw = _unwrap(data)
+        items = raw if isinstance(raw, list) else _first(raw, "messages", "emails", default=[]) if isinstance(raw, dict) else []
+        for m in items if isinstance(items, list) else ():
+            if not isinstance(m, dict):
+                continue
+            tid = str(m.get("threadId") or m.get("thread_id") or "").strip()
+            mid = str(m.get("messageId") or m.get("message_id") or m.get("id") or "").strip()
+            if tid and mid and tid != mid:
+                self._thread_to_msg[tid] = mid
+        while len(self._thread_to_msg) > 500:
+            self._thread_to_msg.pop(next(iter(self._thread_to_msg)))
+
+    async def messages_for_code(self, query: str, limit: int = 5, *, verbose: bool = True) -> list[dict[str, Any]]:
         """Messages as the service gives them, with nothing removed. For code only (deckview.py reads one kind of link
         from one sender); what the model is shown of mail goes through mail_search and mail_read, which remove such links."""
-        data = _unwrap(await self._call("mail_for_code", "GMAIL_FETCH_EMAILS", {"query": query, "max_results": limit, "verbose": True}))
-        items = data if isinstance(data, list) else _first(data, "messages", default=[]) if isinstance(data, dict) else []
-        return [m for m in items if isinstance(m, dict)]
+        acct = _ACCOUNT.get() or ""
+        ttl = float(getattr(self, "mail_cache_ttl_s", 0.0) or 0.0)
+        cache_key = (acct, str(query), int(limit), bool(verbose))
+        now_m = time.monotonic()
+        if not verbose and ttl > 0:
+            cached = self._mail_cache.get(cache_key)
+            if cached is not None and (now_m - cached[0]) <= ttl:
+                return [dict(m) for m in cached[1]]
+        data = _unwrap(await self._call("mail_for_code", "GMAIL_FETCH_EMAILS", {"query": query, "max_results": limit, "verbose": bool(verbose)}))
+        self._remember_messages(data)
+        items = data if isinstance(data, list) else _first(data, "messages", "emails", default=[]) if isinstance(data, dict) else []
+        out = [m for m in items if isinstance(m, dict)]
+        if not verbose and ttl > 0:
+            self._mail_cache[cache_key] = (time.monotonic(), [dict(m) for m in out])
+            while len(self._mail_cache) > 32:
+                self._mail_cache.pop(next(iter(self._mail_cache)))
+        return out
 
     async def send_for_code(self, to: str, subject: str, body: str) -> None:
         """Send one email whose every word the program wrote. For code only (checkins.py: a reminder the owner approved
@@ -1079,12 +1109,12 @@ class Apps:
                     return [dict(e) for e in cached_items if self._event_overlaps(e, start, end)]
         data = await self._call("calendar_list", "GOOGLECALENDAR_EVENTS_LIST", {
             "calendarId": "primary", "timeMin": self._rfc3339(start), "timeMax": self._rfc3339(end),
-            "singleEvents": True, "orderBy": "startTime", "maxResults": 20})
+            "singleEvents": True, "orderBy": "startTime", "maxResults": 50})
         self._remember_events(data)
         data = _unwrap(data)
         items = data if isinstance(data, list) else _first(data, "items", "events", default=[]) if isinstance(data, dict) else []
         out = [e for e in items if isinstance(e, dict)]
-        if ttl > 0 and len(out) < 20:
+        if ttl > 0 and len(out) < 50:
             bucket = [ent for ent in self._events_cache.get(acct, []) if now_m - ent[0] <= ttl]
             bucket.append((time.monotonic(), start, end, [dict(e) for e in out]))
             self._events_cache[acct] = bucket[-8:]
@@ -1109,6 +1139,7 @@ class Apps:
         async def mail_search(a):
             n = max(1, min(int(a.get("max_results") or 10), 25))
             data = await self._call("mail_search", "GMAIL_FETCH_EMAILS", {"query": str(a.get("query", "")), "max_results": n, "verbose": False})
+            self._remember_messages(data)
             text = format_messages(data)
             if text.count("\nSubject: ") >= n:
                 # Say so when the list may be cut short, so that "all of them" is not claimed from a partial list.
@@ -1148,9 +1179,18 @@ class Apps:
             return MAIL_NOTE + "\n\n" + self._seen(text)
 
         async def mail_read(a):
-            if not str(a.get("message_id", "")).strip():
+            mid = str(a.get("message_id", "")).strip()
+            if not mid:
                 raise AppError("mail_read needs a message_id from mail_search.")
-            data = await self._call("mail_read", "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", {"message_id": str(a["message_id"]).strip(), "format": "full"})
+            try:
+                data = await self._call("mail_read", "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", {"message_id": mid, "format": "full"})
+            except AppError as exc:
+                low = str(exc).lower()
+                fallback_mid = self._thread_to_msg.get(mid)
+                if fallback_mid and fallback_mid != mid and ("404" in low or "not found" in low):
+                    data = await self._call("mail_read", "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", {"message_id": fallback_mid, "format": "full"})
+                else:
+                    raise
             try:
                 part = int(a.get("part") or 1)
             except (TypeError, ValueError):
@@ -1274,6 +1314,7 @@ class Apps:
             if cc:
                 args["cc"] = cc
             await self._call("mail_send", "GMAIL_SEND_EMAIL", args)
+            self._mail_cache.clear()
             self._pending.append(f"sent to {', '.join(to)}: {_clip(a.get('subject', '') or '(no subject)', 80)}")
             return "Sent."
 
@@ -1284,6 +1325,7 @@ class Apps:
             if to[1:]:
                 args["extra_recipients"] = to[1:]
             await self._call("mail_reply", "GMAIL_REPLY_TO_THREAD", args)
+            self._mail_cache.clear()
             self._pending.append(f"replied to {', '.join(to)}")
             return "Sent."
 
@@ -1377,6 +1419,7 @@ class Apps:
             if not message_id:
                 raise AppError("mail_archive needs a message_id from mail_search.")
             await self._call("mail_archive", "GMAIL_ADD_LABEL_TO_EMAIL", {"message_id": message_id, "remove_label_ids": ["INBOX"]})
+            self._mail_cache.clear()
             self._pending.append("archived a message")       # its id means nothing to the owner; several are counted in the record
             return "Archived: it is out of the inbox and still in All Mail."
 
@@ -1415,6 +1458,7 @@ class Apps:
                                    f"been archived, and the {len(ids) - at - len(group)} after them were not attempted. Nothing was tried again. "
                                    "Tell the owner how many were archived, and search the inbox to see what is left before doing anything more.")
             self._journal.write("tool", name="mail_archive_all", ok=True, matched=len(ids), archived=done, shown=len(shown))
+            self._mail_cache.clear()
             if done:
                 self._pending.append(f"archived {done} message{'s' if done != 1 else ''} matching {query!r}")
             return (f"[Written by the program] Archived {done} message{'s' if done != 1 else ''} matching {query!r}: out of the inbox, and still in All Mail. "

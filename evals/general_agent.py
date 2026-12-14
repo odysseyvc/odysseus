@@ -21,6 +21,7 @@ import tempfile
 import time
 from typing import Any, Callable
 
+from odysseus.apps import AppError, Apps
 from odysseus.config import Settings
 from odysseus.files import Shelf
 from odysseus.gate import ALLOW, ASK, Gate
@@ -32,10 +33,13 @@ from odysseus.kernel.bundles import ActionBundleEngine
 from odysseus.kernel.db import UnifiedDB
 from odysseus.kernel.group_firewall import GroupFirewallBridge
 from odysseus.kernel.knowledge import KnowledgeGraph
+from odysseus.kernel.onboarding import collect_live_signals
 from odysseus.kernel.proactive import ProactiveDaemon
 from odysseus.kernel.reflexion import ReflexionStore
 from odysseus.kernel.router import IntentToolRouter
 from odysseus.kernel.runtime import LLMResponse, StatelessAgentRunner, ToolCall
+from odysseus.memory import MemoryStore
+from odysseus.routines import OutageAlerter, make_routine_runner
 from odysseus.taint import Taint
 
 
@@ -354,6 +358,169 @@ def _eval_router_precision_and_zero_legacy_browse() -> str:
     return f"Routed {len(scoped)}/21 tools cleanly with web_session_* active and legacy browse suppressed"
 
 
+def _eval_mail_read_thread_id_autorecovery(tmp: Path) -> str:
+    class _MailBackend:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict[str, Any]]] = []
+
+        def execute(self, slug: str, arguments: dict[str, Any]) -> Any:
+            self.calls.append((slug, dict(arguments)))
+            if slug == "GMAIL_FETCH_EMAILS":
+                return {
+                    "messages": [{
+                        "messageId": "msg_real_101",
+                        "threadId": "thr_999",
+                        "sender": "Alice <alice@example.com>",
+                        "subject": "Urgent: Contract revision",
+                        "messageTimestamp": datetime(2026, 12, 14, 10, 0).isoformat() + "Z",
+                        "messageText": "Need confirmation before 5pm.",
+                    }]
+                }
+            if slug == "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID":
+                if arguments.get("message_id") == "thr_999":
+                    raise AppError('{"error":{"code":404,"message":"Requested entity was not found."}}')
+                if arguments.get("message_id") == "msg_real_101":
+                    return {
+                        "messageId": "msg_real_101",
+                        "threadId": "thr_999",
+                        "sender": "Alice <alice@example.com>",
+                        "subject": "Urgent: Contract revision",
+                        "messageText": "Please sign by 5pm today.",
+                    }
+            if slug == "GOOGLECALENDAR_EVENTS_LIST":
+                return {"items": []}
+            return {}
+
+        def connected(self) -> dict[str, bool]:
+            return {"gmail": True, "googlecalendar": True}
+
+        def connect_link(self, toolkit: str) -> str:
+            return f"https://connect.example/{toolkit}"
+
+    j = Journal(tmp / "j11.jsonl")
+    apps = Apps(_MailBackend(), j, now=lambda: datetime(2026, 12, 14, 15, 0), tz="Asia/Kolkata")
+    db = UnifiedDB(tmp / "d11.sqlite")
+    try:
+        async def _run() -> str:
+            signals = await collect_live_signals(apps, now=lambda: datetime(2026, 12, 14, 15, 0))
+            assert signals["threads"][0]["message_id"] == "msg_real_101"
+            out = await apps.handlers()["mail_read"]({"message_id": "thr_999"})
+            assert not out.get("is_error") and "Please sign by 5pm today." in out["content"][0]["text"]
+            return out["content"][0]["text"]
+
+        asyncio.run(_run())
+    finally:
+        db.close()
+    return "Resolved threadId -> messageId cleanly on first mail_read call without 404 retry thrashing"
+
+
+def _eval_proactive_billing_outage_alerter(tmp: Path) -> str:
+    j = Journal(tmp / "j12.jsonl")
+    db = UnifiedDB(tmp / "d12.sqlite")
+    try:
+        alerts: list[str] = []
+        now_t = [1000.0]
+
+        async def _send(msg: str) -> None:
+            alerts.append(msg)
+
+        alerter = OutageAlerter(_send, j, cooldown_s=43200.0, clock=lambda: now_t[0])
+
+        class _BillingProv:
+            async def complete(self, **_kw: Any) -> LLMResponse:
+                raise RuntimeError('Anthropic stream HTTP 400: {"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low"}}')
+
+        from claude_agent_sdk import ClaudeSDKClient
+        import odysseus.routines as routines_mod
+
+        s_stateless = Settings(
+            telegram_token="t", owner_id=1, exa_api_key="e", anthropic_api_key="k",
+            data_dir=tmp, model="claude-sonnet-5-5", background_model="claude-haiku-5-5",
+            runtime="stateless",
+        )
+        orig_make_bg = routines_mod._make_bg_runner
+
+        def _stub_bg(*args: Any, **kwargs: Any):
+            r = StatelessAgentRunner(
+                s_stateless, j, args[2], model=kwargs["model"], system_prompt=kwargs["system_prompt"],
+                persist=False, db=db, allowed_tools=kwargs["allowed_tools"], provider=_BillingProv(),
+            )
+            return r
+
+        routines_mod._make_bg_runner = _stub_bg  # type: ignore[assignment]
+        try:
+            run_r = make_routine_runner(
+                s_stateless, j, [], MemoryStore(tmp / "mem12"),
+                client_factory=ClaudeSDKClient, db=db, on_outage=alerter.notify,
+            )
+
+            async def _run() -> None:
+                st1, _txt1, _c1 = await run_r("check inbox")
+                st2, _txt2, _c2 = await run_r("check inbox")
+                assert st1 == "error" and st2 == "error"
+                assert len(alerts) == 1 and "credit balance is depleted" in alerts[0]
+                now_t[0] += 43205.0
+                await run_r("check inbox")
+                assert len(alerts) == 2
+
+            asyncio.run(_run())
+        finally:
+            routines_mod._make_bg_runner = orig_make_bg  # type: ignore[assignment]
+    finally:
+        db.close()
+    return "Sent single throttled outage alert on billing failure and prevented 3-day silent failures"
+
+
+def _eval_anticipation_dedup_and_gmail_quota_safety(tmp: Path) -> str:
+    j = Journal(tmp / "j13.jsonl")
+    db = UnifiedDB(tmp / "d13.sqlite")
+    try:
+        clock_dt = [datetime(2026, 12, 14, 1, 0)]  # quiet hours (23-07)
+        ant = AnticipationEngine(db, "1", j, daily_cap=5, quiet_hours=(23, 7), now=lambda: clock_dt[0])
+        for _ in range(8):
+            res = ant.evaluate_signal(
+                "mail",
+                "Reply needed: Alice",
+                "Waiting 12h",
+                urgency=0.80,
+                fingerprint="mail:thr_1",
+            )
+            assert res["status"] == "suppressed" and res["suppress_reason"] == "quiet_hours"
+
+        ant_rows = [r for r in j.read() if r.get("kind") == "anticipation"]
+        assert len(ant_rows) == 1, f"expected 1 deduplicated journal row, got {len(ant_rows)}"
+
+        class _QuotaBackend:
+            def __init__(self) -> None:
+                self.mail_calls: list[dict[str, Any]] = []
+
+            def execute(self, slug: str, arguments: dict[str, Any]) -> Any:
+                if slug == "GMAIL_FETCH_EMAILS":
+                    self.mail_calls.append(dict(arguments))
+                    assert arguments.get("verbose") is False
+                    return {"messages": []}
+                return {"items": []}
+
+            def connected(self) -> dict[str, bool]:
+                return {"gmail": True, "googlecalendar": True}
+
+            def connect_link(self, toolkit: str) -> str:
+                return f"https://connect.example/{toolkit}"
+
+        qb = _QuotaBackend()
+        apps = Apps(qb, j, now=lambda: clock_dt[0], tz="Asia/Kolkata")
+
+        async def _run() -> None:
+            await collect_live_signals(apps, now=lambda: clock_dt[0])
+            await collect_live_signals(apps, now=lambda: clock_dt[0])
+            assert len(qb.mail_calls) == 1
+
+        asyncio.run(_run())
+    finally:
+        db.close()
+    return "Deduplicated suppressed anticipation writes (8->1) and kept background mail fetches verbose=False + cached"
+
+
 def run_all() -> list[GeneralScenarioResult]:
     cases: list[tuple[str, Callable[[Path], str] | Callable[[], str], bool]] = [
         ("ga_01_calendar_clash_negotiation", _eval_calendar_clash_negotiation, True),
@@ -366,6 +533,9 @@ def run_all() -> list[GeneralScenarioResult]:
         ("ga_08_multi_turn_memory_superseding", _eval_temporal_memory_superseding, True),
         ("ga_09_multiday_goal_wake_and_dag", _eval_multiday_goal_wake_and_dag, True),
         ("ga_10_router_precision_and_zero_legacy_browse", _eval_router_precision_and_zero_legacy_browse, False),
+        ("ga_11_mail_read_thread_id_autorecovery", _eval_mail_read_thread_id_autorecovery, True),
+        ("ga_12_proactive_billing_outage_alerter", _eval_proactive_billing_outage_alerter, True),
+        ("ga_13_anticipation_dedup_and_gmail_quota_safety", _eval_anticipation_dedup_and_gmail_quota_safety, True),
     ]
     results: list[GeneralScenarioResult] = []
     for cid, fn, needs_tmp in cases:

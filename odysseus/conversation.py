@@ -1788,6 +1788,8 @@ class Conversation:
                 stop_timer()
                 waiting["timer"] = asyncio.create_task(long_call())      # for a call that turns out to be long (LONG_CALL_S)
             if shown["words"] or line == shown["step"]:
+                if not shown["words"] and line == shown["step"]:
+                    waiting["seen"] = True
                 return
             first, shown["step"] = not shown["step"], line
             try:

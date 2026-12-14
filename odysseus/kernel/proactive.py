@@ -220,7 +220,9 @@ class ProactiveDaemon:
             if not is_urgent and age_h < 4:
                 continue
             urg = 0.84 if is_urgent else 0.76
-            tid_key = str(t.get("id") or _slug(subj))
+            tid_key = str(t.get("thread_id") or t.get("id") or _slug(subj))
+            msg_ref = str(t.get("message_id") or t.get("id") or "")
+            ref_hint = f"message_id={t['message_id']}" if t.get("message_id") else f"id={msg_ref}"
             candidates.append({
                 "category": "mail",
                 "urgency": urg,
@@ -229,7 +231,7 @@ class ProactiveDaemon:
                 "title": f"Reply needed: {sender[:30]}",
                 "summary": f"{subj[:85]} ({age_h}h waiting)",
                 "action_prompt": (
-                    f"Read the email thread '{subj}' from {sender} (id={t.get('id', '')}) and draft a crisp reply for my approval before sending."
+                    f"Read the email thread '{subj}' from {sender} ({ref_hint}) and draft a crisp reply for my approval before sending."
                 ),
             })
 

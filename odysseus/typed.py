@@ -33,8 +33,9 @@ def how(thread: bool) -> str:
 
 
 class TypedAnswers:
-    def __init__(self, clock: Callable[[], float] = time.time):
+    def __init__(self, clock: Callable[[], float] = time.time, wait_s: float = WAIT_S):
         self._clock = clock
+        self._wait_s = max(1.0, float(wait_s))
         self._waiting: list[tuple[str, bool, str, float]] = []      # approval id, thread offered, the question's first words, when asked
 
     def asked(self, approval_id: str, thread: bool, question: str) -> None:
@@ -44,7 +45,7 @@ class TypedAnswers:
 
     def answer(self, text: str) -> tuple[str, str, str] | None:
         """(approval id, "y" / "n" / "t", the question's first words) if this message answers a waiting question."""
-        self._waiting = [w for w in self._waiting if self._clock() - w[3] < WAIT_S]
+        self._waiting = [w for w in self._waiting if self._clock() - w[3] < self._wait_s]
         word = (text or "").strip().rstrip(".!").strip().lower()
         if not self._waiting or word not in YES | NO | THREAD:
             return None
@@ -56,7 +57,7 @@ class TypedAnswers:
 
     def pending_hint(self, text: str) -> str | None:
         """If an approval is waiting and the owner sent extra words like 'Yes for Tara', clarify without approving."""
-        self._waiting = [w for w in self._waiting if self._clock() - w[3] < WAIT_S]
+        self._waiting = [w for w in self._waiting if self._clock() - w[3] < self._wait_s]
         if not self._waiting:
             return None
         low = " ".join((text or "").lower().split())

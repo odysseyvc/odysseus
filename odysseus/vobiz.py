@@ -37,7 +37,7 @@ from .conversation import Conversation, split_message
 from . import fmt
 from .journal import Journal
 from .ocr import MAX_BYTES
-from .typed import TypedAnswers, how
+from .typed import WAIT_S, TypedAnswers, how
 from .whatsapp import CAPTION_LIMIT, STALE_AFTER_S, TEXT_LIMIT, Http, WhatsApp, digits, file_kind, reports, sent_id, signature_ok, size_of
 
 FILE_LIMIT = 16 * 1024 * 1024        # the largest file this route takes
@@ -135,7 +135,8 @@ class Vobiz(WhatsApp):
         super().__init__(conversation, journal, http, phone_id="", owner_number=owner_number, app_secret=secret, verify_token="",
                          owner_id=owner_id, **more)
         self._base, self._channel, self._number = base(auth_id), channel_id, digits(number)
-        self._typed = TypedAnswers(self._clock)
+        self._wait_s = float(getattr(getattr(conversation, "_gate", None), "_timeout_s", WAIT_S) or WAIT_S)
+        self._typed = TypedAnswers(self._clock, wait_s=self._wait_s)
         self.template, self.template_lang = "", "en"     # set by the program from the owner's settings (ODYSSEUS_WA_TEMPLATE)
         self._typed_by = {self._owner: self._typed}       # each person's own waiting questions: one person's word never answers another's
         self.number = self._number
@@ -144,7 +145,7 @@ class Vobiz(WhatsApp):
     def chat(self, to: str = "") -> VobizChat:
         to = to or self._owner
         if to not in self._typed_by:
-            self._typed_by[to] = TypedAnswers(self._clock)
+            self._typed_by[to] = TypedAnswers(self._clock, wait_s=self._wait_s)
         chat = VobizChat(self._http, f"{self._base}/Message/", self._channel, to, self._journal, self._typed_by[to])
         chat.template, chat.template_lang = self.template, self.template_lang
         return chat
@@ -172,7 +173,10 @@ class Vobiz(WhatsApp):
                 return
             hint = self._typed_by[number].pending_hint(body) if number in self._typed_by else None
             if hint:
+                self._seen.append(m.get("id"))
+                self._came(m, True)
                 await self.chat(number).send(hint)
+                return
         await super()._handle(m)
 
     def _late(self, m: dict[str, Any]) -> bool:
@@ -235,6 +239,8 @@ class Vobiz(WhatsApp):
             return None, 0
         status, data = await self._http("GET", f"{self._base}/Media/{media_id}/?phone_number_id={self._line_id}", None)
         if status >= 300 or not isinstance(data, bytes):
+            if status >= 300:
+                self._journal.write("error", where="vobiz.download", status=status)
             return None, 0
         return (data, len(data)) if len(data) <= MAX_BYTES else (None, len(data))
 

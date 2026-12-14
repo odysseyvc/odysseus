@@ -183,15 +183,22 @@ async def collect_live_signals(
     if apps is not None:
         # 1. Unread primary inbox threads (skip automated noreply mailers)
         try:
-            msgs = await apps.messages_for_code("in:inbox is:unread -category:promotions -category:social", limit=15)
+            try:
+                msgs = await apps.messages_for_code("in:inbox is:unread -category:promotions -category:social", limit=15, verbose=False)
+            except TypeError:
+                msgs = await apps.messages_for_code("in:inbox is:unread -category:promotions -category:social", limit=15)
             for m in msgs or []:
                 if not isinstance(m, dict):
                     continue
                 sender = _clean(m.get("sender") or m.get("from") or "", 120)
                 if not sender or _AUTO_SENDER_RE.search(sender):
                     continue
+                msg_id = str(m.get("messageId") or m.get("message_id") or m.get("id") or "")
+                th_id = str(m.get("threadId") or m.get("thread_id") or "")
                 threads.append({
-                    "id": str(m.get("threadId") or m.get("thread_id") or m.get("messageId") or m.get("id") or ""),
+                    "id": th_id or msg_id,
+                    "message_id": msg_id,
+                    "thread_id": th_id,
                     "from": sender,
                     "subject": _clean(m.get("subject") or "Unread thread", 120),
                     "age_hours": _message_age_hours(m, now_dt),
