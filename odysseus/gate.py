@@ -395,7 +395,7 @@ class Gate:
                 if why:
                     # What reaches other people without being shown must pass a fail-closed second reading when a
                     # second reader is configured: timeout, failure, or any concern puts the message to the owner.
-                    if self._clean is not None and tool in self._read_tools:
+                    if self._clean is not None and tool in self._second_tools:
                         try:
                             clean = await self._clean(tool, copy.deepcopy(args), text, self.request)
                         except Exception:

@@ -366,3 +366,44 @@ async def test_settle_streaming_and_speakable_url_cleanup_and_typing_keepalive(t
     await x.conv.wait()
     await asyncio.sleep(0.05)
     assert len(typing_calls) >= 1
+
+
+async def test_gate_authority_dictated_message_uses_second_tools_without_attribute_error(tmp_path):
+    from odysseus.gate import ALLOW, ASK, Gate
+
+    j = Journal(tmp_path / "gate_j.jsonl")
+    g = Gate(j)
+    asked: list[str] = []
+
+    async def msg_check(args, _said):
+        return {"people": [args["to"]], "subject": args.get("subject", "")}
+
+    g.rule(
+        "mail_send",
+        ASK,
+        describe=lambda a: f"Send email to {a['to']}?",
+        floor=True,
+        message=msg_check,
+    )
+
+    async def fake_judge(said, rules, text, read, **more):
+        return {"dictated": "yes"}
+
+    clean_calls: list[str] = []
+
+    async def fake_second(tool, args, text, req):
+        return ""
+
+    async def fake_clean(tool, args, text, req):
+        clean_calls.append(tool)
+        return True
+
+    fake_second.clean = fake_clean
+    g.set_authority(fake_judge)
+    g.set_second_reader(fake_second, tools=("mail_send",))
+    g.begin_task("main", lambda ap: asyncio.sleep(0, result=asked.append(ap.id)), request="Email Mira hi", said=["Email Mira hi"])
+    ok = await g._authority("mail_send", {"to": "mira@example.com", "subject": "Hi"})
+    assert ok is True and clean_calls == ["mail_send"] and not asked
+    errs = [r for r in j.read() if r.get("kind") == "error"]
+    assert not errs, f"Unexpected gate error: {errs}"
+

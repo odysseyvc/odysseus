@@ -658,7 +658,7 @@ class Conversation:
                 await chat.send(f"Trust Ladder updated to **Tier {t['tier']} — {t['name']}**.\n{t['tagline']}\nHard floors remain enforced on money, phone calls, new recipients, and untrusted data egress.")
                 return
             t = self.onboarding.get_state()["trust"]
-            await chat.send(f"**Trust Ladder:** Tier {t['tier']} — {t['name']}\n{t['tagline']}\nReply `/trust 1`, `/trust 2`, or `/trust 3` to change tier. Hard floors always apply.")
+            await chat.send(f"**Trust Ladder:** Tier {t['tier']} — {t['name']}\n{t['tagline']}\nReply `/tier 1`, `/tier 2`, or `/tier 3` to change tier. Hard floors always apply.")
             return
         if command == "/meet" or command.startswith("/meet "):
             if self.onboarding is None:
