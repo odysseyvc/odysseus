@@ -276,8 +276,14 @@ def anthropic_call(api_key: str) -> Call:
         # The library takes seconds to load, so it is loaded when first needed (or by warm(), in the background after
         # start-up) and not while the program is starting.
         if "c" not in box:
+            import importlib.util
             import anthropic
-            box["c"] = anthropic.AsyncAnthropic(api_key=api_key, max_retries=0)
+            h2 = importlib.util.find_spec("h2") is not None
+            box["c"] = anthropic.AsyncAnthropic(
+                api_key=api_key,
+                max_retries=0,
+                http_client=anthropic.DefaultAsyncHttpxClient(http2=h2),
+            )
         return box["c"]
 
     async def call(model: str, system: str, user: str, max_tokens: int = 2000) -> tuple[str, dict[str, Any]]:

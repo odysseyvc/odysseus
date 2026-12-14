@@ -47,7 +47,7 @@ STOP_WORDS = {"stop", "/stop", "cancel", "/cancel"}
 # Said by the owner as a message of its own, these let today's spending go further, when the owner has set a figure for
 # a day at all. Read by code, never by a model.
 RAISE_WORDS = {"raise today's limit", "raise todays limit", "raise the limit", "raise today's budget", "keep going today"}
-MAX_WAITING = 5      # messages that can wait behind a running task
+MAX_WAITING = 25     # messages that can wait behind a running task
 # Pictures the model can look at directly. Anything else that is an image is turned into text first (ocr.py).
 PICTURE_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
 MAX_PICTURE_BYTES = 3_500_000    # the model's limit is 5 MB after encoding, which adds a third
@@ -61,7 +61,7 @@ RECAP_SAID, RECAP_REPLY = 500, 1500
 CACHE_COLD_S = 600       # after this long idle, the whole conversation is charged for afresh whatever its size
 CACHE_COLD_1H_S = 3600   # ...and the same when the cache is kept for an hour (Settings.cache_1h)
 FILE_TIMEOUT_S = 180     # how long the text-recognition or speech service gets before the owner is told it failed
-DRAFT_INTERVAL_S = 0.8   # Telegram asks for about one message a second per chat
+DRAFT_INTERVAL_S = 0.35   # snappy live streaming with flood-wait protection
 # A tool call that takes long (a research run, a browser run, a step of a long job). Found on 5 December 2026: the owner
 # was shown a line only as a call began, and only if the reply had no words yet; on a chat that cannot show a reply being
 # written, only for the first step of a task. A research run of two minutes that was not the first step showed nothing.

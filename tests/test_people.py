@@ -258,7 +258,7 @@ async def test_the_program_starts_an_assistant_for_each_member_and_connects_only
     monkeypatch.setattr(entry.AgentRunner, "start", fake_start)
     assert await entry.main() == 0
     house = houses[0]
-    assert sorted(house._at) == [1, 7, 8] and len(started) == 3, "three people, and only the host's three agents were connected at start"
+    assert sorted(house._at) == [1, 7, 8] and len(started) == 7, "three people, and only the host's seven agents were connected at start"
     seven, eight, host = house._at[7], house._at[8], house._at[1]
     assert (tmp_path / "people" / "7" / "journal.jsonl").exists() and (tmp_path / "people" / "8" / "journal.jsonl").exists()
     assert seven.conversation._s.owner_id == 7 and seven.conversation._memory is not eight.conversation._memory is not host.conversation._memory

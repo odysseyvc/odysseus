@@ -236,5 +236,5 @@ async def test_with_more_agents_more_jobs_run_at_once_and_the_one_after_that_wai
 
 def test_how_many_jobs_may_run_at_once_is_a_setting_with_a_ceiling():
     from odysseus.config import _how_many
-    assert _how_many("") == 2 and _how_many("0") == 0 and _how_many("off") == 0 and _how_many("4") == 4
-    assert _how_many("40") == 6 and _how_many("many") == 2 and _how_many("-3") == 0
+    assert _how_many("") == 6 and _how_many("0") == 0 and _how_many("off") == 0 and _how_many("4") == 4
+    assert _how_many("40") == 16 and _how_many("many") == 6 and _how_many("-3") == 0

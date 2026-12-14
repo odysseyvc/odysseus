@@ -74,7 +74,7 @@ def get_shared_http_client() -> Any:
         _SHARED_HTTP_CLIENT = httpx.AsyncClient(
             timeout=120.0,
             http2=_HTTP2_AVAILABLE,
-            limits=httpx.Limits(max_connections=100, max_keepalive_connections=40, keepalive_expiry=60.0),
+            limits=httpx.Limits(max_connections=256, max_keepalive_connections=128, keepalive_expiry=120.0),
         )
     return _SHARED_HTTP_CLIENT
 
@@ -296,7 +296,7 @@ class AnthropicProvider:
         fallback_model: str = "",
         cache_1h: bool = False,
         http_client: Any = None,
-        retry_pause_s: float = 2.0,
+        retry_pause_s: float = 0.5,
         cooldowns: RouteCooldownRegistry | None = None,
     ):
         self._api_key = api_key
@@ -629,7 +629,7 @@ class AnthropicProvider:
 class OpenAICompatProvider:
     """Direct async provider for OpenAI (`gpt-*`, `o3*`), xAI (`grok-*`), and Google Gemini (OpenAI compat)."""
 
-    def __init__(self, api_key: str, base_url: str = OPENAI_URL, http_client: Any = None, retry_pause_s: float = 1.5):
+    def __init__(self, api_key: str, base_url: str = OPENAI_URL, http_client: Any = None, retry_pause_s: float = 0.5):
         self._api_key = api_key
         self._url = base_url
         self._client = http_client
@@ -1794,21 +1794,31 @@ class StatelessAgentRunner:
                 for tc in resp.tool_calls:
                     progress.asked(f"mcp__{SERVER}__{tc.name}", tc.arguments)
 
-                # Execute pure read-only batches concurrently; run mutating/gated calls sequentially
-                all_reads = len(resp.tool_calls) > 1 and all(
-                    tc.name in (FIND_CAPABILITY_NAME, "tool_result_read", "session_search") or only_reads(tc.name)
-                    for tc in resp.tool_calls
-                )
-                if all_reads:
-                    results = list(await asyncio.gather(*(self._execute_one_tool(tc, on_step, on_back, unlocked=unlocked) for tc in resp.tool_calls)))
-                else:
-                    results = []
-                    for tc in resp.tool_calls:
-                        if self._stopped:
-                            # Every step asked for gets an answer, or the conversation cannot be sent again.
-                            results.append({"type": "tool_result", "tool_use_id": tc.id, "content": NOT_FINISHED, "is_error": True})
+                # Execute contiguous read-only waves concurrently; run mutating/gated calls sequentially in order
+                def _is_read_tc(call: ToolCall) -> bool:
+                    return call.name in (FIND_CAPABILITY_NAME, "tool_result_read", "session_search") or only_reads(call.name)
+
+                results: list[dict[str, Any]] = []
+                idx_tc = 0
+                n_tc = len(resp.tool_calls)
+                while idx_tc < n_tc:
+                    tc = resp.tool_calls[idx_tc]
+                    if self._stopped:
+                        # Every step asked for gets an answer, or the conversation cannot be sent again.
+                        results.append({"type": "tool_result", "tool_use_id": tc.id, "content": NOT_FINISHED, "is_error": True})
+                        idx_tc += 1
+                        continue
+                    if _is_read_tc(tc):
+                        end_tc = idx_tc + 1
+                        while end_tc < n_tc and _is_read_tc(resp.tool_calls[end_tc]):
+                            end_tc += 1
+                        if end_tc - idx_tc > 1:
+                            wave = resp.tool_calls[idx_tc:end_tc]
+                            results.extend(await asyncio.gather(*(self._execute_one_tool(c, on_step, on_back, unlocked=unlocked) for c in wave)))
+                            idx_tc = end_tc
                             continue
-                        results.append(await self._execute_one_tool(tc, on_step, on_back, unlocked=unlocked))
+                    results.append(await self._execute_one_tool(tc, on_step, on_back, unlocked=unlocked))
+                    idx_tc += 1
 
                 budget = budget_for_context(int(getattr(self._s, "context_window_tokens", 0) or 200_000))
                 cache_dir = self._cache_dir()

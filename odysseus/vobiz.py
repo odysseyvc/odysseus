@@ -247,8 +247,15 @@ class Vobiz(WhatsApp):
 
 def make_http(auth_id: str, auth_token: str) -> tuple[Http, Callable[[], Awaitable[None]]]:
     """The real connection to Vobiz. The id and token go in headers and never appear in an address or a log."""
+    import importlib.util
     import httpx
-    client = httpx.AsyncClient(timeout=60, headers={"X-Auth-ID": auth_id, "X-Auth-Token": auth_token})
+    h2 = importlib.util.find_spec("h2") is not None
+    client = httpx.AsyncClient(
+        timeout=60,
+        http2=h2,
+        limits=httpx.Limits(max_connections=64, max_keepalive_connections=32, keepalive_expiry=120.0),
+        headers={"X-Auth-ID": auth_id, "X-Auth-Token": auth_token},
+    )
 
     async def http(method: str, url: str, body: Any) -> tuple[int, Any]:
         r = await client.request(method, url, json=body) if body is not None else await client.request(method, url)

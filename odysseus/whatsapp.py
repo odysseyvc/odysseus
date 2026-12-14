@@ -504,8 +504,15 @@ class WhatsApp:
 
 def make_http(token: str) -> tuple[Http, Callable[[], Awaitable[None]]]:
     """The real connection to Meta. The token is sent in a header and never appears in an address or a log."""
+    import importlib.util
     import httpx
-    client = httpx.AsyncClient(timeout=30, headers={"Authorization": f"Bearer {token}"})
+    h2 = importlib.util.find_spec("h2") is not None
+    client = httpx.AsyncClient(
+        timeout=30,
+        http2=h2,
+        limits=httpx.Limits(max_connections=64, max_keepalive_connections=32, keepalive_expiry=120.0),
+        headers={"Authorization": f"Bearer {token}"},
+    )
 
     async def http(method: str, url: str, body: Any) -> tuple[int, Any]:
         r = await client.request(method, url, json=body) if body is not None else await client.request(method, url)

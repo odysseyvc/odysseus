@@ -47,7 +47,7 @@ class Settings:
     browser_ask_signed_in: bool = True    # ask the owner before a browser run that is signed in as them; 0 turns it off
     browser_proxy_country: str = "in"     # the one country the browser is seen from, for the owner's sign-in and for every signed-in run; empty: the service's default
     browser_site_acts: tuple = ()         # sites (linkedin.com) where the owner has switched on more than reading; such a run is still asked about each time
-    background_jobs: int = 2              # how many jobs may run in the background at once (a deck sent by itself, a filing you approved) while you go on talking; 0: one thing at a time
+    background_jobs: int = 6              # how many jobs may run in the background at once (a deck sent by itself, a filing you approved) while you go on talking; 0: one thing at a time
     suggest_people: bool = True           # with a check-in that is due, and on request: up to three people to ask that person about, from a web search. 0: off
     checkins_at: str = "09:30"            # when each working day to ask about check-ins that are due and remind colleagues; "off": never
     open_loops_at: str = "18:30"          # when each day to say what is due, late or unanswered (owed.py); "off": never
@@ -231,7 +231,7 @@ def read_env_file(path: Path) -> dict[str, str]:
     return out
 
 
-def _how_many(value: str, default: int = 2, most: int = 6) -> int:
+def _how_many(value: str, default: int = 6, most: int = 16) -> int:
     """A count from a setting: empty is the default, "off" and the like are none, and it is never more than `most`."""
     v = value.strip().lower()
     if not v:

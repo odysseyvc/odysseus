@@ -337,3 +337,200 @@ def test_journal_cold_read_tail_binary_seek(tmp_path: Path):
     tail = j.read_tail(15)
     assert len(tail) == 15
     assert [r["seq"] for r in tail] == list(range(2985, 3000))
+
+
+# --- 7. Max-perf uncorked pools, mixed read+write waves, parallel lookups & PRAGMAs ------------
+
+
+def test_uncorked_pool_limits_constants_and_review_shared_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from odysseus import apps as apps_mod
+    from odysseus import conversation as conv_mod
+    from odysseus import review as review_mod
+    from odysseus import web as web_mod
+
+    client = get_shared_http_client()
+    limits = client._transport._pool
+    assert limits._max_connections == 256
+    assert limits._max_keepalive_connections == 128
+
+    assert apps_mod.EACH_AT_ONCE == 24
+    assert apps_mod.ARCHIVE_AT_ONCE == 20
+    assert web_mod.MANY_PER_S == 20
+    assert conv_mod.DRAFT_INTERVAL_S == 0.35
+    assert conv_mod.MAX_WAITING == 25
+    assert _settings(tmp_path).background_jobs == 6
+
+    captured: dict[str, Any] = {}
+
+    class _FakeAnthropic:
+        def __init__(self, **kw: Any) -> None:
+            captured.update(kw)
+
+    import anthropic
+    monkeypatch.setattr(anthropic, "AsyncAnthropic", _FakeAnthropic)
+    call_fn = review_mod.anthropic_call("test-key")
+    call_fn.warm()
+    assert isinstance(captured.get("http_client"), anthropic.DefaultAsyncHttpxClient)
+
+
+def test_unified_db_uncorked_ro_pool_and_memory_pragmas(tmp_path: Path):
+    db = UnifiedDB(tmp_path / "fast.sqlite")
+    try:
+        assert db._ro_pool.maxsize == 32
+        with db._read_conn() as conn:
+            temp_store = conn.execute("PRAGMA temp_store").fetchone()[0]
+            assert temp_store == 2  # MEMORY
+        assert len(db._ro_all) >= 1
+    finally:
+        db.close()
+
+
+def test_runner_executes_mixed_read_waves_concurrently_around_sequential_write(tmp_path: Path):
+    from odysseus.gate import ALLOW
+    from odysseus.kernel.registry import CHANGE, READ, CapabilityRegistry
+    from odysseus.kernel.runtime import ToolCall
+
+    j = Journal(tmp_path / "j.jsonl")
+    gate = Gate(j)
+    reg = CapabilityRegistry()
+    events: list[tuple[str, str]] = []
+    active_reads = 0
+    max_concurrent_reads = 0
+
+    def _make_reader(name: str):
+        @reg.capability(name, f"Read {name}", {"type": "object", "properties": {}}, risk=READ, decide=ALLOW)
+        async def _fn(_args: dict[str, Any]) -> dict[str, Any]:
+            nonlocal active_reads, max_concurrent_reads
+            active_reads += 1
+            max_concurrent_reads = max(max_concurrent_reads, active_reads)
+            events.append(("start", name))
+            await asyncio.sleep(0.03)
+            events.append(("end", name))
+            active_reads -= 1
+            return {"content": [{"type": "text", "text": name}]}
+        return _fn
+
+    for rname in ("web_search", "web_read", "recall", "mail_search"):
+        _make_reader(rname)
+
+    @reg.capability("write_c", "Mutate", {"type": "object", "properties": {}}, risk=CHANGE, decide=ALLOW, describe=lambda _a: "Mutate")
+    async def write_c(_args: dict[str, Any]) -> dict[str, Any]:
+        assert active_reads == 0, "mutating call must wait for prior read wave to complete"
+        events.append(("start", "write_c"))
+        await asyncio.sleep(0.01)
+        events.append(("end", "write_c"))
+        return {"content": [{"type": "text", "text": "write_c"}]}
+
+    reg.bind(gate, register_rules=True)
+
+    class _WaveProv(LLMProvider):
+        def __init__(self) -> None:
+            self.turn = 0
+
+        async def complete(self, *, model, system, messages, tools, max_tokens=4096, on_delta=None, cache=True):  # type: ignore[override]
+            self.turn += 1
+            if self.turn == 1:
+                names = ("web_search", "web_read", "write_c", "recall", "mail_search")
+                return LLMResponse(
+                    text="",
+                    tool_calls=[ToolCall(f"id_{n}", n, {}) for n in names],
+                    stop_reason="tool_use",
+                    usage={"input_tokens": 50, "output_tokens": 20},
+                    raw_content=[{"type": "tool_use", "id": f"id_{n}", "name": n, "input": {}} for n in names],
+                )
+            return LLMResponse(text="done", usage={"input_tokens": 60, "output_tokens": 5})
+
+    runner = StatelessAgentRunner(_settings(tmp_path), j, reg, gate=gate, persist=False, provider=_WaveProv(), tenant_id="1")
+
+    async def _run() -> None:
+        out = await runner.run("run wave", lambda _t: asyncio.sleep(0))
+        assert out.status == "done" and out.text == "done"
+
+    asyncio.run(_run())
+    assert max_concurrent_reads == 2
+    write_start = events.index(("start", "write_c"))
+    write_end = events.index(("end", "write_c"))
+    assert events.index(("end", "web_search")) < write_start
+    assert events.index(("end", "web_read")) < write_start
+    assert write_end < events.index(("start", "recall"))
+    assert write_end < events.index(("start", "mail_search"))
+
+
+def test_apps_found_by_id_and_brief_guest_search_run_in_parallel(tmp_path: Path):
+    from datetime import datetime, timedelta
+    from odysseus.apps import Apps
+    from odysseus.brief import Briefer
+
+    # 1. Apps._on_accounts FOUND_BY_ID tries both accounts concurrently
+    class _MultiAcctBackend:
+        def __init__(self) -> None:
+            self.in_flight = 0
+            self.max_in_flight = 0
+
+        def accounts(self, toolkit: str) -> list[dict[str, str]]:
+            return [{"id": "a1", "name": "work"}, {"id": "a2", "name": "personal"}]
+
+        def execute(self, slug: str, arguments: dict[str, Any], account: str = "") -> Any:
+            import time as _t
+            self.in_flight += 1
+            self.max_in_flight = max(self.max_in_flight, self.in_flight)
+            _t.sleep(0.03)
+            self.in_flight -= 1
+            if account == "a1":
+                raise RuntimeError("404 not found")
+            return {"messageId": "m_ok", "sender": "bob@x.com", "subject": "Hi", "messageText": "Found body"}
+
+        def connected(self) -> dict[str, bool]:
+            return {"gmail": True, "googlecalendar": True}
+
+        def connect_link(self, toolkit: str, _name: str = "") -> str:
+            return "https://connect.example"
+
+    j = Journal(tmp_path / "j.jsonl")
+    be = _MultiAcctBackend()
+    apps = Apps(be, j)
+    h = apps.handlers()
+
+    async def _run_apps() -> None:
+        res = await h["mail_read"]({"message_id": "m_ok"})
+        assert not res.get("is_error") and "Found body" in res["content"][0]["text"]
+
+    asyncio.run(_run_apps())
+    assert be.max_in_flight == 2
+
+    # 2. Briefer._brief searches all guests concurrently
+    guest_in_flight = 0
+    guest_max_in_flight = 0
+
+    async def _search(_args: dict[str, Any]) -> dict[str, Any]:
+        nonlocal guest_in_flight, guest_max_in_flight
+        guest_in_flight += 1
+        guest_max_in_flight = max(guest_max_in_flight, guest_in_flight)
+        await asyncio.sleep(0.03)
+        guest_in_flight -= 1
+        return {"content": [{"type": "text", "text": "Bio"}]}
+
+    now_dt = datetime(2026, 12, 14, 10, 0)
+    ev = {
+        "id": "ev_1",
+        "summary": "Founder Sync",
+        "start": {"dateTime": (now_dt + timedelta(minutes=25)).isoformat()},
+        "end": {"dateTime": (now_dt + timedelta(minutes=55)).isoformat()},
+        "attendees": [
+            {"email": "a@acme.io", "displayName": "Alice"},
+            {"email": "b@beta.io", "displayName": "Bob"},
+        ],
+    }
+
+    async def _events(_a: datetime, _b: datetime) -> list[dict[str, Any]]:
+        return [ev]
+
+    async def _brief_run(_p: str) -> tuple[str, str, float]:
+        return "done", "Brief summary", 0.01
+
+    async def _send(_txt: str) -> None:
+        return None
+
+    briefer = Briefer(_events, _brief_run, _send, j, Ledger(j), 100.0, now=lambda: now_dt, search=_search)
+    assert asyncio.run(briefer.tick()) == 1
+    assert guest_max_in_flight == 2

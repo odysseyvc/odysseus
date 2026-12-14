@@ -57,14 +57,14 @@ def _err(text: str) -> dict[str, Any]:
 
 
 async def default_http_post(url: str, headers: dict[str, str], payload: dict[str, Any], timeout: float = 90.0) -> tuple[int, dict[str, Any]]:
-    import httpx
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        r = await client.post(url, headers=headers, json=payload)
-        try:
-            data = r.json()
-        except ValueError:
-            data = {"error": r.text[:400]}
-        return r.status_code, data if isinstance(data, dict) else {"data": data}
+    from .kernel.runtime import get_shared_http_client
+    client = get_shared_http_client()
+    r = await client.post(url, headers=headers, json=payload, timeout=timeout)
+    try:
+        data = r.json()
+    except ValueError:
+        data = {"error": r.text[:400]}
+    return r.status_code, data if isinstance(data, dict) else {"data": data}
 
 
 def _extract_chat_text(data: dict[str, Any]) -> tuple[str, list[str]]:

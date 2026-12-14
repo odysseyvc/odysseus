@@ -55,19 +55,19 @@ def _err(text: str) -> dict[str, Any]:
 
 
 async def _default_http(method: str, url: str, headers: dict[str, str], body: Any = None, timeout: float = 45.0) -> tuple[int, dict[str, Any]]:
-    import httpx
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        if isinstance(body, dict) and headers.get("Content-Type", "").startswith("application/x-www-form-urlencoded"):
-            r = await client.request(method, url, headers=headers, data=body)
-        elif body is not None:
-            r = await client.request(method, url, headers=headers, json=body)
-        else:
-            r = await client.request(method, url, headers=headers)
-        try:
-            data = r.json()
-        except ValueError:
-            data = {"raw": r.text[:400]}
-        return r.status_code, data if isinstance(data, dict) else {"data": data}
+    from .kernel.runtime import get_shared_http_client
+    client = get_shared_http_client()
+    if isinstance(body, dict) and headers.get("Content-Type", "").startswith("application/x-www-form-urlencoded"):
+        r = await client.request(method, url, headers=headers, data=body, timeout=timeout)
+    elif body is not None:
+        r = await client.request(method, url, headers=headers, json=body, timeout=timeout)
+    else:
+        r = await client.request(method, url, headers=headers, timeout=timeout)
+    try:
+        data = r.json()
+    except ValueError:
+        data = {"raw": r.text[:400]}
+    return r.status_code, data if isinstance(data, dict) else {"data": data}
 
 
 class FinanceDesk:

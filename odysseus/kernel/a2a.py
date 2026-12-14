@@ -71,14 +71,14 @@ def verify_ed25519_envelope(envelope: dict[str, Any], *, now_ts: float | None = 
 
 
 async def _default_http(method: str, url: str, headers: dict[str, str], body: Any = None, timeout: float = 30.0) -> tuple[int, dict[str, Any]]:
-    import httpx
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        r = await client.request(method, url, headers=headers, json=body if body is not None else None)
-        try:
-            data = r.json()
-        except ValueError:
-            data = {"raw": r.text[:400]}
-        return r.status_code, data if isinstance(data, dict) else {"data": data}
+    from .runtime import get_shared_http_client
+    client = get_shared_http_client()
+    r = await client.request(method, url, headers=headers, json=body if body is not None else None, timeout=timeout)
+    try:
+        data = r.json()
+    except ValueError:
+        data = {"raw": r.text[:400]}
+    return r.status_code, data if isinstance(data, dict) else {"data": data}
 
 
 class A2AHub:

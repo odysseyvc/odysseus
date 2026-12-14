@@ -165,7 +165,7 @@ class UnifiedDB:
         self._embed = embedder or hash_embed
         self._lock = threading.RLock()
         self._ro_lock = threading.Lock()
-        self._ro_pool: queue.LifoQueue[sqlite3.Connection] = queue.LifoQueue(maxsize=8)
+        self._ro_pool: queue.LifoQueue[sqlite3.Connection] = queue.LifoQueue(maxsize=32)
         self._ro_all: list[sqlite3.Connection] = []
         self._mem_cache: dict[str, list[tuple[dict[str, Any], list[float]]]] = {}
         self._write_count = 0
@@ -179,6 +179,13 @@ class UnifiedDB:
             self._conn.execute("PRAGMA synchronous=NORMAL")
             self._conn.execute("PRAGMA foreign_keys=ON")
             self._conn.execute("PRAGMA busy_timeout=5000")
+            self._conn.execute("PRAGMA temp_store=MEMORY")
+            self._conn.execute("PRAGMA cache_size=-16384")
+            if not self._is_memory:
+                try:
+                    self._conn.execute("PRAGMA mmap_size=268435456")
+                except sqlite3.Error:
+                    pass
             self._conn.executescript(SCHEMA_SQL)
             cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(messages)").fetchall()}
             if "active" not in cols:
@@ -279,7 +286,7 @@ class UnifiedDB:
             from_pool = True
         except queue.Empty:
             with self._ro_lock:
-                if len(self._ro_all) < 8:
+                if len(self._ro_all) < 32:
                     try:
                         conn = sqlite3.connect(
                             self._path.resolve().as_uri() + "?mode=ro",
@@ -288,6 +295,12 @@ class UnifiedDB:
                         )
                         conn.row_factory = sqlite3.Row
                         conn.execute("PRAGMA busy_timeout=3000")
+                        conn.execute("PRAGMA temp_store=MEMORY")
+                        conn.execute("PRAGMA cache_size=-8192")
+                        try:
+                            conn.execute("PRAGMA mmap_size=268435456")
+                        except sqlite3.Error:
+                            pass
                         self._ro_all.append(conn)
                         from_pool = True
                     except sqlite3.Error:

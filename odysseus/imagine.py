@@ -52,21 +52,21 @@ def _err(text: str) -> dict[str, Any]:
 
 
 async def _default_post(url: str, headers: dict[str, str], payload: dict[str, Any], timeout: float = 120.0) -> tuple[int, dict[str, Any]]:
-    import httpx
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        r = await client.post(url, headers=headers, json=payload)
-        try:
-            data = r.json()
-        except ValueError:
-            data = {"error": r.text[:400]}
-        return r.status_code, data if isinstance(data, dict) else {"data": data}
+    from .kernel.runtime import get_shared_http_client
+    client = get_shared_http_client()
+    r = await client.post(url, headers=headers, json=payload, timeout=timeout)
+    try:
+        data = r.json()
+    except ValueError:
+        data = {"error": r.text[:400]}
+    return r.status_code, data if isinstance(data, dict) else {"data": data}
 
 
 async def _default_get_bytes(url: str, headers: dict[str, str], timeout: float = 120.0) -> tuple[int, bytes]:
-    import httpx
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-        r = await client.get(url, headers=headers)
-        return r.status_code, r.content
+    from .kernel.runtime import get_shared_http_client
+    client = get_shared_http_client()
+    r = await client.get(url, headers=headers, timeout=timeout, follow_redirects=True)
+    return r.status_code, r.content
 
 
 class ImagineStudio:

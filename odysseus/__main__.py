@@ -525,7 +525,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     from . import batch as batch_mod
     from .batch import Batches
     item_readers = [make_routine_runner(settings, journal, make_tool_server(search, journal, memory, read_only=True), memory, now, program_tasks=True, db=unified_db, tracing=tracing)
-                    for _ in range(3)]
+                    for _ in range(8)]
 
     async def batch_file(data: bytes, name: str) -> None:
         entry = shelf.add(data, name, "text/csv", len(data), source="a long job")
@@ -997,7 +997,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     conversation = me.conversation = Conversation(settings, journal, ledger, runner, memory, now=now, schedule=schedule, gate=gate, apps=apps,
                                 browser=browser, ocr=ocr, anyapp=anyapp, tracing=tracing, voice=voice, watches=watches, attio=attio, services=services,
                                 pages=pages, links=Fetcher() if ocr is not None else None, history=history, decisions=decisions, worker=workers, checkins=checkins,
-                                closer=make_closer(journal, second_call, settings.background_model), files=shelf, skills=skills,
+                                closer=make_closer(journal, second_call, settings.fast_model or "claude-haiku-5-5"), files=shelf, skills=skills,
                                 clarify=locals().get("clarify_broker"),
                                 deckview=DeckViewer(browser._b, apps.messages_for_code, viewer_address, journal, NO_LIMIT)
                                 if vc_on and browser is not None and apps is not None else None)

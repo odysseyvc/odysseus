@@ -187,13 +187,13 @@ async def test_a_failure_midway_stops_says_how_many_went_and_is_not_tried_again(
     x = rig(tmp_path, fail_on="m037")        # the eleventh newest of the 47
     out = await x.gate.permission(MAIL_ARCHIVE_ALL, {"query": PROMOS})
     said = await x.archive(out.updated_input)
-    assert said["is_error"] and "Archived 15 of 47 and then stopped: the mail service said 503" in text(said)
-    assert "the 31 after them were not attempted" in text(said) and "Nothing was tried again" in text(said)
+    assert said["is_error"] and "Archived 19 of 47 and then stopped: the mail service said 503" in text(said)
+    assert "the 27 after them were not attempted" in text(said) and "Nothing was tried again" in text(said)
     labelled = [a["message_id"] for a in x.backend.did("GMAIL_ADD_LABEL_TO_EMAIL")]
-    assert len(labelled) == 16 and labelled.count("m037") == 1, "two groups of eight, and the one that failed was sent once"
-    assert len(x.backend.inbox()) == 50 - 15 and "m037" in x.backend.inbox()
-    assert rows(x)[-1]["ok"] is False and rows(x)[-1]["archived"] == 15
-    assert x.apps.pop_changes() == [f"archived 15 of 47 messages matching {PROMOS!r}, then it failed"]
+    assert len(labelled) == 20 and labelled.count("m037") == 1, "one group of twenty, and the one that failed was sent once"
+    assert len(x.backend.inbox()) == 50 - 19 and "m037" in x.backend.inbox()
+    assert rows(x)[-1]["ok"] is False and rows(x)[-1]["archived"] == 19
+    assert x.apps.pop_changes() == [f"archived 19 of 47 messages matching {PROMOS!r}, then it failed"]
 
 
 async def test_a_search_that_matches_nothing_or_is_empty_is_not_put_to_the_owner(tmp_path):

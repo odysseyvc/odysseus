@@ -36,7 +36,7 @@ def _signed(secret: str, event: dict[str, Any]) -> tuple[bytes, str]:
 
 
 def test_apps_each_at_once_raised():
-    assert apps_mod.EACH_AT_ONCE == 12
+    assert apps_mod.EACH_AT_ONCE >= 24
 
 
 def test_typed_answers_and_vobiz_sync_with_gate_timeout(tmp_path: Path):

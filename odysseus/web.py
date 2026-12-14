@@ -116,7 +116,7 @@ MANY_TOOL = f"mcp__{SERVER}__web_search_many"
 MANY_MOST = 60                # searches in one call
 MANY_EACH = 5                 # pages per search, unless asked otherwise
 MANY_EACH_MOST = 10
-MANY_PER_S = 8                # searches started per second
+MANY_PER_S = 20               # searches started per second
 MANY_TRIES = 4                # times one search is sent when the company answers "too many at once"
 MANY_ONE_S = 25               # how long one search is waited for
 MANY_TEXT = 120_000           # characters of the whole answer, about
@@ -296,7 +296,7 @@ class Web:
         excerpt = min(MANY_EXCERPT[1], max(MANY_EXCERPT[0], MANY_TEXT // (len(asked) * each)))
         if self._pool is None:
             from concurrent.futures import ThreadPoolExecutor
-            self._pool = ThreadPoolExecutor(max_workers=32, thread_name_prefix="search")
+            self._pool = ThreadPoolExecutor(max_workers=64, thread_name_prefix="search")
         loop, began = asyncio.get_running_loop(), time.monotonic()
 
         def call(query: str, objective: str) -> Any:

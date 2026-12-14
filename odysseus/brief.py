@@ -178,19 +178,20 @@ class Briefer:
             people += f"\n- and {len(m['guests']) - MAX_GUESTS} more, not looked up"
         event = f"Title: {m['title']}\nStarts: {m['start']:%A %d %B %Y, %H:%M}" + (f"\nWhere: {m['location']}" if m["location"] else "") \
                 + (f"\nInvitation text: {m['description']}" if m["description"] else "")
-        found = []
-        for g in guests:
+        async def _lookup_guest(g: dict[str, Any]) -> str:
             query = search_for(g) if self._search is not None else None
             if not query:
-                continue
+                return ""
             try:
                 out = await self._search({"query": query, "objective": "Who this person is and what their company does: their own site, a profile, recent news."})
                 text = "" if out.get("is_error") else out["content"][0]["text"]
             except Exception as e:
                 self._journal.write("error", where="brief.search", error=type(e).__name__)
                 text = ""
-            if text:
-                found.append(f"For {query}:\n{text[:1800]}")
+            return f"For {query}:\n{text[:1800]}" if text else ""
+
+        looked = await asyncio.gather(*(_lookup_guest(g) for g in guests))
+        found = [entry for entry in looked if entry]
         if self._taint is not None:     # from here on, a search by the model that carries any of this is refused
             self._taint.add(f"{event}\n{people}", "your calendar")
         prompt = INSTRUCTIONS.format(when=f"{m['start']:%H:%M}", event=event, people=people, web="\n\n".join(found) or "Nothing, or nothing was searched for.")
