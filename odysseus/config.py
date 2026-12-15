@@ -256,6 +256,7 @@ class Settings:
     steel_api_url: str = "https://api.steel.dev/v1"
     browserbase_api_key: str = ""
     google_push_topic: str = ""
+    attio_api_key: str = ""
 
     @property
     def runtime_config(self) -> RuntimeConfig:
@@ -535,4 +536,5 @@ def load(env: Mapping[str, str] | None = None, env_file: Path = Path(".env")) ->
         steel_api_url=(merged.get("STEEL_API_URL", "https://api.steel.dev/v1").strip() or "https://api.steel.dev/v1"),
         browserbase_api_key=merged.get("BROWSERBASE_API_KEY", "").strip(),
         google_push_topic=merged.get("GOOGLE_PUSH_TOPIC", "").strip(),
+        attio_api_key=merged.get("ATTIO_API_KEY", "").strip(),
     )

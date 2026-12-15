@@ -15,6 +15,7 @@ from odysseus.kernel.scorecard import (
     fetch_live_scorecard,
     format_journal_scorecard,
     format_scorecard,
+    generate_regression_stubs,
 )
 
 
@@ -22,6 +23,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Show live Langfuse or journal scorecard for Odysseus.")
     parser.add_argument("--days", type=int, default=7, help="Lookback window in days (default: 7)")
     parser.add_argument("--journal", type=Path, default=None, help="Optional JSONL journal path to summarize locally")
+    parser.add_argument("--emit-regressions", type=Path, default=None, help="Write pytest regression stubs from journal failures")
     args = parser.parse_args()
 
     if args.journal is not None:
@@ -36,6 +38,10 @@ def main() -> int:
                     continue
         report = compute_journal_scorecard(records, days=args.days)
         print(format_journal_scorecard(report, days=args.days))
+        if args.emit_regressions is not None:
+            args.emit_regressions.parent.mkdir(parents=True, exist_ok=True)
+            args.emit_regressions.write_text(generate_regression_stubs(report), encoding="utf-8")
+            print(f"\nWrote regression stubs to {args.emit_regressions}")
         return 0
 
     env = read_env_file(ROOT / ".env")

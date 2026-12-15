@@ -9,16 +9,17 @@ Every mail/calendar read through the bridge automatically marks `Taint` provenan
 """
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 import hmac
 import json
-import secrets
 from pathlib import Path
+import secrets
 from typing import Any
 
 from ..journal import Journal
 from ..storage import atomic_write_text
 
-READ_ONLY_ACTIONS = frozenset({"mail_search", "calendar_list", "memory_search", "workspace_ls"})
+READ_ONLY_ACTIONS = frozenset({"mail_search", "mail_thread", "calendar_list", "memory_search", "workspace_ls"})
 
 _SDK_TEMPLATE = '''"""Auto-generated read-only Tier-2 Code Mode SDK for Odysseus UserWorkspace."""
 from __future__ import annotations
@@ -47,6 +48,10 @@ def _call(action: str, payload: dict[str, Any] | None = None) -> Any:
 
 def mail_search(query: str, limit: int = 20) -> list[dict[str, Any]]:
     return _call("mail_search", {{"query": query, "limit": limit}}).get("items", [])
+
+
+def mail_thread(thread_id: str) -> list[dict[str, Any]]:
+    return _call("mail_thread", {{"thread_id": thread_id}}).get("items", [])
 
 
 def calendar_list(days: int = 7) -> list[dict[str, Any]]:
@@ -119,19 +124,51 @@ class CodeModeBridge:
             return {"ok": True, "items": hits}
 
         if act == "mail_search":
-            if self._apps is None or not hasattr(self._apps, "messages"):
+            if self._apps is None:
                 return {"ok": True, "items": []}
-            items = await self._apps.messages(str(args.get("query") or ""), limit=max(1, min(50, int(args.get("limit") or 20))))
+            lim = max(1, min(50, int(args.get("limit") or 20)))
+            q = str(args.get("query") or "")
+            if hasattr(self._apps, "messages_for_code"):
+                items = await self._apps.messages_for_code(q, limit=lim, verbose=True)
+            elif hasattr(self._apps, "messages"):
+                items = await self._apps.messages(q, limit=lim)
+            else:
+                items = []
             if self._taint is not None and items:
                 self._taint.saw("code_mode mail_search")
                 self._taint.add(json.dumps(items, ensure_ascii=False, default=str)[:4000], "code_mode mail")
             self._journal.write("code_mode", action="mail_search", count=len(items))
             return {"ok": True, "items": items}
 
-        if act == "calendar_list":
-            if self._apps is None or not hasattr(self._apps, "events"):
+        if act == "mail_thread":
+            if self._apps is None:
                 return {"ok": True, "items": []}
-            items = await self._apps.events(days=max(1, min(30, int(args.get("days") or 7))))
+            tid = str(args.get("thread_id") or "").strip()
+            if not tid:
+                return {"ok": True, "items": []}
+            if hasattr(self._apps, "_fetch_thread"):
+                items = await self._apps._fetch_thread(tid)
+            elif hasattr(self._apps, "read_thread"):
+                items = await self._apps.read_thread(tid)
+            else:
+                items = []
+            if self._taint is not None and items:
+                self._taint.saw("code_mode mail_thread")
+                self._taint.add(json.dumps(items, ensure_ascii=False, default=str)[:4000], "code_mode mail")
+            self._journal.write("code_mode", action="mail_thread", count=len(items))
+            return {"ok": True, "items": items}
+
+        if act == "calendar_list":
+            if self._apps is None:
+                return {"ok": True, "items": []}
+            days = max(1, min(30, int(args.get("days") or 7)))
+            if hasattr(self._apps, "events_between"):
+                now_dt = datetime.now()
+                items = await self._apps.events_between(now_dt, now_dt + timedelta(days=days))
+            elif hasattr(self._apps, "events"):
+                items = await self._apps.events(days=days)
+            else:
+                items = []
             if self._taint is not None and items:
                 self._taint.saw("code_mode calendar_list")
                 self._taint.add(json.dumps(items, ensure_ascii=False, default=str)[:4000], "code_mode calendar")
@@ -139,6 +176,48 @@ class CodeModeBridge:
             return {"ok": True, "items": items}
 
         return {"ok": False, "items": []}
+
+    async def stage_mail_batch(self, query: str, *, limit: int = 30, filename: str = "mail_batch.json") -> dict[str, Any]:
+        """Fetch matching full mail records losslessly and stage to workspace `files/` + Shelf for code analysis."""
+        q = str(query or "").strip()
+        lim = max(1, min(50, int(limit or 30)))
+        if self._apps is None:
+            return {"ok": False, "error": "Mail app backend is not connected.", "count": 0}
+        if hasattr(self._apps, "messages_for_code"):
+            items = await self._apps.messages_for_code(q, limit=lim, verbose=True)
+        elif hasattr(self._apps, "messages"):
+            items = await self._apps.messages(q, limit=lim)
+        else:
+            items = []
+
+        raw_name = Path(str(filename or "mail_batch.json").replace("\\", "/")).name or "mail_batch.json"
+        if not raw_name.endswith(".json"):
+            raw_name = raw_name + ".json"
+        payload_bytes = json.dumps(items, ensure_ascii=False, indent=2, default=str).encode("utf-8")
+
+        ws_rel = f"files/{raw_name}"
+        if self._workspace is not None:
+            self._workspace.write_file(ws_rel, payload_bytes)
+        shelf_id = ""
+        shelf = getattr(self._workspace, "_shelf", None) if self._workspace is not None else None
+        if shelf is not None:
+            try:
+                entry = shelf.add(payload_bytes, raw_name, "application/json", len(payload_bytes), source="code_mode_mail", origin=q[:80])
+                if entry and entry.get("id"):
+                    shelf_id = str(entry["id"])
+            except Exception:
+                pass
+        if self._taint is not None and items:
+            self._taint.saw("code_mode stage_mail_batch")
+            self._taint.add(payload_bytes.decode("utf-8", errors="replace")[:4000], "code_mode mail")
+        self._journal.write("code_mode", action="stage_mail_batch", count=len(items), bytes=len(payload_bytes))
+        return {
+            "ok": True,
+            "count": len(items),
+            "bytes": len(payload_bytes),
+            "workspace_path": ws_rel,
+            "shelf_id": shelf_id,
+        }
 
     async def start_loopback(self, host: str = "127.0.0.1", port: int = 0) -> str:
         from aiohttp import web

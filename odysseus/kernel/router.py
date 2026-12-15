@@ -62,7 +62,7 @@ CORE_ALWAYS_ON: tuple[str, ...] = (
 # Domain -> (tool-name prefixes or exact names, intent regex patterns)
 DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
     "mail": (
-        ("mail_", "inbox_", "mailbox_"),
+        ("mail_", "inbox_", "mailbox_", "workspace_stage_mail", "run_code"),
         re.compile(r"\b(email|emails|mail|gmail|inbox|reply|draft|thread|unread|cc|bcc|newsletter|sender|subject|forward)\b", re.I),
     ),
     "calendar": (
@@ -70,7 +70,7 @@ DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
         re.compile(r"\b(calendar|meeting|meetings|schedule|reschedule|slot|availability|free|busy|invite|zoom|gmeet|clash|conflict|tomorrow|agenda|lunch|dinner|coffee)\b", re.I),
     ),
     "browser": (
-        ("web_session_", "browser_", "web_read", "browse"),
+        ("web_session_", "browser_", "vault_", "web_read", "browse"),
         re.compile(r"\b(browse|browser|website|webpage|site|portal|login|sign\s*in|checkout|book|booking|reserve|reservation|ticket|flight|hotel|restaurant|form|click|fill|scrape|open\s+https?://|https?://)\b", re.I),
     ),
     "phone": (
@@ -110,7 +110,7 @@ DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
         re.compile(r"\b(image|picture|photo|generate\s+an?\s+image|edit\s+image|video|clip|poster|slide|deck|pdf|diagram|chart|dashboard|visual|canvas|itinerary|shareable|page)\b", re.I),
     ),
     "files": (
-        ("files_", "drive_", "sandbox_", "custom_tool_", "ocr_", "run_code", "drive_put", "kept_file", "template"),
+        ("files_", "drive_", "sandbox_", "workspace_", "custom_tool_", "ocr_", "run_code", "drive_put", "kept_file", "template"),
         re.compile(r"\b(file|files|folder|drive|doc|document|spreadsheet|csv|excel|pdf|code|script|python|calculate|custom\s+tool|sandbox|upload|attachment)\b", re.I),
     ),
     "apps": (

@@ -93,7 +93,7 @@ _INTERNAL_PATH_RE = re.compile(
     r"|/data/(?:odysseus\.db|journal\.jsonl|history\.jsonl|computer\.json|taint\.bin)\b)"
 )
 _HARNESS_NOTE_BRACKET_RE = re.compile(
-    r"\[(?:Recovery hint|Reflexion hint|Identical result to earlier|From the program)[^\]]*\]"
+    r"\[(?:Recovery hint|Reflexion hint|Verification warning|Prior interrupted progress|Identical result to earlier|From the program)[^\]]*\]"
 )
 _HARNESS_NOTE_PAREN_RE = re.compile(
     r"\((?:The owner was NOT asked|The program showed the owner)[^)]*\)"

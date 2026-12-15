@@ -109,7 +109,7 @@ async def assemble_assistant(
         if getattr(settings, "runtime", "stateless") == "stateless":
             from ..kernel.prompt_builder import build_slim_system_prompt
             from ..kernel.runtime import StatelessAgentRunner
-            use_slim = bool(getattr(settings, "slim_prompt", True) and not conn.vc_on)
+            use_slim = bool(getattr(settings, "slim_prompt", True))
             sys_prompt = (
                 build_slim_system_prompt(
                     with_apps=conn.apps is not None,
@@ -125,7 +125,8 @@ async def assemble_assistant(
                 settings, journal, tools_for_a_conversation(who), gate=conn.gate,
                 system_prompt=sys_prompt, db=shared_db, tenant_id=str(settings.owner_id),
                 saas=eng.saas_control, tracing=shared.tracing, reflexion=eng.reflexion_store,
-                prefetcher=eng.prefetcher, slim_prompt=use_slim, durable=eng.durable_journal, **more,
+                prefetcher=eng.prefetcher, slim_prompt=use_slim, durable=eng.durable_journal,
+                verifier=eng.verifier, **more,
             )
         else:
             who["agent"] = AgentRunner(settings, journal, tools_for_a_conversation(who), gate=conn.gate, system_prompt=instructions, **more)

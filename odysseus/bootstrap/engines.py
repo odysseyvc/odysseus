@@ -144,6 +144,7 @@ def build_engines(
         if me.notify is not None:
             await me.notify.send(msg)
 
+    from ..kernel.vault import CredentialVault
     from ..kernel.workspace import UserWorkspace
     eng.workspace = UserWorkspace(
         settings.data_dir / "workspace", str(settings.owner_id), journal,
@@ -151,6 +152,7 @@ def build_engines(
         docker_image=settings.docker_sandbox_image,
     )
     me.closers.append(eng.workspace.close)
+    eng.vault = CredentialVault(unified_db, str(settings.owner_id), settings.data_dir / ".vault.key", journal)
 
     browser_driver = None
     if getattr(settings, "steel_api_key", "") or getattr(settings, "browserbase_api_key", ""):
@@ -176,6 +178,7 @@ def build_engines(
         on_takeover=_on_browser_takeover,
         on_checkout_handoff=_on_checkout_handoff,
         reflexion=eng.reflexion_store,
+        vault=eng.vault,
     )
     me.closers.append(eng.native_browser.close_all)
     eng.instructions_extra += "\n\n" + browser_eng_mod.PROMPT
@@ -364,16 +367,15 @@ def build_engines(
     from ..kernel.event_bus import EventBus
     from ..kernel.memory_consolidator import MemoryConsolidator
     from ..kernel.prefetch import SpeculativePrefetcher
-    from ..kernel.vault import CredentialVault
     from ..kernel.verifier import PostConditionVerifier
 
     eng.durable_journal = DurableRunJournal(unified_db, str(settings.owner_id), journal, now=now)
     eng.verifier = PostConditionVerifier()
-    eng.vault = CredentialVault(unified_db, str(settings.owner_id), settings.data_dir / ".vault.key", journal)
     eng.code_mode_bridge = CodeModeBridge(
         journal, apps=conn.apps, db=unified_db, tenant_id=str(settings.owner_id),
         workspace=eng.workspace, taint=conn.gate.taint,
     )
+    eng.workspace.attach_code_mode(eng.code_mode_bridge)
     eng.memory_consolidator = MemoryConsolidator(
         unified_db, str(settings.owner_id), journal,
         knowledge=eng.knowledge_graph, goals=eng.goals,

@@ -14,6 +14,44 @@ from ..telegram import TelegramChat
 from ..whatsapp import WhatsApp, make_http
 
 
+class FallbackChat:
+    """Delivers outbound notifications via `primary` (e.g. WhatsApp), falling back cleanly to `fallback` (Telegram)."""
+
+    def __init__(self, primary: Any, fallback: Any, journal: Journal):
+        self._primary = primary
+        self._fallback = fallback
+        self._journal = journal
+        self.channel = getattr(primary, "channel", "whatsapp")
+        self.route = getattr(primary, "route", "whatsapp")
+
+    async def send(self, text: str) -> None:
+        try:
+            await self._primary.send(text)
+        except Exception as e:
+            self._journal.write("notify_fallback", primary_route=self.route, error=type(e).__name__)
+            await self._fallback.send(text)
+
+    async def send_file(self, name: str, data: bytes | None = None, handle: str = "", kind: str = "document", caption: str = "") -> None:
+        try:
+            if hasattr(self._primary, "send_file"):
+                await self._primary.send_file(name, data=data, handle=handle, kind=kind, caption=caption)
+                return
+        except Exception as e:
+            self._journal.write("notify_fallback", primary_route=self.route, error=type(e).__name__, kind="file")
+        if hasattr(self._fallback, "send_file"):
+            await self._fallback.send_file(name, data=data, handle=handle, kind=kind, caption=caption)
+
+    async def ask(self, text: str, approval_id: str, thread: bool = False) -> None:
+        try:
+            if hasattr(self._primary, "ask"):
+                await self._primary.ask(text, approval_id, thread=thread)
+                return
+        except Exception as e:
+            self._journal.write("notify_fallback", primary_route=self.route, error=type(e).__name__, kind="ask")
+        if hasattr(self._fallback, "ask"):
+            await self._fallback.ask(text, approval_id, thread=thread)
+
+
 @dataclass
 class ChannelsBundle:
     web_app: Any
@@ -132,7 +170,7 @@ def build_channels(
         shared.wa = line_with_a_number(vobiz, whatsapp) or by_whatsapp
 
     on_whatsapp = by_whatsapp is not None and settings.notify_on == "whatsapp"
-    notify = me.notify = by_whatsapp.chat() if on_whatsapp else telegram
+    notify = me.notify = FallbackChat(by_whatsapp.chat(), telegram, journal) if on_whatsapp else telegram
     outage_alerter = OutageAlerter(notify.send, journal)
 
     imessage = None

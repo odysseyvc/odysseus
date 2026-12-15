@@ -181,6 +181,8 @@ def compute_journal_scorecard(
     tool_errs: collections.Counter[str] = collections.Counter()
     gate_asked = gate_approved = gate_expired = 0
     error_count = 0
+    verifier_silent = critic_blocks = code_mode_calls = durable_runs = 0
+    failure_cases: list[dict[str, Any]] = []
 
     for rec in records or ():
         if not isinstance(rec, dict):
@@ -198,6 +200,8 @@ def compute_journal_scorecard(
                 task_secs.append(float(rec["seconds"]))
             if rec.get("first_word_s") is not None:
                 ttft_secs.append(float(rec["first_word_s"]))
+            if st in ("error", "stuck", "budget"):
+                failure_cases.append({"kind": "task_end", "status": st, "via": rec.get("via", ""), "seconds": rec.get("seconds", 0)})
         elif kind == "model_call":
             model_calls += 1
             inp += int(rec.get("tokens_in") or 0)
@@ -208,6 +212,7 @@ def compute_journal_scorecard(
             tool_counts[tname] += 1
             if rec.get("ok") is False or rec.get("error"):
                 tool_errs[tname] += 1
+                failure_cases.append({"kind": "tool", "tool": tname, "error": str(rec.get("error") or "failed")[:80]})
         elif kind == "gate":
             v = rec.get("verdict")
             if v == "asked":
@@ -216,15 +221,28 @@ def compute_journal_scorecard(
                 gate_approved += 1
             elif v == "expired":
                 gate_expired += 1
+        elif kind == "verifier":
+            if rec.get("silent_failure"):
+                verifier_silent += 1
+                failure_cases.append({"kind": "verifier", "tool": str(rec.get("tool") or "?"), "error": str(rec.get("reason") or "silent_failure")[:80]})
+        elif kind == "verifier_critic":
+            if rec.get("approved") is False:
+                critic_blocks += 1
+        elif kind == "code_mode":
+            code_mode_calls += 1
+        elif kind == "durable_recover":
+            durable_runs += 1
         elif kind == "error":
             error_count += 1
+            failure_cases.append({"kind": "error", "where": str(rec.get("where") or "?"), "error": str(rec.get("error") or "Error")[:80]})
 
     task_secs.sort()
     ttft_secs.sort()
     tot_prompt = inp + cache_r + cache_w
     cache_hit_pct = round(100.0 * cache_r / tot_prompt, 1) if tot_prompt > 0 else 0.0
+    total_tasks = sum(statuses.values())
     return {
-        "total_tasks": sum(statuses.values()),
+        "total_tasks": total_tasks,
         "statuses": dict(statuses),
         "cost_usd": round(total_cost, 4),
         "p50_s": _percentile(task_secs, 0.50),
@@ -242,7 +260,13 @@ def compute_journal_scorecard(
         "gate_asked": gate_asked,
         "gate_approved": gate_approved,
         "gate_expired": gate_expired,
+        "approvals_per_task": round(gate_asked / total_tasks, 2) if total_tasks > 0 else 0.0,
+        "verifier_silent_failures": verifier_silent,
+        "critic_blocks": critic_blocks,
+        "code_mode_calls": code_mode_calls,
+        "durable_recoveries": durable_runs,
         "error_count": error_count,
+        "failure_cases": failure_cases[-15:],
     }
 
 
@@ -253,7 +277,8 @@ def format_journal_scorecard(report: dict[str, Any], days: int = 7) -> str:
         f"- Tasks: **{report.get('total_tasks', 0)}** | Cost: **${report.get('cost_usd', 0.0):.2f}** | Errors: **{report.get('error_count', 0)}**",
         f"- Latency: p50 **{report.get('p50_s', 0)}s** | p90 **{report.get('p90_s', 0)}s** | TTFT p50 **{report.get('ttft_p50_s', 0)}s**",
         f"- Model calls: **{report.get('model_calls', 0)}** | Prompt cache hit: **{report.get('cache_hit_pct', 0.0)}%**",
-        f"- Gate approvals: **{report.get('gate_asked', 0)}** asked, **{report.get('gate_approved', 0)}** approved, **{report.get('gate_expired', 0)}** expired",
+        f"- Gate approvals: **{report.get('gate_asked', 0)}** asked (**{report.get('approvals_per_task', 0.0)}/task**), **{report.get('gate_approved', 0)}** approved, **{report.get('gate_expired', 0)}** expired",
+        f"- SOTA reliability: **{report.get('verifier_silent_failures', 0)}** verifier catches, **{report.get('critic_blocks', 0)}** critic blocks, **{report.get('code_mode_calls', 0)}** Code Mode calls, **{report.get('durable_recoveries', 0)}** durable recoveries",
     ]
     top = report.get("top_tools") or []
     if top:
@@ -262,3 +287,39 @@ def format_journal_scorecard(report: dict[str, Any], days: int = 7) -> str:
     if errs:
         lines.append("- Tool errors: " + ", ".join(f"`{r['tool']}` ({r['errors']})" for r in errs[:6]))
     return "\n".join(lines)
+
+
+def generate_regression_stubs(report: dict[str, Any]) -> str:
+    """Generate clean, non-secret pytest regression test skeletons from observed journal failures."""
+    cases = report.get("failure_cases") or []
+    seen: set[tuple[str, str]] = set()
+    blocks: list[str] = [
+        '"""Auto-generated regression stubs from production journal scorecard failures."""',
+        "from __future__ import annotations",
+        "",
+    ]
+    idx = 0
+    for c in cases:
+        kind = str(c.get("kind") or "error")
+        target = str(c.get("tool") or c.get("where") or c.get("status") or "unknown")
+        err = str(c.get("error") or "failure")
+        key = (kind, target)
+        if key in seen:
+            continue
+        seen.add(key)
+        idx += 1
+        safe = "".join(ch if ch.isalnum() else "_" for ch in f"{kind}_{target}").strip("_").lower()[:48]
+        blocks.extend([
+            f"def test_regression_{idx}_{safe}():",
+            f'    """Observed production {kind} failure: target={target!r}, error={err!r}."""',
+            f"    assert {target!r}",
+            "",
+        ])
+    if idx == 0:
+        blocks.extend([
+            "def test_no_production_failures_recorded():",
+            '    """Clean production window: zero tool/runtime failures recorded."""',
+            "    assert True",
+            "",
+        ])
+    return "\n".join(blocks)

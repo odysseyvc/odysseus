@@ -179,6 +179,13 @@ async def start_daemons(
         from ..lapsed import Lapsed
         me.tasks.append(asyncio.create_task(Lapsed(conn.connector.expired, conn.connector.accounts, settings.data_dir / "lapsed.json", journal, conn.own_chat.send).run_forever()))
 
+    if eng.code_mode_bridge is not None and eng.workspace is not None:
+        try:
+            await eng.code_mode_bridge.start_loopback()
+            me.closers.append(eng.code_mode_bridge.close)
+        except Exception as e:
+            journal.write("error", where="code_mode.start", error=type(e).__name__)
+
     if not firm:
         from ..kernel.morning import MorningBriefEngine
         morning_brief = MorningBriefEngine(
@@ -187,7 +194,7 @@ async def start_daemons(
         )
         conversation.morning = morning_brief
         if re.fullmatch(r"\d\d:\d\d", settings.morning_brief_at):
-            me.tasks.append(asyncio.create_task(morning_brief.run_forever(conn.own_chat)))
+            me.tasks.append(asyncio.create_task(morning_brief.run_forever(notify)))
         from ..kernel.proactive import ProactiveDaemon
         proactive_daemon = ProactiveDaemon(
             eng.unified_db, str(settings.owner_id), eng.anticipation_engine, journal,
@@ -199,14 +206,14 @@ async def start_daemons(
         )
         conversation.proactive = proactive_daemon
         if eng.event_bus is not None:
-            eng.event_bus.subscribe(lambda evt: proactive_daemon.handle_event(evt, conn.own_chat))
+            eng.event_bus.subscribe(lambda evt: proactive_daemon.handle_event(evt, notify))
         if settings.proactive_interval_s > 0:
-            me.tasks.append(asyncio.create_task(proactive_daemon.run_forever(conn.own_chat)))
+            me.tasks.append(asyncio.create_task(proactive_daemon.run_forever(notify)))
 
     if eng.sourcing_engine is not None:
         conversation.sourcing = eng.sourcing_engine
         if re.fullmatch(r"\d\d:\d\d", settings.sourcing_at):
-            me.tasks.append(asyncio.create_task(eng.sourcing_engine.run_forever(conn.own_chat)))
+            me.tasks.append(asyncio.create_task(eng.sourcing_engine.run_forever(notify)))
     if briefer is not None:
         me.tasks.append(asyncio.create_task(briefer.run_forever()))
     if conn.reading_on and host and settings.reading_repo and settings.reading_token and re.fullmatch(r"\d\d:\d\d", settings.review_at):

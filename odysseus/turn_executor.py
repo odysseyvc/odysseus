@@ -244,7 +244,7 @@ async def run_turn_leased(
             if by_message:
                 await chat.status(line)
             else:
-                before = redact_mod.redact_secrets(redact_mod.strip_think_tags(shown["text"])).strip()
+                before = redact_mod.sanitize_user_output(shown["text"]).strip()
                 await chat.draft(draft_id, (before[:TELEGRAM_LIMIT - len(line) - 2] + "\n\n" + line) if before else line)
         except Exception:
             return

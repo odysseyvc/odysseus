@@ -210,6 +210,7 @@ class StatelessAgentRunner:
         prefetcher: Any = None,
         slim_prompt: bool = False,
         durable: Any = None,
+        verifier: Any = None,
         **_ignored: Any,
     ):
         self._s = settings
@@ -231,6 +232,7 @@ class StatelessAgentRunner:
         self._prefetcher = prefetcher
         self._slim_prompt = bool(slim_prompt)
         self._durable = durable
+        self._verifier = verifier
         self._run_lock = asyncio.Lock()
 
         # AgentRunner-compatible public attributes
@@ -725,6 +727,39 @@ class StatelessAgentRunner:
         self.last_route = None
         tool_failures: dict[str, int] = {}
         had_tool_error = False
+        tool_outcomes: list[dict[str, Any]] = []
+        critic_retries = 0
+        durable_run_id = ""
+        durable_step_idx = 0
+        durable_status = "done"
+
+        if self._durable is not None and self._persist:
+            try:
+                inc_runs = await asyncio.to_thread(self._durable.incomplete_runs)
+                norm_raw = " ".join(raw_prompt.split())
+                for prev_run in inc_runs or ():
+                    prev_id = str(prev_run.get("run_id") or "")
+                    if not prev_id:
+                        continue
+                    if prev_run.get("status") == "running" and " ".join(str(prev_run.get("prompt") or "").split()) == norm_raw:
+                        prev_steps = await asyncio.to_thread(self._durable.list_steps, prev_id)
+                        done_names = [f"{s['name']}({s['status']})" for s in (prev_steps or ()) if s.get("status") in ("done", "approved")]
+                        if done_names:
+                            prompt = (
+                                "[Prior interrupted progress recovered: completed steps "
+                                + ", ".join(done_names[:12])
+                                + ". Do not repeat already-completed side-effecting steps.]\n\n"
+                                + prompt
+                            )
+                        await asyncio.to_thread(self._durable.complete_run, prev_id, status="superseded")
+                        self._journal.write("durable_recover", prev_run_id=prev_id, steps=len(done_names))
+                        break
+                started_run = await asyncio.to_thread(
+                    self._durable.start_run, raw_prompt[:4000], kind="turn", metadata={"session_id": self.session_id},
+                )
+                durable_run_id = str((started_run or {}).get("run_id") or "")
+            except Exception as e:
+                self._journal.write("error", where="stateless.durable_start", error=type(e).__name__)
 
         if images:
             user_content: Any = [
@@ -956,6 +991,7 @@ class StatelessAgentRunner:
 
                 if resp.stop_reason == "refusal":
                     refused = True
+                    durable_status = "refused"
                     break
 
                 if cut_off:
@@ -969,6 +1005,22 @@ class StatelessAgentRunner:
                         if self._persist:
                             await asyncio.to_thread(self._db.append_message, self._tenant_id, self.session_id, "user", CUT_OFF)
                         continue
+                    if self._verifier is not None and tool_outcomes and last_text.strip() and critic_retries < 1:
+                        from .verifier import ParallelCritic
+                        report = await ParallelCritic().audit_deliverable(last_text, tool_outcomes=tool_outcomes)
+                        if report.hallucinated_success:
+                            critic_retries += 1
+                            self._journal.write("verifier_critic", approved=False, issues=report.issues[:3])
+                            correction = (
+                                "[From the program: your previous draft claimed a completed action, "
+                                "but tool telemetry shows it failed or did not succeed. Correct your reply "
+                                "so it accurately reflects what actually happened.]"
+                            )
+                            messages.append({"role": "user", "content": correction})
+                            if self._persist:
+                                await asyncio.to_thread(self._db.append_message, self._tenant_id, self.session_id, "user", correction)
+                            last_text = said
+                            continue
                     break
 
                 for tc in resp.tool_calls:
@@ -1007,11 +1059,32 @@ class StatelessAgentRunner:
                 for idx, (tc, r) in enumerate(zip(resp.tool_calls, results)):
                     is_err = bool(r.get("is_error"))
                     res_text = str(r.get("content") or "")
+                    tool_outcomes.append({"tool": tc.name, "is_error": is_err, "denied": res_text.startswith("Denied:")})
+                    if self._durable is not None and durable_run_id:
+                        try:
+                            await asyncio.to_thread(
+                                self._durable.record_step,
+                                durable_run_id,
+                                durable_step_idx,
+                                "tool",
+                                tc.name,
+                                tc.arguments,
+                                {"ok": not is_err, "preview": res_text[:400]},
+                                status=("error" if is_err else "done"),
+                            )
+                            durable_step_idx += 1
+                        except Exception:
+                            pass
                     is_rl = is_err and ("429" in res_text or "rate limit" in res_text.lower() or "too many" in res_text.lower())
                     is_mut = tc.name not in (FIND_CAPABILITY_NAME, "tool_result_read", "session_search") and not only_reads(tc.name)
                     progress.came_back(is_err, is_mutation=is_mut, rate_limited=is_rl)
                     if not is_err:
                         deduped = progress.observe_result(f"mcp__{SERVER}__{tc.name}", tc.arguments, res_text)
+                        if self._verifier is not None:
+                            vr = self._verifier.verify(tc.name, tc.arguments, {"content": deduped, "is_error": False})
+                            if vr.silent_failure:
+                                self._journal.write("verifier", tool=tc.name, ok=False, silent_failure=True, reason=vr.reason)
+                                deduped = deduped + f"\n[Verification warning: {vr.hint}]"
                         r["content"] = maybe_offload_result(tc.name, tc.id, deduped, cache_dir=cache_dir, budget=budget)
                         continue
                     if res_text == NOT_FINISHED or res_text.startswith("Denied:"):
@@ -1058,6 +1131,7 @@ class StatelessAgentRunner:
             else:
                 limit_hit = "turn_limit"
         except Exception as e:
+            durable_status = "stopped" if self._stopped else "error"
             spent = round(sum(self._calls.values()), 5)
             self._journal.write("error", where="stateless.run", error=type(e).__name__, message=str(e)[:400])
             cls = classify_llm_error(0, str(e))
@@ -1069,6 +1143,12 @@ class StatelessAgentRunner:
             return Outcome("stopped" if self._stopped else "error", text=last_text, cost_usd=spent, turns=len(self._calls), detail=err_detail)
         finally:
             self._running = False
+            if self._durable is not None and durable_run_id:
+                final_ds = "stopped" if self._stopped else (limit_hit or durable_status)
+                try:
+                    await asyncio.to_thread(self._durable.complete_run, durable_run_id, status=final_ds, output=last_text[:4000])
+                except Exception:
+                    pass
 
         # A conversation that has grown long is condensed to notes written by the model, with its last exchanges kept
         # whole. It used to be cut to its last sixteen messages once it passed a size that the tools and instructions

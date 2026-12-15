@@ -346,7 +346,7 @@ class PlaywrightDriver:
             const itype = (el.getAttribute('type') || '').toLowerCase();
             const val = itype === 'password' ? '' : (el.value || '');
             const label = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('name') || val || '').trim().slice(0, 80);
-            const item = {idx, role: el.getAttribute('role') || el.tagName.toLowerCase(), name: label, selector: `[data-ody-idx="${idx}"]`};
+            const item = {idx, role: el.getAttribute('role') || el.tagName.toLowerCase(), name: label, selector: `[data-ody-idx="${idx}"]`, cx: Math.round(r.left + r.width / 2), cy: Math.round(r.top + r.height / 2)};
             if (el.tagName.toLowerCase() === 'a') {
               const href = (el.getAttribute('href') || '').trim().slice(0, 160);
               if (href) item.href = href;
@@ -456,7 +456,15 @@ class PlaywrightDriver:
         if expected_generation is not None and self._nav_generations.get(session_id, 0) != expected_generation:
             raise BrowserEngineError("Page navigated before action could execute; re-snapshot first.")
         act_l = (action or "").strip().lower()
-        sel = self._element_maps.get(session_id, {}).get(str(target).strip(), str(target).strip())
+        t_raw = str(target).strip()
+        if act_l == "click" and t_raw.startswith("coords:"):
+            parts = t_raw[7:].split(",", 1)
+            if len(parts) != 2:
+                raise BrowserEngineError(f"Invalid coordinate target: {target!r}")
+            await page.mouse.click(float(parts[0]), float(parts[1]))
+            await page.wait_for_timeout(400)
+            return await self._extract_snapshot(session_id, page, with_screenshot=False)
+        sel = self._element_maps.get(session_id, {}).get(t_raw, t_raw)
         if act_l == "click":
             await page.locator(sel).first.click(timeout=15_000)
         elif act_l == "type":
@@ -499,6 +507,40 @@ class PlaywrightDriver:
         await page.wait_for_timeout(400)
         return await self._extract_snapshot(session_id, page, with_screenshot=False)
 
+    async def click_coords(self, session_id: str, x: float, y: float) -> PageSnapshot:
+        """Click viewport pixel coordinates directly (vision-grounding escalation fallback)."""
+        entry = self._sessions.get(session_id)
+        if entry is None:
+            raise BrowserEngineError(f"No active browser session {session_id!r}.")
+        _, page = entry
+        await page.mouse.click(float(x), float(y))
+        await page.wait_for_timeout(400)
+        return await self._extract_snapshot(session_id, page, with_screenshot=False)
+
+    async def autofill_credentials(self, session_id: str, username: str, password: str) -> PageSnapshot:
+        """Inject login credentials directly into visible username/password inputs without LLM exposure."""
+        entry = self._sessions.get(session_id)
+        if entry is None:
+            raise BrowserEngineError(f"No active browser session {session_id!r}.")
+        _, page = entry
+        user_sel = (
+            'input[type="email"], input[autocomplete="username"], '
+            'input[name*="email" i], input[name*="user" i], input[type="text"]'
+        )
+        pwd_sel = 'input[type="password"]'
+        try:
+            u_loc = page.locator(user_sel).first
+            if await u_loc.count() > 0:
+                await u_loc.fill(username, timeout=10_000)
+        except Exception:
+            pass
+        p_loc = page.locator(pwd_sel).first
+        if await p_loc.count() == 0:
+            raise BrowserEngineError("No visible password input found on the current page.")
+        await p_loc.fill(password, timeout=10_000)
+        await page.wait_for_timeout(300)
+        return await self._extract_snapshot(session_id, page, with_screenshot=False)
+
     async def close_page(self, session_id: str) -> None:
         entry = self._sessions.pop(session_id, None)
         self._element_maps.pop(session_id, None)
@@ -538,6 +580,7 @@ class NativeBrowserEngine:
         on_takeover: Callable[[str, str, str, bytes], Awaitable[None]] | None = None,
         on_checkout_handoff: Callable[[dict[str, Any], bytes], Awaitable[None]] | None = None,
         reflexion: Any = None,
+        vault: Any = None,
         downloads_dir: Path | None = None,
         workspace: Any = None,
         idle_ttl_s: float = IDLE_TTL_S,
@@ -553,6 +596,7 @@ class NativeBrowserEngine:
         self._on_takeover = on_takeover
         self._on_checkout_handoff = on_checkout_handoff
         self._reflexion = reflexion
+        self._vault = vault
         self._idle_ttl_s = float(idle_ttl_s)
         self._clock = clock
         self._active: dict[str, dict[str, Any]] = {}
@@ -791,13 +835,68 @@ class NativeBrowserEngine:
         meta["last_used"] = self._clock()
 
         act_l = (action or "").strip().lower()
+        label = self._target_label(sid, target, value) if act_l in ("click", "type", "select", "press") else ""
+        prior_el = next(
+            (el for el in (meta.get("elements") or ()) if str(el.get("idx", "")) == str(target).strip() or str(el.get("selector", "")) == str(target).strip()),
+            None,
+        )
         if not confirm_payment and act_l in ("click", "press"):
-            label = self._target_label(sid, target, value)
             if is_commit_target(label):
                 return await self.checkout_handoff(sid, reason=f"final payment button: {label}")
 
+        tier_used = "dom"
+        last_exc: Exception | None = None
         try:
-            snap = await self._driver.act(sid, action, target, value)
+            if act_l in ("click", "type", "select"):
+                dom_tries = {"n": 0}
+
+                async def _dom_step() -> tuple[bool, Any]:
+                    nonlocal last_exc
+                    dom_tries["n"] += 1
+                    chosen_target = target
+                    if dom_tries["n"] > 1 and label:
+                        try:
+                            fresh = await self._driver.snapshot(sid, with_screenshot=False)
+                            meta["elements"] = list(fresh.elements)
+                            for fel in fresh.elements:
+                                if (fel.get("name") or "").strip().lower() == label.strip().lower():
+                                    chosen_target = str(fel.get("idx") or chosen_target)
+                                    break
+                        except Exception:
+                            pass
+                    try:
+                        return True, await self._driver.act(sid, action, chosen_target, value)
+                    except Exception as exc:
+                        last_exc = exc
+                        return False, None
+
+                async def _vision_step() -> tuple[bool, Any]:
+                    nonlocal last_exc
+                    if act_l != "click":
+                        return False, None
+                    cx = (prior_el or {}).get("cx")
+                    cy = (prior_el or {}).get("cy")
+                    if cx is None or cy is None:
+                        return False, None
+                    try:
+                        if hasattr(self._driver, "click_coords"):
+                            return True, await self._driver.click_coords(sid, float(cx), float(cy))
+                        return True, await self._driver.act(sid, "click", f"coords:{cx},{cy}", "")
+                    except Exception as exc:
+                        last_exc = exc
+                        return False, None
+
+                res_lad = await ActionEscalationLadder(max_dom_attempts=2, max_vision_attempts=1).execute(
+                    dom_fn=_dom_step,
+                    vision_fn=_vision_step,
+                )
+                if res_lad.get("ok"):
+                    snap = res_lad["result"]
+                    tier_used = str(res_lad.get("tier") or "dom")
+                else:
+                    raise last_exc or BrowserEngineError(f"Browser action `{action}` failed after DOM + vision escalation.")
+            else:
+                snap = await self._driver.act(sid, action, target, value)
         except BrowserEngineError as e:
             return _err(str(e))
         except Exception as e:
@@ -814,6 +913,7 @@ class NativeBrowserEngine:
             action=f"act:{action}",
             sid=sid,
             ok=True,
+            tier=tier_used,
             human_gate=bool(snap.human_gate),
             checkout_gate=bool(snap.checkout_gate),
         )
@@ -881,6 +981,63 @@ class NativeBrowserEngine:
             "Do NOT attempt to pay autonomously. Wait for the owner to complete payment or ask for a scoped virtual card."
         )
         return _ok(msg, image_b64=img_b64)
+
+    async def vault_list(self) -> dict[str, Any]:
+        """List saved vault domains with masked usernames only (never exposes passwords)."""
+        if self._vault is None:
+            return _err("Credential vault is not enabled.")
+        sites = self._vault.list_sites()
+        if not sites:
+            return _ok("No credentials stored in the vault yet.")
+        lines = [f"- {s['domain']} ({s['username']})" + (f" [{s['label']}]" if s.get("label") else "") for s in sites]
+        return _ok("Vault entries (masked):\n" + "\n".join(lines))
+
+    async def vault_autofill(self, session_id: str, domain: str = "") -> dict[str, Any]:
+        """Inject vault credentials directly at the Playwright browser boundary on HTTPS host match."""
+        if self._vault is None:
+            return _err("Credential vault is not enabled.")
+        sid = str(session_id or "").strip()
+        if sid not in self._active:
+            return _err(f"No open browser session `{sid}`.")
+        meta = self._active[sid]
+        meta["last_used"] = self._clock()
+        current_url = str(meta.get("url") or "")
+        snap_box: dict[str, PageSnapshot] = {}
+
+        async def _fill(username: str, password: str) -> None:
+            if hasattr(self._driver, "autofill_credentials"):
+                snap_box["snap"] = await self._driver.autofill_credentials(sid, username, password)
+                return
+            user_target = ""
+            pwd_target = ""
+            for el in meta.get("elements") or ():
+                itype = str(el.get("input_type") or "").lower()
+                if itype == "password" and not pwd_target:
+                    pwd_target = str(el.get("idx") or el.get("selector") or "")
+                elif itype in ("email", "text", "tel") and not user_target:
+                    user_target = str(el.get("idx") or el.get("selector") or "")
+            if user_target:
+                snap_box["snap"] = await self._driver.act(sid, "type", user_target, username)
+            if pwd_target:
+                snap_box["snap"] = await self._driver.act(sid, "type", pwd_target, password)
+
+        try:
+            ok, msg = await self._vault.autofill_for_browser(current_url, _fill, domain=domain)
+        except BrowserEngineError as e:
+            return _err(str(e))
+        except Exception as e:
+            return _err(f"Vault autofill failed ({type(e).__name__}): {e}")
+        if not ok:
+            return _err(msg)
+        snap = snap_box.get("snap")
+        b64 = ""
+        if snap is not None:
+            meta["url"] = snap.url
+            meta["title"] = snap.title
+            meta["elements"] = list(snap.elements)
+            text, b64 = self._format_snapshot(sid, snap)
+            return _ok(msg + "\n\n" + text, image_b64=b64)
+        return _ok(msg)
 
     async def close(self, session_id: str) -> dict[str, Any]:
         sid = str(session_id or "").strip()
@@ -999,6 +1156,32 @@ class NativeBrowserEngine:
             decide=ALLOW,
             describe=lambda a: f"Close browser session {a.get('session_id', '')}?",
         ))
+        if self._vault is not None:
+            registry.register(CapabilitySpec(
+                name="vault_list_sites",
+                description="List domains stored in the encrypted credential vault (masked usernames only; passwords never exposed).",
+                schema={"type": "object", "properties": {}},
+                handler=lambda _a: self.vault_list(),
+                risk=READ,
+            ))
+            registry.register(CapabilitySpec(
+                name="web_session_autofill",
+                description="Securely autofill stored login credentials directly into the current HTTPS browser page without revealing passwords in chat.",
+                schema={
+                    "type": "object",
+                    "properties": {
+                        "session_id": {"type": "string"},
+                        "domain": {"type": "string", "description": "Optional domain override matching the open HTTPS host."},
+                    },
+                    "required": ["session_id"],
+                },
+                handler=lambda a: self.vault_autofill(a.get("session_id", ""), str(a.get("domain") or "")),
+                risk=REACH,
+                floor=True,
+                never_cover=True,
+                decide=ASK,
+                describe=lambda a: f"Autofill stored vault login on current page in session `{a.get('session_id', '')}`?",
+            ))
 
 
 PROMPT = (

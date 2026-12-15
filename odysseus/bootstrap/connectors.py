@@ -154,9 +154,14 @@ async def build_connectors(
     reading_on = reading_enabled(settings)
 
     attio = None
-    if vc_on or settings.attio_file is not None:
+    if vc_on or settings.attio_file is not None or settings.attio_api_key:
+        from ..attio_rest import DirectRestAttioBackend, HybridAttioBackend
+
         attio_tokens = FileTokens(settings.attio_file or settings.data_dir / "attio.json")
-        attio = Attio(McpBackend(attio_tokens), journal) if attio_tokens.signed_in() else None
+        if attio_tokens.signed_in() or settings.attio_api_key:
+            rest_attio = DirectRestAttioBackend(tokens=attio_tokens, api_key=settings.attio_api_key)
+            mcp_attio = McpBackend(attio_tokens) if attio_tokens.signed_in() else None
+            attio = Attio(HybridAttioBackend(rest_attio, mcp=mcp_attio), journal)
     services = connected_services(settings.data_dir, journal)
     mark("services")
 

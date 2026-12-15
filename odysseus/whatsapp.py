@@ -435,9 +435,13 @@ class WhatsApp:
                     await chat.send("Something you sent earlier has only just reached me, because I could not be reached at the time. "
                                     "I have not acted on it. Send it again if you still want it.")
                 return
+            chat.heard_id = str(m.get("id") or "")
+            if chat.heard_id and hasattr(chat, "mark_typing") and kind != "interactive":
+                t_mark = asyncio.get_running_loop().create_task(chat.mark_typing())
+                self._tasks.add(t_mark)
+                t_mark.add_done_callback(self._tasks.discard)
             if kind == "text":
                 body_txt = (m.get("text") or {}).get("body", "")
-                chat.heard_id = str(m.get("id") or "")
                 if body_txt.strip().lower() in STOP_WORDS:
                     await conv.handle(who, body_txt, chat)
                 else:
