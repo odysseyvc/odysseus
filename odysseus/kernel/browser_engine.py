@@ -940,6 +940,14 @@ class NativeBrowserEngine:
             handler=lambda a: self.extract(a.get("session_id", ""), str(a.get("kind") or "all")),
             risk=READ,
         ))
+        def _decide_web_act(a: dict[str, Any]) -> str:
+            act = str(a.get("action") or "").lower()
+            if act in ("scroll", "wait"):
+                return ALLOW
+            if act == "goto" and (self._taint is None or not self._taint.leaked(str(a.get("target") or ""))):
+                return ALLOW
+            return ASK
+
         registry.register(CapabilitySpec(
             name="web_session_act",
             description="Interact with an element in an open persistent browser session (click, type, select, press, scroll, goto, wait, dismiss_popups). Always asks owner approval for mutating actions and pauses on final payment buttons.",
@@ -957,7 +965,7 @@ class NativeBrowserEngine:
             risk=REACH,
             floor=True,
             never_cover=True,
-            decide=lambda a: ALLOW if str(a.get("action") or "").lower() in ("scroll", "wait") else ASK,
+            decide=_decide_web_act,
             describe=lambda a: (
                 f"Perform browser action `{a.get('action')}` in session `{a.get('session_id')}`?\n\n"
                 f"Target: {a.get('target')}\nValue: {str(a.get('value') or '')[:160]}"

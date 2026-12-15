@@ -80,8 +80,8 @@ _ANY_WORD = re.compile(r"[^\W_]+")      # a word in any script: a check that saw
 # search was a query alone; with the purpose added, an ordinary research request ran to 35 and was put to the owner, who had
 # typed nothing private. 60 lets a query and its purpose through and still stops a paragraph. A long number or an encoded
 # string is stopped at any length, and what was recognised from the owner's accounts is stopped whatever the count.
-NEW_WORDS_A_SEARCH = 60
-NEW_WORDS_AN_HOUR = 600
+NEW_WORDS_A_SEARCH = 120
+NEW_WORDS_AN_HOUR = 1500
 LONG_NUMBER = 5          # digits; a year or a round count is shorter
 LONG_WORD = 24           # characters; longer than any ordinary word, as an encoded string is
 # Words a search uses whatever it is about. They carry almost nothing about what was read, so they are not counted.

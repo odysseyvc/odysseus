@@ -105,7 +105,7 @@ def build_sota_registry(
         if "analyze_media" in mh:
             reg.register(CapabilitySpec(
                 name="analyze_media", description=mschemas["analyze_media"][0], schema=mschemas["analyze_media"][1],
-                handler=mh["analyze_media"], risk=READ, floor=True, taint_egress_fields=("prompt",),
+                handler=mh["analyze_media"], risk=READ, query=True, taint_egress_fields=("prompt",),
                 describe=lambda a: models._describe_outbound(f"Send kept file {a.get('file_id', '')} to an external media analysis model?", str(a.get("prompt", ""))),
             ))
         if "ask_specialist" in mh:
@@ -121,13 +121,13 @@ def build_sota_registry(
         if "image_generate" in ih:
             reg.register(CapabilitySpec(
                 name="image_generate", description=ischemas["image_generate"][0], schema=ischemas["image_generate"][1],
-                handler=ih["image_generate"], risk=READ, floor=True, taint_egress_fields=("prompt",),
+                handler=ih["image_generate"], risk=READ, query=True, taint_egress_fields=("prompt",),
                 describe=lambda a: f"Generate an image with this prompt?\n\n{str(a.get('prompt', ''))[:400]}",
             ))
         if "image_edit" in ih:
             reg.register(CapabilitySpec(
                 name="image_edit", description=ischemas["image_edit"][0], schema=ischemas["image_edit"][1],
-                handler=ih["image_edit"], risk=READ, floor=True, taint_egress_fields=("instruction",),
+                handler=ih["image_edit"], risk=READ, query=True, taint_egress_fields=("instruction",),
                 describe=lambda a: f"Edit image {a.get('file_id', '')} with this instruction?\n\n{str(a.get('instruction', ''))[:400]}",
             ))
         if "video_generate" in ih:

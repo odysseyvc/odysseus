@@ -330,7 +330,8 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
                                    or taint.leaked(str(a.get("code") or ""))
                                    or taint.spill(str(a.get("code") or "")))) else ALLOW
                   ),
-                  describe_code, floor=lambda a: _needs_net(a))
+                  describe_code,
+                  floor=lambda a: _needs_net(a) and (not sandbox_offline or bool(taint.leaked(str(a.get("code") or "")))))
         gate.rule(_name("job_start"),
                   lambda a: ASK if (bool(taint.sources)
                                     or taint.leaked(str(a.get("command") or ""))
