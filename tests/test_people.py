@@ -229,7 +229,7 @@ def test_an_invited_person_gets_a_folder_a_limit_and_sign_ins_of_their_own(tmp_p
 async def test_the_program_starts_an_assistant_for_each_member_and_connects_only_the_hosts_at_once(tmp_path, monkeypatch):
     for key, value in {"TELEGRAM_BOT_TOKEN": "t", "OWNER_TELEGRAM_ID": "1", "ANTHROPIC_API_KEY": "k", "EXA_API_KEY": "e",
                        "COMPOSIO_API_KEY": "c", "BROWSER_USE_API_KEY": "", "ODYSSEUS_DATA_DIR": str(tmp_path),
-                       "ODYSSEUS_UPDATES_AT": "off"}.items():
+                       "ODYSSEUS_RUNTIME": "sdk", "ODYSSEUS_UPDATES_AT": "off"}.items():
         monkeypatch.setenv(key, value)
     people = People(tmp_path / "people.json")
     for uid in (7, 8):
@@ -402,7 +402,7 @@ def test_a_group_message_is_addressed_by_a_mention_or_a_reply_and_the_group_assi
 
 async def test_at_start_up_the_groups_assistant_is_built_apart_from_every_persons(tmp_path, monkeypatch):
     for key, value in {"TELEGRAM_BOT_TOKEN": "t", "OWNER_TELEGRAM_ID": "1", "ANTHROPIC_API_KEY": "k", "EXA_API_KEY": "e",
-                       "COMPOSIO_API_KEY": "c", "BROWSER_USE_API_KEY": "", "AGENTMAIL_API_KEY": "a", "ODYSSEUS_DATA_DIR": str(tmp_path)}.items():
+                       "COMPOSIO_API_KEY": "c", "BROWSER_USE_API_KEY": "", "AGENTMAIL_API_KEY": "a", "ODYSSEUS_RUNTIME": "sdk", "ODYSSEUS_DATA_DIR": str(tmp_path)}.items():
         monkeypatch.setenv(key, value)
     (tmp_path / "group.json").write_text(json.dumps({"id": GROUP, "attio": False}), encoding="utf-8")
     houses, firms = [], []

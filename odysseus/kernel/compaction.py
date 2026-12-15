@@ -130,3 +130,37 @@ def prune_tool_results(
             new_blocks.append(b)
         out.append({**m, "content": new_blocks} if changed else m)
     return out, reclaimed
+
+
+def cap_visual_context(messages: list[dict[str, Any]], *, max_screenshots: int = 5) -> tuple[list[dict[str, Any]], int]:
+    """Keep only the newest `max_screenshots` base64 image blocks in context (prevents visual bloat)."""
+    keep_n = max(1, int(max_screenshots))
+    positions: list[tuple[int, int]] = []
+    for mi, m in enumerate(messages):
+        content = m.get("content")
+        if not isinstance(content, list):
+            continue
+        for bi, b in enumerate(content):
+            if isinstance(b, dict) and b.get("type") == "image":
+                positions.append((mi, bi))
+    if len(positions) <= keep_n:
+        return messages, 0
+
+    retire = set(positions[: len(positions) - keep_n])
+    retired_count = len(retire)
+    out: list[dict[str, Any]] = []
+    for mi, m in enumerate(messages):
+        content = m.get("content")
+        if not isinstance(content, list):
+            out.append(m)
+            continue
+        changed = False
+        new_blocks: list[dict[str, Any]] = []
+        for bi, b in enumerate(content):
+            if (mi, bi) in retire:
+                changed = True
+                new_blocks.append({"type": "text", "text": "[Earlier browser screenshot retired to preserve visual context]"})
+            else:
+                new_blocks.append(b)
+        out.append({**m, "content": new_blocks} if changed else m)
+    return out, retired_count

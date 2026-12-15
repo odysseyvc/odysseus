@@ -38,6 +38,7 @@ import asyncio
 import base64
 import json
 import re
+from .storage import atomic_write_json
 import string
 import unicodedata
 from dataclasses import dataclass, field
@@ -960,7 +961,7 @@ class Shelf:
         self._last_note = (slug, _at(at), self._now(), folder)
         if self._state is not None:
             try:
-                self._state.write_text(json.dumps({"slug": slug, "at": _at(at), "filed": self._now().isoformat(), "folder": folder}), encoding="utf-8")
+                atomic_write_json(self._state, {"slug": slug, "at": _at(at), "filed": self._now().isoformat(), "folder": folder})
             except OSError:
                 pass
 

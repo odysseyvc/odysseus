@@ -52,6 +52,16 @@ def _public(ip: str) -> bool:
     return net_safety.is_public_ip(ip)
 
 
+async def public_host(url: str) -> bool:
+    """True when the URL hostname resolves exclusively to public IP addresses."""
+    host = urlsplit(url).hostname or ""
+    try:
+        found = await asyncio.get_running_loop().getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    return bool(found) and all(_public(str(a[4][0])) for a in found)
+
+
 class PublicOnly(AbstractResolver):
     """Resolves a name and keeps only public addresses. Used for the connection itself, so the check cannot be raced."""
 

@@ -33,6 +33,7 @@ def build_sota_registry(
     sourcing: Any = None,
     reflexion: Any = None,
     clarify_broker: Any = None,
+    workspace: Any = None,
     group_firewall: tuple[Any, int] | None = None,
     tainted_fn: Any = None,
 ) -> CapabilityRegistry:
@@ -79,7 +80,8 @@ def build_sota_registry(
         ))
         reg.register(CapabilitySpec(
             name="custom_tool_delete", description=toolsmith_mod.SCHEMAS["custom_tool_delete"][0],
-            schema=toolsmith_mod.SCHEMAS["custom_tool_delete"][1], handler=th["custom_tool_delete"], risk=READ,
+            schema=toolsmith_mod.SCHEMAS["custom_tool_delete"][1], handler=th["custom_tool_delete"],
+            risk=CHANGE, decide=ASK, describe=lambda a: f"Delete custom tool `{a.get('name', '')}`?",
         ))
         reg.register(CapabilitySpec(
             name="custom_tool_create", description=toolsmith_mod.SCHEMAS["custom_tool_create"][0],
@@ -258,6 +260,9 @@ def build_sota_registry(
     if group_firewall is not None:
         bridge, group_chat_id = group_firewall
         bridge.register_into(reg, group_chat_id=group_chat_id)
+
+    if workspace is not None:
+        workspace.register_capabilities(reg)
 
     reg.audit()
     return reg

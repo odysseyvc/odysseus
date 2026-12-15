@@ -36,6 +36,13 @@ SAID_MOST = 400          # characters of the words that give a new company its p
 NOTE_MOST = 4000         # characters of one note; the owner is shown every character that is filed
 MATCH_BY = {"companies": ("domains", "name"), "people": ("email_addresses", "linkedin", "name"), "deals": ("name",)}
 MAX_STEPS = 24
+EXISTS_WORDS = ("uniqueness_conflict", "uniqueness conflict", "already exists")
+
+
+def exists_already(text: str) -> bool:
+    """Whether Attio's refusal to create says that a record with this website or email address is already there."""
+    low = (text or "").lower()
+    return any(w in low for w in EXISTS_WORDS)
 
 
 def _norm(v: Any) -> str:
@@ -449,7 +456,6 @@ class Intake:
                             # little behind its writes, so the look a moment ago can miss a record made seconds before,
                             # by this assistant or a colleague's. The refusal is then the truth: the record is there. It
                             # is looked up again and linked. If it still cannot be found, the refusal stands.
-                            from .attio import exists_already
                             if not exists_already(str(e)):
                                 raise
                             await asyncio.sleep(self.lag_s)

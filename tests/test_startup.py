@@ -26,7 +26,7 @@ class FakeDispatcher:
 async def test_the_program_assembles_with_everything_connected(tmp_path, monkeypatch):
     for key, value in {"TELEGRAM_BOT_TOKEN": "t", "OWNER_TELEGRAM_ID": "1", "ANTHROPIC_API_KEY": "k", "EXA_API_KEY": "e",
                        "COMPOSIO_API_KEY": "c", "BROWSER_USE_API_KEY": "b", "ODYSSEUS_BROWSER_ASK_SIGNED_IN": "",
-                       "ODYSSEUS_DATA_DIR": str(tmp_path)}.items():
+                       "ODYSSEUS_RUNTIME": "sdk", "ODYSSEUS_DATA_DIR": str(tmp_path)}.items():
         monkeypatch.setenv(key, value)
     started = []
 
@@ -48,7 +48,7 @@ async def test_the_program_assembles_with_everything_connected(tmp_path, monkeyp
 async def test_with_the_setting_on_a_signed_in_browser_run_reaches_the_gate(tmp_path, monkeypatch):
     for key, value in {"TELEGRAM_BOT_TOKEN": "t", "OWNER_TELEGRAM_ID": "1", "ANTHROPIC_API_KEY": "k", "EXA_API_KEY": "e",
                        "COMPOSIO_API_KEY": "", "BROWSER_USE_API_KEY": "b", "ODYSSEUS_BROWSER_ASK_SIGNED_IN": "1",
-                       "ODYSSEUS_DATA_DIR": str(tmp_path)}.items():
+                       "ODYSSEUS_RUNTIME": "sdk", "ODYSSEUS_DATA_DIR": str(tmp_path)}.items():
         monkeypatch.setenv(key, value)
     started = []
 
@@ -66,7 +66,7 @@ async def test_the_program_assembles_with_nothing_optional(tmp_path, monkeypatch
     for key in ("COMPOSIO_API_KEY", "BROWSER_USE_API_KEY", "ODYSSEUS_BROWSER_ASK_SIGNED_IN"):
         monkeypatch.setenv(key, "")
     for key, value in {"TELEGRAM_BOT_TOKEN": "t", "OWNER_TELEGRAM_ID": "1", "ANTHROPIC_API_KEY": "k", "EXA_API_KEY": "e",
-                       "ODYSSEUS_DATA_DIR": str(tmp_path)}.items():
+                       "ODYSSEUS_RUNTIME": "sdk", "ODYSSEUS_DATA_DIR": str(tmp_path)}.items():
         monkeypatch.setenv(key, value)
 
     async def fake_start(self):
@@ -121,7 +121,7 @@ async def test_imessage_is_a_choice_on_with_its_settings_and_off_by_one_word(tmp
     for key, value in {"TELEGRAM_BOT_TOKEN": "t", "OWNER_TELEGRAM_ID": "1", "ANTHROPIC_API_KEY": "k", "EXA_API_KEY": "e",
                        "COMPOSIO_API_KEY": "", "BROWSER_USE_API_KEY": "", "WHATSAPP_TOKEN": "", "ODYSSEUS_PUBLIC_URL": "",
                        "LINQ_API_TOKEN": "tok", "LINQ_NUMBER": "+12025550100", "LINQ_WEBHOOK_SECRET": "whsec_c2VjcmV0", "OWNER_IMESSAGE": "+919820012345",
-                       "ODYSSEUS_PORT": str(free_port())}.items():
+                       "ODYSSEUS_RUNTIME": "sdk", "ODYSSEUS_PORT": str(free_port())}.items():
         monkeypatch.setenv(key, value)
 
     async def fake_start(self):

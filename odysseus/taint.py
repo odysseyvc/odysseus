@@ -55,6 +55,8 @@ from itertools import islice
 from pathlib import Path
 from typing import Callable
 
+from .storage import atomic_write_bytes
+
 SHINGLE = 6
 MAX_FINGERPRINTS = 300_000
 
@@ -135,8 +137,7 @@ class Taint:
                 self._rewrite()
 
     def _rewrite(self) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_bytes(struct.pack(f">{len(self._known)}Q", *self._known))
+        atomic_write_bytes(self._path, struct.pack(f">{len(self._known)}Q", *self._known))
 
     def __len__(self) -> int:
         return len(self._known)

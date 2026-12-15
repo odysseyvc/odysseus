@@ -31,6 +31,9 @@ SEEN_NOTE = ("WHAT THE PAGES SHOW BESIDES THEIR TEXT. A separate reader was show
 UNSEEN_NOTE = "(The pages of this file could not be looked at this time, so charts, logos and pictures in it are not described.)"
 PDF = "application/pdf"
 # What stands in for the owner's words when a file comes with none. It is the program speaking, after the file's end.
+NO_MESSAGE_GENERAL = ("(The owner sent this file with no message. Summarize briefly what it is, "
+                      "extract key details or action items, and ask what they would like to do with it.)")
+# Legacy VC file-with-no-message instruction (kept for VC pack & partner eval compatibility).
 NO_MESSAGE = ("(The owner sent this file with no message. If it is a pitch deck or another company's fundraising material, do not describe it "
               "and ask what to do. Deal with it now, as your instructions for a pitch deck say, and do every step: 1. search the web for the "
               "company and its founders by name; 2. file it, which includes a deal at the earliest stage of the pipeline with the owner as its "

@@ -189,11 +189,12 @@ def test_a_routine_or_watch_is_set_up_unasked_only_if_its_own_text_carries_nothi
 
 
 def test_agents_said_to_have_no_tools_are_given_servers_without_them():
-    from odysseus.__main__ import unfinished
     import inspect
-    from odysseus import __main__ as program
-    source = inspect.getsource(program.assemble)
-    assert "make_page_reader(settings, journal, empty_server()" in source and "mail_only=True" in source
+    from odysseus import bootstrap as bootstrap_mod
+    from odysseus.bootstrap import daemons as daemons_mod
+    boot_src = inspect.getsource(bootstrap_mod.assemble_assistant)
+    daemon_src = inspect.getsource(daemons_mod)
+    assert "make_page_reader(" in boot_src and "empty_server()" in boot_src and "mail_only=True" in daemon_src
 
 
 def test_a_brief_that_ends_does_not_hide_an_interrupted_conversation(tmp_path):
@@ -211,9 +212,11 @@ def test_the_supervisor_leaves_before_the_heavy_libraries_are_loaded_and_the_sec
     import inspect
     from odysseus import __main__ as program
     from odysseus import review
+    from odysseus.bootstrap import daemons as daemons_mod
     source = inspect.getsource(program)
     assert source.index("sys.exit(supervise())") < source.index("from aiogram import"), "the process that only waits must not load what the child loads"
-    assert '"boot"' in source or "boot=marks" in source, "each start records how long its stages took"
+    daemon_src = inspect.getsource(daemons_mod)
+    assert '"boot"' in daemon_src or "boot=marks" in daemon_src, "each start records how long its stages took"
     outer = inspect.getsource(review.anthropic_call).split("def client()")[0]
     assert "import anthropic" not in outer, "the library is loaded on first use or by warm(), never while the program is starting"
     assert callable(review.anthropic_call("k").warm)

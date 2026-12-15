@@ -1,0 +1,159 @@
+"""Messaging channel adapters and notification routing for one Assistant."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from ..config import Settings, imessage_on, vobiz_on
+from ..journal import Journal
+from ..linq import Linq
+from ..linq import attach as attach_linq
+from ..linq import make_fetch
+from ..routines import OutageAlerter
+from ..telegram import TelegramChat
+from ..whatsapp import WhatsApp, make_http
+
+
+@dataclass
+class ChannelsBundle:
+    web_app: Any
+    whatsapp: Any
+    telegram: Any
+    vobiz: Any
+    by_whatsapp: Any
+    on_whatsapp: bool
+    notify: Any
+    outage_alerter: OutageAlerter
+    imessage: Any
+
+
+def build_channels(
+    me: Any,
+    settings: Settings,
+    shared: Any,
+    host: bool,
+    journal: Journal,
+    conn: Any,
+    eng: Any,
+    conversation: Any,
+    web_app_box: dict[str, Any],
+    line_with_a_number: Any,
+) -> ChannelsBundle:
+    if host and settings.web_token and getattr(getattr(shared, "door", None), "listening", False):
+        from ..channels.web_app import WebAppChannel
+
+        def _google_conn() -> dict[str, Any]:
+            if conn.direct_google is not None and conn.direct_google.is_connected():
+                return {"name": "Gmail & Calendar", "connected": True, "detail": "Google Native"}
+            if conn.apps is not None:
+                try:
+                    if any(conn.apps._b.connected().values()):
+                        return {"name": "Gmail & Calendar", "connected": True, "detail": "Composio"}
+                except Exception:
+                    pass
+            return {"name": "Gmail & Calendar", "connected": False, "detail": "Not connected yet"}
+
+        web_app = web_app_box["web"] = WebAppChannel(
+            settings.web_token,
+            settings.owner_id,
+            conversation,
+            journal,
+            openai_api_key=settings.openai_api_key,
+            xai_api_key=settings.xai_api_key,
+            onboarding=eng.onboarding_concierge,
+            saas=eng.saas_control,
+            bundles=eng.action_bundles,
+            goals=eng.goals,
+            sourcing=eng.sourcing_engine,
+            workspace=eng.workspace,
+            memory_consolidator=eng.memory_consolidator,
+            event_bus=eng.event_bus,
+            proactive=getattr(conversation, "proactive", None),
+            gate=conn.gate,
+            public_url=settings.public_url,
+            connections_provider=lambda: [
+                {"name": "Telegram", "connected": True, "detail": "Primary chat channel"},
+                _google_conn(),
+                {"name": "Built-in browser", "connected": eng.native_browser is not None, "detail": "Persistent browser + takeover"},
+                {"name": "Phone Concierge", "connected": bool(eng.phone_concierge and eng.phone_concierge.offered), "detail": "Voice calls"},
+                {"name": "Cards & bank data", "connected": bool(eng.finance_desk and eng.finance_desk.offered), "detail": f"Max cap ${settings.max_card_usd:.0f}"},
+                {"name": "Local Companion", "connected": bool(eng.companion_bridge and eng.companion_bridge.offered), "detail": f"{len(getattr(eng.companion_bridge, '_devices', {}))} device(s) paired"},
+                {"name": "Federated A2A", "connected": eng.a2a_hub is not None, "detail": "Ed25519 /.well-known/agent.json"},
+                {"name": "Web Voice & Vision", "connected": True, "detail": "Live Speech + Screen Share"},
+            ],
+            status_provider=lambda: {
+                "runtime": settings.runtime,
+                "mode": settings.mode,
+                "model": settings.model,
+                "spent_usd": round(conn.ledger.spent_today(), 4),
+                "open_goals": len(eng.goals.list(include_closed=False)) if eng.goals is not None else 0,
+                "devices": len(getattr(eng.companion_bridge, "_devices", {})) if eng.companion_bridge is not None else 0,
+                "sourcing_enabled": eng.sourcing_engine is not None,
+            },
+        )
+        me.closers.append(web_app.attach(shared.door))
+    else:
+        web_app = None
+
+    whatsapp = None
+    if host and settings.whatsapp_token and settings.whatsapp_phone_id and settings.whatsapp_app_secret and settings.owner_whatsapp:
+        http, close_http = make_http(settings.whatsapp_token)
+        whatsapp = WhatsApp(
+            conversation, journal, http, phone_id=settings.whatsapp_phone_id, owner_number=settings.owner_whatsapp,
+            app_secret=settings.whatsapp_app_secret, verify_token=settings.whatsapp_verify_token, owner_id=settings.owner_id,
+            ids_file=settings.data_dir / "whatsapp.json", groups=lambda: getattr(shared, "groups", None),
+            people=lambda: getattr(shared, "house", None),
+        )
+        whatsapp.template, whatsapp.template_lang = settings.wa_template, settings.wa_template_lang
+        me.closers.append(close_http)
+    else:
+        close_http = None  # noqa: F841 (closer attached above when created)
+
+    telegram = conn.own_chat if conn.on_wa else TelegramChat(shared.bot, settings.owner_id)
+
+    vobiz = None
+    if host and vobiz_on(settings):
+        from ..vobiz import Vobiz
+        from ..vobiz import attach as attach_vobiz
+        from ..vobiz import make_http as vobiz_http
+
+        via, close_via = vobiz_http(settings.vobiz_auth_id, settings.vobiz_auth_token)
+        vobiz = Vobiz(
+            conversation, journal, via, auth_id=settings.vobiz_auth_id, channel_id=settings.vobiz_channel_id,
+            number=settings.vobiz_number, owner_number=settings.owner_whatsapp, secret=settings.vobiz_secret,
+            owner_id=settings.owner_id, ids_file=settings.data_dir / "whatsapp.json",
+            people=lambda: getattr(shared, "house", None),
+        )
+        vobiz.template, vobiz.template_lang = settings.wa_template, settings.wa_template_lang
+        me.closers += [attach_vobiz(vobiz, shared.door), close_via]
+
+    by_whatsapp = whatsapp or vobiz
+    if host:
+        shared.wa = line_with_a_number(vobiz, whatsapp) or by_whatsapp
+
+    on_whatsapp = by_whatsapp is not None and settings.notify_on == "whatsapp"
+    notify = me.notify = by_whatsapp.chat() if on_whatsapp else telegram
+    outage_alerter = OutageAlerter(notify.send, journal)
+
+    imessage = None
+    if host and imessage_on(settings):
+        linq_http, close_linq = make_http(settings.linq_token)
+        linq_fetch, close_fetch = make_fetch()
+        imessage = Linq(
+            conversation, journal, linq_http, number=settings.linq_number, owner_number=settings.owner_imessage,
+            secret=settings.linq_secret, owner_id=settings.owner_id, state_file=settings.data_dir / "linq.json",
+            fetch=linq_fetch,
+        )
+        me.closers += [attach_linq(imessage, shared.door), close_linq, close_fetch]
+
+    return ChannelsBundle(
+        web_app=web_app,
+        whatsapp=whatsapp,
+        telegram=telegram,
+        vobiz=vobiz,
+        by_whatsapp=by_whatsapp,
+        on_whatsapp=on_whatsapp,
+        notify=notify,
+        outage_alerter=outage_alerter,
+        imessage=imessage,
+    )

@@ -43,8 +43,8 @@ from .progress import Progress
 
 from .config import NO_LIMIT, Settings
 from .journal import Journal
-from .search import SERVER
-from .tools import ALLOWED_TOOLS
+from .kernel.pricing import DEAREST, HOUR_WRITE, PRICES, REFUSED, TOKEN_KINDS, Outcome, _most, estimate_usd
+from .kernel.tool_names import ALLOWED_TOOLS, SERVER
 
 SYSTEM_PROMPT = """You are Odysseus, a personal assistant for one person, who writes to you in a private chat on Telegram or WhatsApp.
 
@@ -128,44 +128,7 @@ None of this removes what the owner must be told. Always say plainly: what was s
 # All four were checked against the maker's price list (cache writes are the five-minute rate); prices change.
 # Not in the table: the small model costs five times as much on a prompt over 100,000 tokens, so an estimate
 # for such a prompt on that model is too low. No prompt this program builds for it comes near that size.
-PRICES = {
-    "claude-sonnet-5-5": (2.00, 10.00, 0.10, 2.50),
-    "claude-opus-5-5": (4.00, 20.00, 0.20, 5.00),
-    "claude-haiku-5-5": (0.10, 0.50, 0.01, 0.125),
-}
-HOUR_WRITE = 2.0     # a cache write kept for an hour, as a multiple of the plain input price
-DEAREST = max(PRICES.values())   # used for a model not in the table, so the estimate errs high
-
-
-def estimate_usd(model: str, usage: dict[str, Any]) -> float:
-    p_in, p_out, p_read, p_write = PRICES.get(model, DEAREST)
-    # A write kept for an hour (Settings.cache_1h) costs twice the plain input price, not the five-minute rate. The
-    # usage says how many of the written tokens were of that kind; without that it is all taken as five-minute.
-    written = usage.get("cache_creation_input_tokens") or 0
-    kinds = usage.get("cache_creation")
-    hour = min(written, int((kinds.get("ephemeral_1h_input_tokens") if isinstance(kinds, dict) else 0) or 0))
-    return (
-        (usage.get("input_tokens") or 0) * p_in
-        + (usage.get("output_tokens") or 0) * p_out
-        + (usage.get("cache_read_input_tokens") or 0) * p_read
-        + (written - hour) * p_write
-        + hour * p_in * HOUR_WRITE
-    ) / 1_000_000
-
-
-# What a model call is sent and writes, by kind: the name each has in the journal, and the name the maker gives it.
-TOKEN_KINDS = (("tokens_in", "input_tokens"), ("tokens_cache_read", "cache_read_input_tokens"),
-               ("tokens_cache_write", "cache_creation_input_tokens"), ("tokens_out", "output_tokens"))
-
-
-def _most(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
-    """Two reports of one model call's counts, as one: the larger of each. The counts only grow while a call runs (what
-    was sent is fixed at its start, what is written adds up), so the larger is the later, whichever order they came in."""
-    out = {**a, **{k: v for k, v in b.items() if v is not None}}
-    for _, k in TOKEN_KINDS:
-        if k in a or k in b:
-            out[k] = max(int(a.get(k) or 0), int(b.get(k) or 0))
-    return out
+# Pricing and Outcome live in odysseus.kernel.pricing (re-exported here for callers).
 
 
 APPS_PROMPT = """
@@ -285,16 +248,21 @@ Venture capital tools (use deterministic calculators — never do multi-step cap
 - `portfolio_fund_summary`: fund-level invested cost basis, FMV, realized proceeds, TVPI, DPI, RVPI, and anomaly watchlist from recorded updates."""
 
 
+_UNSET_VC: Any = object()
+
+
 def conversation_prompt(with_apps: bool, with_browser: bool = False, browser_asks: bool = False, with_files: bool = False,
                         with_anyapp: bool = False, with_watches: bool = False, with_attio: bool = False,
-                        with_vc: bool = False) -> str:
+                        with_vc: Any = _UNSET_VC) -> str:
     """The conversation's instructions, with whichever of mail, calendar and browser are connected."""
     assert _NO_ACCOUNTS in SYSTEM_PROMPT
+    vc_active = with_vc is True
+    include_deck = with_files and (vc_active or with_attio or with_vc is _UNSET_VC)
     missing = [w for w, have in (("read mail or calendars", with_apps), ("open web pages in a browser", with_browser)) if not have]
     limits = f"You cannot yet {', or '.join(missing)}." if missing else "There are still things you cannot do, and you say so plainly when asked for one."
     return SYSTEM_PROMPT.replace(_NO_ACCOUNTS, limits) + (APPS_PROMPT if with_apps else "") + (BROWSER_PROMPT.format(approval=_BROWSER_ASKS if browser_asks else _BROWSER_DOES_NOT_ASK) if with_browser else "") \
-        + (ANYAPP_PROMPT if with_anyapp else "") + (FILES_PROMPT + DECK_PROMPT.format(filing=_DECK_FILING if with_attio else "") if with_files else "") \
-        + (WATCH_PROMPT if with_watches else "") + (_attio_prompt() if with_attio else "") + (VC_TOOLS_PROMPT if with_vc else "") + tuned() + COMMANDS_PROMPT + VOICE_PROMPT
+        + (ANYAPP_PROMPT if with_anyapp else "") + (FILES_PROMPT + (DECK_PROMPT.format(filing=_DECK_FILING if with_attio else "") if include_deck else "") if with_files else "") \
+        + (WATCH_PROMPT if with_watches else "") + (_attio_prompt() if with_attio else "") + (VC_TOOLS_PROMPT if vc_active else "") + tuned() + COMMANDS_PROMPT + VOICE_PROMPT
 
 
 ROUTINE_APPS_PROMPT = """
@@ -321,20 +289,6 @@ tool_policy = make_policy(ALLOWED_TOOLS)
 
 LOOK_UP = "ToolSearch"     # the agent library's own tool for finding one of the tools it was given
 WEIGH_TIMEOUT_S = 5.0     # for the one question put to the agent library about what the tools weigh
-REFUSED = "The model declined to go on with this one, so nothing more was done. If that looks wrong, say it another way."
-
-
-@dataclass
-class Outcome:
-    status: str                 # done | stopped | stuck | budget | day_budget | turn_limit | error
-    text: str = ""
-    cost_usd: float = 0.0
-    turns: int = 0
-    detail: str = ""
-    # How long the owner waited for the first word of this task, and what the model was sent and wrote, by kind. Until these
-    # were kept, nothing could say whether a slow reply was the model thinking, a prompt paid for afresh, or the machine.
-    first_word_s: float | None = None
-    tokens: dict | None = None
 
 
 OnText = Callable[[str], Awaitable[None]]

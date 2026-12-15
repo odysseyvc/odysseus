@@ -48,6 +48,7 @@ from typing import Any, Awaitable, Callable, Protocol
 from .apps import hide_secrets
 from .config import NO_LIMIT
 from .gate import ALLOW, ASK, Gate
+from .storage import atomic_write_json
 from .journal import Journal
 
 BROWSE_TOOL = "mcp__odysseus__browse"
@@ -609,8 +610,7 @@ class Browser:
         self._sites.setdefault(host, {}).update(what)
         if self._sites_file is not None:
             try:
-                self._sites_file.parent.mkdir(parents=True, exist_ok=True)
-                self._sites_file.write_text(json.dumps(self._sites, indent=1), encoding="utf-8")
+                atomic_write_json(self._sites_file, self._sites, indent=1)
             except Exception as e:
                 self._journal.write("error", where="browser.sites", error=type(e).__name__)
 

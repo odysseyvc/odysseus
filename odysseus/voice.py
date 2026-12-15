@@ -23,8 +23,9 @@ words are spoken, never the lines code adds beneath a reply. It can be turned of
 """
 from __future__ import annotations
 
+import mimetypes
 import re
-from typing import Protocol
+from typing import Any, Iterable, Protocol
 
 MAX_BYTES = 20 * 1024 * 1024
 MAX_SECONDS = 600            # ten minutes; longer than that is a recording, not a message
@@ -67,6 +68,88 @@ class MistralVoice:
         if r.status_code >= 400:
             raise VoiceError(f"the speech service answered {r.status_code}")
         return base64.b64decode(r.json().get("audio_data") or "")
+
+
+DEEPGRAM_URL = "https://api.deepgram.com/v1/listen"
+GROQ_STT_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
+
+
+class FastVoiceSTT:
+    """Low-latency STT backend (Deepgram Nova-3 / Groq Whisper Turbo) with MistralVoice fallback."""
+
+    def __init__(
+        self,
+        *,
+        deepgram_api_key: str = "",
+        groq_api_key: str = "",
+        fallback: Any = None,
+        http_client: Any = None,
+        timeout_s: float = 20.0,
+    ):
+        self._deepgram_key = (deepgram_api_key or "").strip()
+        self._groq_key = (groq_api_key or "").strip()
+        self._fallback = fallback
+        self._client = http_client
+        self._timeout_s = max(1.0, float(timeout_s))
+
+    def _http(self) -> Any:
+        if self._client is None:
+            import httpx
+            self._client = httpx.Client(timeout=self._timeout_s)
+        return self._client
+
+    def close(self) -> None:
+        if self._client is not None and hasattr(self._client, "close"):
+            try:
+                self._client.close()
+            except Exception:
+                pass
+            self._client = None
+
+    def hear(self, data: bytes, filename: str = "voice.ogg", vocabulary: Iterable[str] = ()) -> str:
+        last_err: Exception | None = None
+        if self._deepgram_key:
+            try:
+                mime = mimetypes.guess_type(filename)[0] or "audio/ogg"
+                r = self._http().post(
+                    f"{DEEPGRAM_URL}?model=nova-3&smart_format=true",
+                    headers={"Authorization": f"Token {self._deepgram_key}", "Content-Type": mime},
+                    content=data,
+                )
+                if getattr(r, "status_code", 500) < 400:
+                    channels = ((r.json() or {}).get("results") or {}).get("channels") or []
+                    alts = (channels[0] or {}).get("alternatives") or [] if channels else []
+                    txt = " ".join(str((alts[0] or {}).get("transcript") or "").split()) if alts else ""
+                    if txt:
+                        return txt
+            except Exception as exc:
+                last_err = exc
+
+        if self._groq_key:
+            try:
+                r = self._http().post(
+                    GROQ_STT_URL,
+                    headers={"Authorization": f"Bearer {self._groq_key}"},
+                    files={"file": (filename or "voice.ogg", data)},
+                    data={"model": "whisper-large-v3-turbo"},
+                )
+                if getattr(r, "status_code", 500) < 400:
+                    txt = " ".join(str((r.json() or {}).get("text") or "").split())
+                    if txt:
+                        return txt
+            except Exception as exc:
+                last_err = exc
+
+        if self._fallback is not None:
+            return self._fallback.hear(data, filename, list(vocabulary))
+        if last_err is not None:
+            raise VoiceError(f"Fast STT failed: {type(last_err).__name__}") from last_err
+        raise VoiceError("No STT backend available")
+
+    def say(self, text: str) -> bytes:
+        if self._fallback is not None and hasattr(self._fallback, "say"):
+            return self._fallback.say(text)
+        raise VoiceError("No TTS backend configured")
 
 
 def speakable(text: str, most: int = SPEAK_MAX) -> str:

@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .gate import ALLOW, ASK, Gate
+from .storage import atomic_write_json
 
 RULE_KEEP, RULE_LIST, RULE_DROP = (f"mcp__odysseus__{n}" for n in ("rule_keep", "rule_list", "rule_drop"))
 MOST_RULES = 30         # every rule is read by the judge each time, so the list is kept short
@@ -86,8 +87,7 @@ class Rules:
         return [_flat(r) for r in got if isinstance(r, str) and _flat(r)][:MOST_RULES] if isinstance(got, list) else []
 
     def _write(self, rules: list[str]) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(json.dumps(rules, ensure_ascii=False, indent=1), encoding="utf-8")
+        atomic_write_json(self._path, rules, indent=1)
 
     def check(self, text: Any) -> str:
         """The sentence as it would be kept. Raises if it cannot be: so that the owner is never asked about one that would then be refused."""

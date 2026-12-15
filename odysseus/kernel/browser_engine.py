@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import inspect
 import ipaddress
 import json
 import re
@@ -35,7 +36,7 @@ from .. import net_safety
 from ..gate import ALLOW, ASK
 from ..journal import Journal
 from ..taint import Taint
-from .registry import REACH, READ, CapabilityRegistry, CapabilitySpec
+from .registry import CHANGE, REACH, READ, CapabilityRegistry, CapabilitySpec
 
 MAX_SESSIONS = 4
 DEFAULT_PROFILE = "default"
@@ -166,6 +167,62 @@ class PageSnapshot:
     dialogs: list[str] = field(default_factory=list)
     frame_count: int = 1
     nav_generation: int = 0
+    live_view_url: str = ""
+
+
+class ActionEscalationLadder:
+    """Bounded 4-tier execution escalation ladder: `api -> dom -> vision_grounding -> human_takeover`."""
+
+    TIERS = ("api", "dom", "vision_grounding", "human_takeover")
+
+    def __init__(self, *, max_dom_attempts: int = 2, max_vision_attempts: int = 2):
+        self.max_dom_attempts = max(1, int(max_dom_attempts))
+        self.max_vision_attempts = max(1, int(max_vision_attempts))
+
+    async def execute(
+        self,
+        *,
+        api_fn: Callable[[], Awaitable[tuple[bool, Any]]] | None = None,
+        dom_fn: Callable[[], Awaitable[tuple[bool, Any]]] | None = None,
+        vision_fn: Callable[[], Awaitable[tuple[bool, Any]]] | None = None,
+        human_fn: Callable[[str], Awaitable[Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Try API, then DOM, then vision-grounding, escalating to human takeover on exhausted retries."""
+        trail: list[dict[str, Any]] = []
+        if api_fn is not None:
+            try:
+                ok, res = await api_fn()
+                trail.append({"tier": "api", "ok": bool(ok)})
+                if ok:
+                    return {"ok": True, "tier": "api", "result": res, "trail": trail}
+            except Exception as exc:
+                trail.append({"tier": "api", "ok": False, "error": type(exc).__name__})
+
+        if dom_fn is not None:
+            for attempt in range(1, self.max_dom_attempts + 1):
+                try:
+                    ok, res = await dom_fn()
+                    trail.append({"tier": "dom", "attempt": attempt, "ok": bool(ok)})
+                    if ok:
+                        return {"ok": True, "tier": "dom", "result": res, "trail": trail}
+                except Exception as exc:
+                    trail.append({"tier": "dom", "attempt": attempt, "ok": False, "error": type(exc).__name__})
+
+        if vision_fn is not None:
+            for attempt in range(1, self.max_vision_attempts + 1):
+                try:
+                    ok, res = await vision_fn()
+                    trail.append({"tier": "vision_grounding", "attempt": attempt, "ok": bool(ok)})
+                    if ok:
+                        return {"ok": True, "tier": "vision_grounding", "result": res, "trail": trail}
+                except Exception as exc:
+                    trail.append({"tier": "vision_grounding", "attempt": attempt, "ok": False, "error": type(exc).__name__})
+
+        handoff = None
+        if human_fn is not None:
+            handoff = await human_fn("Escalated after exhausting automated API/DOM/vision tiers.")
+        trail.append({"tier": "human_takeover", "ok": False})
+        return {"ok": False, "tier": "human_takeover", "result": handoff, "trail": trail}
 
 
 class BrowserDriver(Protocol):
@@ -481,12 +538,16 @@ class NativeBrowserEngine:
         on_takeover: Callable[[str, str, str, bytes], Awaitable[None]] | None = None,
         on_checkout_handoff: Callable[[dict[str, Any], bytes], Awaitable[None]] | None = None,
         reflexion: Any = None,
+        downloads_dir: Path | None = None,
+        workspace: Any = None,
         idle_ttl_s: float = IDLE_TTL_S,
         clock: Callable[[], float] = time.monotonic,
     ):
         self._profiles_root = Path(profiles_root)
         self._journal = journal
-        self._driver = driver or PlaywrightDriver(self._profiles_root / "downloads")
+        dl_root = Path(downloads_dir) if downloads_dir is not None else (self._profiles_root / "downloads")
+        self._driver = driver or PlaywrightDriver(dl_root)
+        self._workspace = workspace
         self._shelf = shelf
         self._taint = taint
         self._on_takeover = on_takeover
@@ -518,13 +579,18 @@ class NativeBrowserEngine:
             return saved_notes
         for raw_p in paths:
             p = Path(raw_p)
-            if self._shelf is not None and p.is_file():
+            if p.is_file():
                 try:
                     data = p.read_bytes()
-                    entry = self._shelf.add(data, p.name, "application/octet-stream", len(data), source="browser_download", origin=url[:120])
-                    if entry:
-                        saved_notes.append(f"{p.name} (shelf id `{entry['id']}`)")
+                    if self._workspace is not None:
+                        ws_dest = self._workspace.ingest_download(p.name, data, source="browser_download")
+                        saved_notes.append(f"{p.name} (workspace `{ws_dest.name}`)")
                         continue
+                    if self._shelf is not None:
+                        entry = self._shelf.add(data, p.name, "application/octet-stream", len(data), source="browser_download", origin=url[:120])
+                        if entry:
+                            saved_notes.append(f"{p.name} (shelf id `{entry['id']}`)")
+                            continue
                 except Exception:
                     pass
             saved_notes.append(p.name)
@@ -632,6 +698,18 @@ class NativeBrowserEngine:
             pass
         return ""
 
+    async def _emit_takeover(self, sid: str, snap: PageSnapshot) -> None:
+        if not snap.human_gate or self._on_takeover is None:
+            return
+        try:
+            params = inspect.signature(self._on_takeover).parameters
+            if "live_view_url" in params:
+                await self._on_takeover(sid, snap.url, snap.human_gate, snap.screenshot_png, live_view_url=snap.live_view_url)
+                return
+        except (TypeError, ValueError):
+            pass
+        await self._on_takeover(sid, snap.url, snap.human_gate, snap.screenshot_png)
+
     async def open(self, url: str, profile: str = DEFAULT_PROFILE) -> dict[str, Any]:
         await self._evict_idle()
         if len(self._active) >= MAX_SESSIONS:
@@ -667,8 +745,8 @@ class NativeBrowserEngine:
             human_gate=bool(snap.human_gate),
             checkout_gate=bool(snap.checkout_gate),
         )
-        if snap.human_gate and self._on_takeover is not None:
-            await self._on_takeover(sid, snap.url, snap.human_gate, snap.screenshot_png)
+        if snap.human_gate:
+            await self._emit_takeover(sid, snap)
         if snap.checkout_gate:
             await self._emit_checkout_handoff(sid, snap, reason=snap.checkout_gate)
         text, b64 = self._format_snapshot(sid, snap)
@@ -739,8 +817,8 @@ class NativeBrowserEngine:
             human_gate=bool(snap.human_gate),
             checkout_gate=bool(snap.checkout_gate),
         )
-        if snap.human_gate and self._on_takeover is not None:
-            await self._on_takeover(sid, snap.url, snap.human_gate, snap.screenshot_png)
+        if snap.human_gate:
+            await self._emit_takeover(sid, snap)
         if snap.checkout_gate:
             await self._emit_checkout_handoff(sid, snap, reason=snap.checkout_gate)
         text, b64 = self._format_snapshot(sid, snap)
@@ -909,7 +987,9 @@ class NativeBrowserEngine:
             description="Close an open persistent browser session (saving cookies and login state to its profile).",
             schema={"type": "object", "properties": {"session_id": {"type": "string"}}, "required": ["session_id"]},
             handler=lambda a: self.close(a.get("session_id", "")),
-            risk=READ,
+            risk=CHANGE,
+            decide=ALLOW,
+            describe=lambda a: f"Close browser session {a.get('session_id', '')}?",
         ))
 
 

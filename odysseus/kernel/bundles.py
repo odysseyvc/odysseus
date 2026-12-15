@@ -19,6 +19,7 @@ from typing import Any, Awaitable, Callable
 
 from ..gate import ASK
 from ..journal import Journal
+from ..redact import redact_secrets
 from .db import UnifiedDB
 from .registry import REACH, READ, CapabilityRegistry, CapabilitySpec
 
@@ -195,8 +196,18 @@ class ActionBundleEngine:
             "",
         ]
         for i, s in enumerate(steps, start=1):
-            comp = f" [rollback: {s['compensate_tool']}]" if s.get("compensate_tool") else " [irreversible]"
-            lines.append(f"{i}. {s['summary']} (`{s['tool']}`){comp}")
+            raw_args = redact_secrets(json.dumps(s.get("arguments") or {}, ensure_ascii=False, sort_keys=True))
+            if len(raw_args) > 220:
+                raw_args = raw_args[:217] + "..."
+            comp = ""
+            if s.get("compensate_tool"):
+                comp_args = redact_secrets(json.dumps(s.get("compensate_args") or {}, ensure_ascii=False, sort_keys=True))
+                if len(comp_args) > 120:
+                    comp_args = comp_args[:117] + "..."
+                comp = f" [rollback: {s['compensate_tool']} args={comp_args}]"
+            else:
+                comp = " [irreversible]"
+            lines.append(f"{i}. {s['summary']} (`{s['tool']}` args={raw_args}){comp}")
         return "\n".join(lines)
 
     async def execute(self, bundle_id: str, expected_sha256: str = "") -> tuple[bool, str]:

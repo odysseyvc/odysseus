@@ -143,9 +143,9 @@ async def test_attio_find_takes_an_underscore_for_a_hyphen_and_names_the_nearest
 
 def test_the_schedule_tool_says_how_long_instructions_may_be(tmp_path):
     import inspect
-    from odysseus import tools
+    from odysseus import core_tools, tools
     from odysseus.schedule import MAX_TEXT
-    source = inspect.getsource(tools.make_tool_server)
+    source = inspect.getsource(tools.make_tool_server) + "\n" + inspect.getsource(core_tools.build_schedule_tools)
     assert '"maxLength": MAX_TEXT' in source and "At most {MAX_TEXT} characters" in source and MAX_TEXT == 600
 
 
@@ -228,8 +228,9 @@ def test_a_reminder_is_stored_without_the_word_that_is_added_when_it_is_sent(tmp
     assert store.add("reminder", "Call about the reminder: it lapsed", "2026-11-17T10:10").text == "Call about the reminder: it lapsed"
     assert store.add("routine", "Reminder: summarise the news", "2026-11-17T10:15").text == "Reminder: summarise the news", "a routine's instructions are left alone"
     import inspect
-    from odysseus import tools
-    assert "without the word Reminder" in inspect.getsource(tools.make_tool_server) and "nothing added that they did not say" in inspect.getsource(tools.make_tool_server)
+    from odysseus import core_tools, tools
+    source = inspect.getsource(tools.make_tool_server) + "\n" + inspect.getsource(core_tools.build_schedule_tools)
+    assert "without the word Reminder" in source and "nothing added that they did not say" in source
 
 
 async def test_a_mailbox_key_that_may_not_send_is_explained_in_words_the_owner_can_act_on():

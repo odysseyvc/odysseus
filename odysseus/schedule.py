@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Protocol
 
 from .journal import Journal, Ledger, looks_offline
+from .storage import atomic_write_json
 
 # "half-hourly" is the standing check: a routine that looks every thirty minutes and says nothing unless there is something
 # to say. It is a routine like any other: read-only, held to the day's budget, cancelled with one command.
@@ -213,6 +214,8 @@ class ScheduleStore:
         path.parent.mkdir(parents=True, exist_ok=True)
         self._now = now
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.execute("PRAGMA busy_timeout=5000")
         self._db.execute("create table if not exists jobs (id text primary key, kind text, text text, "
                          "next_run text, repeat text, created text)")
         self._db.execute("create table if not exists runs (job_id text, kind text, due text, ran text, "
@@ -440,9 +443,7 @@ class Scheduler:
         if self._state_file is None:
             return
         try:
-            import json
-            self._state_file.write_text(json.dumps({"unsaid": self._unsaid[-20:], "retries": {k: [n, due.isoformat()] for k, (n, due) in self._retries.items()}},
-                                                   ensure_ascii=False), encoding="utf-8")
+            atomic_write_json(self._state_file, {"unsaid": self._unsaid[-20:], "retries": {k: [n, due.isoformat()] for k, (n, due) in self._retries.items()}})
         except OSError as e:
             self._journal.write("error", where="scheduler.state", error=type(e).__name__)
 
@@ -463,7 +464,7 @@ class Scheduler:
             except (OSError, ValueError):
                 data = {}
             data[job_id] = (data.get(job_id, []) + [text[:3000]])[-3:]
-            self._history_file.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            atomic_write_json(self._history_file, data)
         except OSError as e:
             self._journal.write("error", where="scheduler.history", error=type(e).__name__)
 

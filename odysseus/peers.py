@@ -63,6 +63,7 @@ from typing import Any, Awaitable, Callable
 from zoneinfo import ZoneInfo
 
 from .journal import Journal
+from .storage import atomic_write_json
 
 # The states of a task in the A2A standard, by its names.
 SUBMITTED, WORKING, COMPLETED, FAILED, REJECTED = ("TASK_STATE_SUBMITTED", "TASK_STATE_WORKING", "TASK_STATE_COMPLETED",
@@ -105,8 +106,7 @@ class Trust:
         for k in ([kind] if kind else list(DEFAULT)):
             self._set.setdefault(k, {})[str(peer_id)] = bool(on)
         if self._path:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            self._path.write_text(json.dumps(self._set, indent=1), encoding="utf-8")
+            atomic_write_json(self._path, self._set, indent=1)
 
 
 @dataclass
@@ -699,19 +699,7 @@ def _result(text: str, failed: bool = False) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": text}], **({"is_error": True} if failed else {})}
 
 
-def parse_busy(data: Any) -> list[Block]:
-    """The busy blocks in a free/busy answer from the calendar service, with their zones."""
-    if isinstance(data, dict) and isinstance(data.get("data"), dict):
-        data = data["data"]
-    out: list[Block] = []
-    for cal in ((data or {}).get("calendars") or {}).values() if isinstance(data, dict) else ():
-        for b in (cal or {}).get("busy") or []:
-            try:
-                s, e = (datetime.fromisoformat(re.sub(r"Z$", "+00:00", str(b[k]))) for k in ("start", "end"))
-            except (KeyError, ValueError, TypeError):
-                continue
-            out.append((s if s.tzinfo else s.replace(tzinfo=timezone.utc), e if e.tzinfo else e.replace(tzinfo=timezone.utc)))
-    return out
+from .apps import parse_busy  # noqa: F401 — re-exported for callers & tests
 
 
 SCHEMAS = {

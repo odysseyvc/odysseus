@@ -25,6 +25,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+from .storage import atomic_write_json
+
 EVERY_S = 6 * 3600
 FIRST_AFTER_S = 120
 OLD_DAYS = 7
@@ -96,7 +98,7 @@ class Lapsed:
                 return []
         if len(told) != len(self._told()):
             try:
-                self._file.write_text(json.dumps(told[-500:]), encoding="utf-8")
+                atomic_write_json(self._file, told[-500:])
             except OSError as e:
                 self._journal.write("error", where="lapsed.save", error=type(e).__name__)
         self._journal.write("lapsed", expired=len(expired), told=len(fresh))
@@ -144,8 +146,7 @@ class Direct:
 
     def _save(self) -> None:
         try:
-            self._file.parent.mkdir(parents=True, exist_ok=True)
-            self._file.write_text(json.dumps(self._told), encoding="utf-8")
+            atomic_write_json(self._file, self._told)
         except OSError as e:
             self._journal.write("error", where="lapsed.save", error=type(e).__name__)
 

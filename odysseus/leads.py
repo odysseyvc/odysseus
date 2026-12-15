@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from .journal import Journal, Ledger
+from .storage import atomic_write_json
 
 MOST = 3
 NO_REPLY = "NO_REPLY"
@@ -105,8 +106,7 @@ class Leads:
                 del self._kept[old]
         if self._file is not None:
             try:
-                self._file.parent.mkdir(parents=True, exist_ok=True)
-                self._file.write_text(json.dumps(self._kept, ensure_ascii=False), encoding="utf-8")
+                atomic_write_json(self._file, self._kept)
             except OSError as e:
                 self._journal.write("error", where="leads.state", error=type(e).__name__)
 

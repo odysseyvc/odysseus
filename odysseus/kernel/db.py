@@ -30,6 +30,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from ..redact import redact_secrets
+from .embeddings import semantic_hash_embed
+from .fast_json import dumps as _fast_dumps, loads as _fast_loads
 
 _TOKEN_RE = re.compile(r"[a-z0-9]{2,}")
 VECTOR_DIM = 128
@@ -74,6 +76,12 @@ CREATE TABLE IF NOT EXISTS memories (
     kind TEXT NOT NULL DEFAULT 'fact',
     text TEXT NOT NULL,
     embedding_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'active',
+    confidence REAL NOT NULL DEFAULT 1.0,
+    valid_from TEXT NOT NULL DEFAULT '',
+    valid_until TEXT NOT NULL DEFAULT '',
+    source_ref TEXT NOT NULL DEFAULT '',
+    metadata_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -116,6 +124,30 @@ CREATE TABLE IF NOT EXISTS audit_log (
     meta_json TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS idx_audit_tenant_ts ON audit_log(tenant_id, ts DESC);
+
+CREATE TABLE IF NOT EXISTS kv_state (
+    tenant_id TEXT NOT NULL,
+    namespace TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, namespace, key)
+);
+
+CREATE TABLE IF NOT EXISTS events (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    source TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    dedup_key TEXT NOT NULL DEFAULT '',
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    priority INTEGER NOT NULL DEFAULT 5,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL,
+    processed_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_events_tenant_status ON events(tenant_id, status, priority DESC, created_at ASC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_events_dedup ON events(tenant_id, dedup_key) WHERE dedup_key != '';
 """
 
 
@@ -162,7 +194,7 @@ class UnifiedDB:
     ):
         self._path = Path(path)
         self._now = now
-        self._embed = embedder or hash_embed
+        self._embed = embedder or semantic_hash_embed
         self._lock = threading.RLock()
         self._ro_lock = threading.Lock()
         self._ro_pool: queue.LifoQueue[sqlite3.Connection] = queue.LifoQueue(maxsize=32)
@@ -192,6 +224,18 @@ class UnifiedDB:
                 self._conn.execute("ALTER TABLE messages ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
             if "compacted" not in cols:
                 self._conn.execute("ALTER TABLE messages ADD COLUMN compacted INTEGER NOT NULL DEFAULT 0")
+            mem_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(memories)").fetchall()}
+            for col_name, col_def in (
+                ("status", "TEXT NOT NULL DEFAULT 'active'"),
+                ("confidence", "REAL NOT NULL DEFAULT 1.0"),
+                ("valid_from", "TEXT NOT NULL DEFAULT ''"),
+                ("valid_until", "TEXT NOT NULL DEFAULT ''"),
+                ("source_ref", "TEXT NOT NULL DEFAULT ''"),
+                ("metadata_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ):
+                if col_name not in mem_cols:
+                    self._conn.execute(f"ALTER TABLE memories ADD COLUMN {col_name} {col_def}")
+            self._conn.execute("CREATE INDEX IF NOT EXISTS idx_memories_tenant_status ON memories(tenant_id, status, kind, updated_at DESC)")
             self._conn.commit()
         self._chmod_sidecars()
 
@@ -374,7 +418,7 @@ class UnifiedDB:
     def append_message(self, tenant_id: str, session_id: str, role: str, content: Any, tokens: int = 0) -> int:
         self.create_session(tenant_id, session_id=session_id)
         ts = self._stamp()
-        payload = json.dumps(content, ensure_ascii=False)
+        payload = _fast_dumps(content)
 
         def _do() -> int:
             cur = self._conn.execute(
@@ -404,7 +448,7 @@ class UnifiedDB:
             out: list[dict[str, Any]] = []
             for r in rows:
                 try:
-                    content = json.loads(r["content_json"])
+                    content = _fast_loads(r["content_json"])
                 except ValueError:
                     content = str(r["content_json"])
                 out.append({"role": r["role"], "content": content})
@@ -536,25 +580,86 @@ class UnifiedDB:
 
     # --- Hybrid Semantic + FTS5 Memory (RRF) ------------------------------------------------------
 
-    def save_memory(self, tenant_id: str, text: str, *, kind: str = "fact", memory_id: str = "") -> str:
+    def save_memory(
+        self,
+        tenant_id: str,
+        text: str,
+        *,
+        kind: str = "fact",
+        memory_id: str = "",
+        status: str = "active",
+        confidence: float = 1.0,
+        valid_from: str = "",
+        valid_until: str = "",
+        source_ref: str = "",
+        metadata: dict[str, Any] | None = None,
+    ) -> str:
         clean = " ".join(str(text or "").split())
         if not clean:
             raise ValueError("Memory text cannot be empty.")
         mid = memory_id or ("mem_" + secrets.token_hex(4))
         ts = self._stamp()
         vec = self._embed(clean)
-        with self._lock:
+        st = (status or "active").strip().lower() or "active"
+        conf = max(0.0, min(1.0, float(confidence)))
+        vf = str(valid_from or ts)
+        vu = str(valid_until or "")
+        sref = str(source_ref or "")[:120]
+        mjson = json.dumps(metadata or {}, ensure_ascii=False, default=str)
+
+        def _tx() -> None:
             self._conn.execute(
-                "INSERT INTO memories(id, tenant_id, kind, text, embedding_json, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT(id) DO UPDATE SET text=excluded.text, kind=excluded.kind, embedding_json=excluded.embedding_json, updated_at=excluded.updated_at",
-                (mid, str(tenant_id), kind, clean, json.dumps(vec), ts, ts),
+                "INSERT INTO memories(id, tenant_id, kind, text, embedding_json, status, confidence, valid_from, valid_until, source_ref, metadata_json, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET text=excluded.text, kind=excluded.kind, embedding_json=excluded.embedding_json, "
+                "status=excluded.status, confidence=excluded.confidence, valid_from=excluded.valid_from, "
+                "valid_until=excluded.valid_until, source_ref=excluded.source_ref, metadata_json=excluded.metadata_json, "
+                "updated_at=excluded.updated_at",
+                (mid, str(tenant_id), kind, clean, json.dumps(vec), st, conf, vf, vu, sref, mjson, ts, ts),
             )
             self._conn.execute("DELETE FROM memories_fts WHERE id = ? AND tenant_id = ?", (mid, str(tenant_id)))
             self._conn.execute("INSERT INTO memories_fts(id, tenant_id, text) VALUES (?, ?, ?)", (mid, str(tenant_id), clean))
-            self._conn.commit()
             self._mem_cache.pop(str(tenant_id), None)
+
+        self._write_tx(_tx)
         return mid
+
+    def supersede_memory(
+        self,
+        tenant_id: str,
+        old_id: str,
+        *,
+        new_text: str = "",
+        kind: str = "fact",
+        confidence: float = 1.0,
+        source_ref: str = "",
+        metadata: dict[str, Any] | None = None,
+    ) -> str:
+        """Mark an outdated memory node as superseded and optionally insert its replacement atomically."""
+        ts = self._stamp()
+        tid = str(tenant_id)
+        clean = " ".join(str(new_text or "").split())
+        new_id = ("mem_" + secrets.token_hex(4)) if clean else ""
+        vec = self._embed(clean) if clean else []
+        mjson = json.dumps(metadata or {}, ensure_ascii=False, default=str)
+
+        def _tx() -> None:
+            self._conn.execute(
+                "UPDATE memories SET status = 'superseded', valid_until = ?, updated_at = ? WHERE id = ? AND tenant_id = ?",
+                (ts, ts, str(old_id), tid),
+            )
+            if clean and new_id:
+                self._conn.execute(
+                    "INSERT INTO memories(id, tenant_id, kind, text, embedding_json, status, confidence, valid_from, valid_until, source_ref, metadata_json, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, 'active', ?, ?, '', ?, ?, ?, ?)",
+                    (new_id, tid, kind, clean, json.dumps(vec), max(0.0, min(1.0, float(confidence))), ts, str(source_ref or "")[:120], mjson, ts, ts),
+                )
+                self._conn.execute("DELETE FROM memories_fts WHERE id = ? AND tenant_id = ?", (new_id, tid))
+                self._conn.execute("INSERT INTO memories_fts(id, tenant_id, text) VALUES (?, ?, ?)", (new_id, tid, clean))
+            self._mem_cache.pop(tid, None)
+
+        self._write_tx(_tx)
+        return new_id
 
     def delete_memory(self, tenant_id: str, memory_id: str) -> bool:
         with self._lock:
@@ -566,19 +671,35 @@ class UnifiedDB:
 
     def search_memory(self, tenant_id: str, query: str, *, limit: int = 8) -> list[dict[str, Any]]:
         """Hybrid search fusing FTS5 BM25 lexical rank and cached vector cosine similarity via RRF."""
+        return self.search_memory_filtered(tenant_id, query, status="", limit=limit)
+
+    def search_memory_filtered(
+        self,
+        tenant_id: str,
+        query: str,
+        *,
+        kinds: tuple[str, ...] | list[str] | None = None,
+        status: str = "active",
+        since: str = "",
+        limit: int = 8,
+    ) -> list[dict[str, Any]]:
+        """Filtered hybrid memory recall fusing FTS5 BM25 + vector cosine similarity + metadata filters via RRF."""
         q = " ".join(str(query or "").split())
         if not q:
             return []
         tid = str(tenant_id)
         fts_tokens = _TOKEN_RE.findall(q.lower())
         fts_ranks: dict[str, int] = {}
+        allowed_kinds = {str(k).strip().lower() for k in (kinds or ()) if str(k).strip()}
+        want_status = str(status or "").strip().lower()
+        want_since = str(since or "").strip()
 
         with self._read_conn() as conn:
             if fts_tokens:
                 match_expr = " OR ".join(f'"{t}"' for t in fts_tokens[:12])
                 try:
                     fts_rows = conn.execute(
-                        "SELECT id FROM memories_fts WHERE tenant_id = ? AND memories_fts MATCH ? ORDER BY bm25(memories_fts) LIMIT 40",
+                        "SELECT id FROM memories_fts WHERE tenant_id = ? AND memories_fts MATCH ? ORDER BY bm25(memories_fts) LIMIT 60",
                         (tid, match_expr),
                     ).fetchall()
                     fts_ranks = {r["id"]: idx + 1 for idx, r in enumerate(fts_rows)}
@@ -589,12 +710,31 @@ class UnifiedDB:
                 cached = self._mem_cache.get(tid)
             if cached is None:
                 rows = conn.execute(
-                    "SELECT id, kind, text, embedding_json, updated_at FROM memories WHERE tenant_id = ?",
+                    "SELECT id, kind, text, embedding_json, COALESCE(status, 'active') AS status, "
+                    "COALESCE(confidence, 1.0) AS confidence, COALESCE(valid_from, '') AS valid_from, "
+                    "COALESCE(valid_until, '') AS valid_until, COALESCE(source_ref, '') AS source_ref, "
+                    "COALESCE(metadata_json, '{}') AS metadata_json, updated_at "
+                    "FROM memories WHERE tenant_id = ?",
                     (tid,),
                 ).fetchall()
                 decoded: list[tuple[dict[str, Any], list[float]]] = []
                 for r in rows:
-                    item = {"id": r["id"], "kind": r["kind"], "text": r["text"], "updated_at": r["updated_at"]}
+                    try:
+                        meta = json.loads(r["metadata_json"] or "{}")
+                    except ValueError:
+                        meta = {}
+                    item = {
+                        "id": r["id"],
+                        "kind": r["kind"],
+                        "text": r["text"],
+                        "status": str(r["status"] or "active").lower(),
+                        "confidence": float(r["confidence"] if r["confidence"] is not None else 1.0),
+                        "valid_from": r["valid_from"],
+                        "valid_until": r["valid_until"],
+                        "source_ref": r["source_ref"],
+                        "metadata": meta,
+                        "updated_at": r["updated_at"],
+                    }
                     try:
                         emb = json.loads(r["embedding_json"])
                     except ValueError:
@@ -606,10 +746,21 @@ class UnifiedDB:
                     self._mem_cache[tid] = decoded
                 cached = decoded
 
+        def _matches(item: dict[str, Any]) -> bool:
+            if want_status and item.get("status", "active") != want_status:
+                return False
+            if allowed_kinds and str(item.get("kind") or "").lower() not in allowed_kinds:
+                return False
+            if want_since and str(item.get("updated_at") or "") < want_since:
+                return False
+            return True
+
         qvec = self._embed(q)
         scored_vec: list[tuple[float, dict[str, Any]]] = []
         by_id: dict[str, dict[str, Any]] = {}
         for item, emb in cached:
+            if not _matches(item):
+                continue
             by_id[item["id"]] = item
             sim = cosine_sim(qvec, emb)
             if sim > 0.05:
@@ -617,9 +768,8 @@ class UnifiedDB:
         scored_vec.sort(key=lambda pair: pair[0], reverse=True)
         vec_ranks = {item["id"]: idx + 1 for idx, (_, item) in enumerate(scored_vec[:40])}
 
-        # Reciprocal Rank Fusion (k=60)
         rrf: dict[str, float] = {}
-        for mid in set(fts_ranks) | set(vec_ranks):
+        for mid in (set(fts_ranks) & set(by_id)) | set(vec_ranks):
             score = 0.0
             if mid in fts_ranks:
                 score += 1.0 / (60.0 + fts_ranks[mid])
@@ -728,3 +878,124 @@ class UnifiedDB:
                 (str(tenant_id), float(since_ts)),
             ).fetchone()
             return round(float(row["total"] or 0.0), 6) if row else 0.0
+
+    # --- Generic Namespaced JSON Key-Value Store ------------------------------------------------
+
+    def kv_get(self, tenant_id: str, namespace: str, key: str, default: Any = None) -> Any:
+        with self._read_conn() as conn:
+            row = conn.execute(
+                "SELECT value_json FROM kv_state WHERE tenant_id = ? AND namespace = ? AND key = ?",
+                (str(tenant_id), str(namespace), str(key)),
+            ).fetchone()
+        if row is None:
+            return default
+        try:
+            return _fast_loads(row["value_json"])
+        except (TypeError, ValueError):
+            return default
+
+    def kv_set(self, tenant_id: str, namespace: str, key: str, value: Any) -> None:
+        raw = _fast_dumps(value, default=str)
+        stamp = self._stamp()
+
+        def _tx() -> None:
+            self._conn.execute(
+                "INSERT INTO kv_state(tenant_id, namespace, key, value_json, updated_at) VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(tenant_id, namespace, key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at",
+                (str(tenant_id), str(namespace), str(key), raw, stamp),
+            )
+
+        self._write_tx(_tx)
+
+    def kv_delete(self, tenant_id: str, namespace: str, key: str) -> bool:
+        def _tx() -> bool:
+            cur = self._conn.execute(
+                "DELETE FROM kv_state WHERE tenant_id = ? AND namespace = ? AND key = ?",
+                (str(tenant_id), str(namespace), str(key)),
+            )
+            return int(cur.rowcount or 0) > 0
+
+        return bool(self._write_tx(_tx))
+
+    def kv_list(self, tenant_id: str, namespace: str) -> dict[str, Any]:
+        with self._read_conn() as conn:
+            rows = conn.execute(
+                "SELECT key, value_json FROM kv_state WHERE tenant_id = ? AND namespace = ? ORDER BY key ASC",
+                (str(tenant_id), str(namespace)),
+            ).fetchall()
+        out: dict[str, Any] = {}
+        for row in rows:
+            try:
+                out[str(row["key"])] = json.loads(row["value_json"])
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    # --- Event Bus Persistence (Push Webhooks, Proactive Signals, Consolidation) -----------------
+
+    def publish_event(
+        self,
+        tenant_id: str,
+        source: str,
+        event_type: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        dedup_key: str = "",
+        priority: int = 5,
+    ) -> dict[str, Any] | None:
+        eid = "evt_" + secrets.token_hex(5)
+        ts = self._stamp()
+        tid = str(tenant_id)
+        dkey = str(dedup_key or "")[:160]
+        prio = max(1, min(10, int(priority)))
+        pjson = json.dumps(payload or {}, ensure_ascii=False, default=str)
+
+        def _tx() -> bool:
+            cur = self._conn.execute(
+                "INSERT OR IGNORE INTO events(id, tenant_id, source, event_type, dedup_key, payload_json, priority, status, created_at, processed_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, '')",
+                (eid, tid, str(source)[:40], str(event_type)[:60], dkey, pjson, prio, ts),
+            )
+            return int(cur.rowcount or 0) > 0
+
+        if not self._write_tx(_tx):
+            return None
+        return {
+            "id": eid,
+            "tenant_id": tid,
+            "source": str(source)[:40],
+            "event_type": str(event_type)[:60],
+            "dedup_key": dkey,
+            "payload": payload or {},
+            "priority": prio,
+            "status": "pending",
+            "created_at": ts,
+        }
+
+    def poll_events(self, tenant_id: str, *, status: str = "pending", limit: int = 20) -> list[dict[str, Any]]:
+        with self._read_conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM events WHERE tenant_id = ? AND status = ? ORDER BY priority DESC, created_at ASC LIMIT ?",
+                (str(tenant_id), str(status), max(1, min(100, int(limit or 20)))),
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["payload"] = json.loads(d.pop("payload_json") or "{}")
+            except ValueError:
+                d["payload"] = {}
+            out.append(d)
+        return out
+
+    def ack_event(self, tenant_id: str, event_id: str, *, status: str = "done") -> bool:
+        ts = self._stamp()
+
+        def _tx() -> bool:
+            cur = self._conn.execute(
+                "UPDATE events SET status = ?, processed_at = ? WHERE id = ? AND tenant_id = ?",
+                (str(status), ts, str(event_id), str(tenant_id)),
+            )
+            return int(cur.rowcount or 0) > 0
+
+        return bool(self._write_tx(_tx))

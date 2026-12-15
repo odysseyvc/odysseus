@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS kg_edges (
     object_type TEXT NOT NULL DEFAULT 'entity',
     valid_from TEXT NOT NULL,
     valid_until TEXT NOT NULL DEFAULT '',
+    ingested_at TEXT NOT NULL DEFAULT '',
     superseded_by TEXT NOT NULL DEFAULT '',
     source TEXT NOT NULL DEFAULT 'owner',
     note TEXT NOT NULL DEFAULT ''
@@ -85,6 +86,9 @@ class KnowledgeGraph:
         self._now = now
         with self._db._lock:
             self._db._conn.executescript(KG_SCHEMA_SQL)
+            kg_cols = {r["name"] for r in self._db._conn.execute("PRAGMA table_info(kg_edges)").fetchall()}
+            if "ingested_at" not in kg_cols:
+                self._db._conn.execute("ALTER TABLE kg_edges ADD COLUMN ingested_at TEXT NOT NULL DEFAULT ''")
             self._db._conn.commit()
 
     def _stamp(self) -> str:
@@ -101,6 +105,7 @@ class KnowledgeGraph:
         supersede: bool | None = None,
         source: str = "owner",
         note: str = "",
+        event_time: str = "",
     ) -> dict[str, Any]:
         sub = _norm(subject)
         pred = _norm(predicate).lower().replace(" ", "_")
@@ -109,6 +114,7 @@ class KnowledgeGraph:
             raise ValueError("Knowledge graph fact requires subject, predicate, and object.")
         eid = "kg_" + secrets.token_hex(4)
         ts = self._stamp()
+        vfrom = str(event_time or ts).strip()
         should_supersede = supersede if supersede is not None else pred.startswith(SINGLE_VALUED_PREFIXES)
         superseded_ids: list[str] = []
 
@@ -122,19 +128,51 @@ class KnowledgeGraph:
                     superseded_ids.append(r["id"])
                     self._db._conn.execute(
                         "UPDATE kg_edges SET valid_until = ?, superseded_by = ? WHERE id = ? AND tenant_id = ?",
-                        (ts, eid, r["id"], self._tid),
+                        (vfrom, eid, r["id"], self._tid),
                     )
             self._db._conn.execute(
-                "INSERT INTO kg_edges(id, tenant_id, subject, subject_type, predicate, object, object_type, valid_from, source, note) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (eid, self._tid, sub, subject_type[:32], pred[:64], val[:300], object_type[:32], ts, source[:64], _norm(note)[:240]),
+                "INSERT INTO kg_edges(id, tenant_id, subject, subject_type, predicate, object, object_type, valid_from, ingested_at, source, note) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (eid, self._tid, sub, subject_type[:32], pred[:64], val[:300], object_type[:32], vfrom, ts, source[:64], _norm(note)[:240]),
             )
             self._db._conn.commit()
 
-        # Also mirror into UnifiedDB hybrid FTS5+Vector memory for unified semantic recall
+        # Mark superseded KG mirror rows inactive and mirror new fact into UnifiedDB hybrid memory
+        for old_eid in superseded_ids:
+            self._db.supersede_memory(self._tid, old_eid)
         self._db.save_memory(self._tid, f"{sub} {pred.replace('_', ' ')} {val}" + (f" ({note})" if note else ""), kind="kg", memory_id=eid)
         self._journal.write("kg", action="assert", id=eid, superseded=len(superseded_ids))
-        return {"id": eid, "subject": sub, "predicate": pred, "object": val, "valid_from": ts, "superseded": superseded_ids}
+        return {"id": eid, "subject": sub, "predicate": pred, "object": val, "valid_from": vfrom, "ingested_at": ts, "superseded": superseded_ids}
+
+    def query_as_of(
+        self,
+        entity_or_query: str,
+        *,
+        as_of_event_time: str = "",
+        as_of_ingested_time: str = "",
+        limit: int = 12,
+    ) -> list[dict[str, Any]]:
+        """Bi-temporal point-in-time query over valid event window and knowledge ingestion time."""
+        q = _norm(entity_or_query).lower()
+        if not q:
+            return []
+        like = f"%{q}%"
+        clauses = ["tenant_id = ?", "(lower(subject) LIKE ? OR lower(object) LIKE ? OR lower(predicate) LIKE ?)"]
+        params: list[Any] = [self._tid, like, like, like]
+        if as_of_event_time:
+            et = str(as_of_event_time)
+            clauses.append("valid_from <= ?")
+            clauses.append("(valid_until = '' OR valid_until > ?)")
+            params.extend([et, et])
+        if as_of_ingested_time:
+            it = str(as_of_ingested_time)
+            clauses.append("(ingested_at = '' OR ingested_at <= ?)")
+            params.append(it)
+        params.append(int(limit))
+        sql = f"SELECT * FROM kg_edges WHERE {' AND '.join(clauses)} ORDER BY valid_from DESC LIMIT ?"
+        with self._db._read_conn() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
 
     def query(self, entity_or_query: str, *, include_history: bool = False, limit: int = 12) -> list[dict[str, Any]]:
         q = _norm(entity_or_query).lower()

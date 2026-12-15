@@ -160,6 +160,20 @@ class PeopleGraphIndexer:
         lines.append("END OF KNOWN PEOPLE\n")
         return "\n".join(lines)
 
+    def query(self, text: str, limit: int = 5) -> list[dict[str, Any]]:
+        """Query known people and topics from the backing KnowledgeGraph."""
+        q = str(text or "").strip()
+        if not q:
+            return []
+        hits: list[dict[str, Any]] = []
+        for edge in self._kg.query(q, limit=max(1, int(limit))):
+            sub = str(edge.get("subject") or "")
+            pred = str(edge.get("predicate") or "")
+            obj = str(edge.get("object") or "")
+            summary = f"{sub} {pred.replace('_', ' ')} {obj}".strip()
+            hits.append({**edge, "summary": summary, "note": summary})
+        return hits
+
 
 def detect_owner_rule(text: str) -> str | None:
     """Detect crisp standing instructions/corrections worth proposing for 1-tap memory save."""

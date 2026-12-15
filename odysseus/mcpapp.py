@@ -549,7 +549,7 @@ def _checked(tokens: Any, url: str, scope: str | None, public: Any = None):
     @asynccontextmanager
     async def open_():
         if public is None:
-            from .connect import public_host as check
+            from .links import public_host as check
         else:
             check = public
         if not await check(url):

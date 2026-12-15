@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from .journal import Journal, Ledger
+from .storage import atomic_write_json
 
 VIEW = re.compile(r"(?im)^\s*my view:\s*(take a first call|pass for now)")
 CALL, PASS, LATER = "call", "pass", "later"
@@ -166,8 +167,7 @@ class PassWatch:
         self._state[key] = value
         if self._file is not None:
             try:
-                self._file.parent.mkdir(parents=True, exist_ok=True)
-                self._file.write_text(json.dumps(self._state), encoding="utf-8")
+                atomic_write_json(self._file, self._state)
             except OSError as e:
                 self._journal.write("error", where="decisions.state", error=type(e).__name__)
 

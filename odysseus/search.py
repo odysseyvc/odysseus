@@ -38,9 +38,24 @@ class SearchSpec(Protocol):
     def format(self, result: Any) -> str: ...
 
 
-def make_search_handler(spec: SearchSpec, journal: Journal):
+def make_search_handler(spec: SearchSpec, journal: Journal, *, fast_search: Any = None):
     async def web_search(args: dict[str, Any]) -> dict[str, Any]:
         query = str(args.get("query", "")).strip()
+        objective = str(args.get("objective", "")).strip()
+        if fast_search is not None and getattr(fast_search, "enabled", False):
+            from .kernel.fast_search import is_fast_factual_query
+
+            if is_fast_factual_query(query, objective):
+                try:
+                    fast_text = await fast_search.search(query)
+                except Exception:
+                    fast_text = None
+                if fast_text:
+                    journal.write("tool", name="web_search", query=query, objective=objective[:300],
+                                  ok=True, backend="fast_search", cost_usd=0.0)
+                    if len(fast_text) > MAX_RESULT_CHARS:
+                        fast_text = fast_text[:MAX_RESULT_CHARS] + f"\n[Cut: {len(fast_text)} characters came back. Search again, more narrowly, for the rest.]"
+                    return {"content": [{"type": "text", "text": f"{UNTRUSTED_NOTE}\n\n{fast_text}"}]}
         try:
             # The library is synchronous; keep it off the event loop so "stop" stays responsive.
             response = await asyncio.wait_for(asyncio.to_thread(spec.execute, args), SEARCH_TIMEOUT_S)

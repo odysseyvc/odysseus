@@ -16,6 +16,60 @@ class ConfigError(Exception):
     pass
 
 
+@dataclass(frozen=True)
+class RuntimeConfig:
+    runtime: str
+    mode: str
+    model: str
+    fast_model: str
+    background_model: str
+    fallback_model: str
+    max_turns: int
+    condense_above_tokens: int
+    max_output_tokens: int
+    context_window_tokens: int
+    fresh_after_min: int
+    fresh_above_tokens: int
+    cache_1h: bool
+    tool_routing: bool
+
+
+@dataclass(frozen=True)
+class ChannelConfig:
+    telegram_token: str
+    owner_id: int
+    notify_on: str
+    whatsapp_port: int
+    public_url: str
+    web_token: str
+    owner_whatsapp: str
+    owner_imessage: str
+    vobiz: bool
+    imessage: bool
+    whatsapp_group: bool
+
+
+@dataclass(frozen=True)
+class GoogleConfig:
+    client_id: str
+    client_secret: str
+    maps_api_key: str
+    composio_api_key: str
+
+
+@dataclass(frozen=True)
+class VCConfig:
+    packs: tuple[str, ...]
+    suggest_people: bool
+    checkins_at: str
+    capture_at: str
+    pipeline_review_at: str
+    updates_at: str
+    sourcing_at: str
+    sourcing_count: int
+    attio_file: Path | None
+
+
 # What a dollar setting holds when the owner has given no figure for it, which is how the program starts: nothing is
 # stopped, refused or asked about on account of money (the owner's word, 4 December 2026). It is infinity, so that every
 # check of spending against a figure is simply never met and needs no second branch. The cost of everything is still
@@ -164,8 +218,10 @@ class Settings:
     companion_token: str = ""
     # Opt-in vertical packs (e.g. "vc", "reading"). Empty by default: pure horizontal personal AI OS.
     packs: tuple[str, ...] = ()
-    # Agent runtime engine: "sdk" (ClaudeSDKClient subprocess) or "stateless" (v2 zero-subprocess async multi-model + UnifiedDB).
-    runtime: str = "sdk"
+    # Agent runtime engine: "stateless" (default, zero-subprocess async multi-model + UnifiedDB) or "sdk" (ClaudeSDKClient subprocess).
+    runtime: str = "stateless"
+    slim_prompt: bool = True
+    stateless_cache_1h: bool = True
     # Native Web Chat / PWA channel (/app, /app/ws). Disabled when unset.
     web_token: str = ""
     # Intent-scoped dynamic tool routing for StatelessAgentRunner (reduces prompt bloat & improves tool accuracy).
@@ -189,6 +245,75 @@ class Settings:
     sourcing_sources: tuple[str, ...] = ()
     proactive_interval_s: int = 0
     proactive_daily_cap: int = 5
+    condense_above_tokens: int = 150_000
+    max_output_tokens: int = 32_000
+    context_window_tokens: int = 200_000
+    serper_api_key: str = ""
+    brave_api_key: str = ""
+    deepgram_api_key: str = ""
+    groq_api_key: str = ""
+    steel_api_key: str = ""
+    steel_api_url: str = "https://api.steel.dev/v1"
+    browserbase_api_key: str = ""
+    google_push_topic: str = ""
+
+    @property
+    def runtime_config(self) -> RuntimeConfig:
+        return RuntimeConfig(
+            runtime=self.runtime,
+            mode=self.mode,
+            model=self.model,
+            fast_model=self.fast_model,
+            background_model=self.background_model,
+            fallback_model=self.fallback_model,
+            max_turns=self.max_turns,
+            condense_above_tokens=self.condense_above_tokens,
+            max_output_tokens=self.max_output_tokens,
+            context_window_tokens=self.context_window_tokens,
+            fresh_after_min=self.fresh_after_min,
+            fresh_above_tokens=self.fresh_above_tokens,
+            cache_1h=self.cache_1h,
+            tool_routing=self.tool_routing,
+        )
+
+    @property
+    def channel_config(self) -> ChannelConfig:
+        return ChannelConfig(
+            telegram_token=self.telegram_token,
+            owner_id=self.owner_id,
+            notify_on=self.notify_on,
+            whatsapp_port=self.whatsapp_port,
+            public_url=self.public_url,
+            web_token=self.web_token,
+            owner_whatsapp=self.owner_whatsapp,
+            owner_imessage=self.owner_imessage,
+            vobiz=self.vobiz,
+            imessage=self.imessage,
+            whatsapp_group=self.whatsapp_group,
+        )
+
+    @property
+    def google_config(self) -> GoogleConfig:
+        return GoogleConfig(
+            client_id=self.google_client_id,
+            client_secret=self.google_client_secret,
+            maps_api_key=self.google_maps_api_key,
+            composio_api_key=self.composio_api_key,
+        )
+
+    @property
+    def vc_config(self) -> VCConfig:
+        return VCConfig(
+            packs=self.packs,
+            suggest_people=self.suggest_people,
+            checkins_at=self.checkins_at,
+            capture_at=self.capture_at,
+            pipeline_review_at=self.pipeline_review_at,
+            updates_at=self.updates_at,
+            sourcing_at=self.sourcing_at,
+            sourcing_count=self.sourcing_count,
+            attio_file=self.attio_file,
+        )
 
 
 def imessage_on(s: Settings) -> bool:
@@ -343,7 +468,7 @@ def load(env: Mapping[str, str] | None = None, env_file: Path = Path(".env")) ->
         reading_branch=merged.get("ODYSSEUS_READING_BRANCH", "").strip() or "main",
         review_at=(merged.get("ODYSSEUS_REVIEW_AT", "") or "08:00").strip().lower(),
         reading_studio=merged.get("ODYSSEUS_READING_STUDIO", "").strip(),
-        people_max=max(1, min(1000 if merged.get("ODYSSEUS_RUNTIME", "").strip().lower() == "stateless" else 50,
+        people_max=max(1, min(1000 if merged.get("ODYSSEUS_RUNTIME", "stateless").strip().lower() == "stateless" else 50,
                               int(merged.get("ODYSSEUS_PEOPLE_MAX", "") or 10))),
         park_after_min=max(0, int(merged.get("ODYSSEUS_PARK_AFTER_MIN", "") or 15)),
         member_daily_usd=0.0,
@@ -371,7 +496,9 @@ def load(env: Mapping[str, str] | None = None, env_file: Path = Path(".env")) ->
         plaid_env=merged.get("PLAID_ENV", "production").strip().lower() or "production",
         companion_token=merged.get("ODYSSEUS_COMPANION_TOKEN", "").strip(),
         packs=tuple(p.strip().lower() for p in merged.get("ODYSSEUS_PACKS", "").split(",") if p.strip()),
-        runtime=(lambda r: r if r in ("sdk", "stateless") else "sdk")(merged.get("ODYSSEUS_RUNTIME", "sdk").strip().lower()),
+        runtime=(lambda r: r if r in ("sdk", "stateless") else "stateless")(merged.get("ODYSSEUS_RUNTIME", "stateless").strip().lower()),
+        slim_prompt=merged.get("ODYSSEUS_SLIM_PROMPT", "on").strip().lower() not in ("0", "false", "no", "off"),
+        stateless_cache_1h=merged.get("ODYSSEUS_CACHE_1H", "on").strip().lower() not in ("0", "false", "no", "off"),
         web_token=merged.get("ODYSSEUS_WEB_TOKEN", "").strip(),
         # Off unless asked for. Choosing a few tools per message changes the list of tools from one message to the next, and
         # with the model in use that undoes two things: the model's maker ties the model's reasoning to the exact list of
@@ -397,4 +524,15 @@ def load(env: Mapping[str, str] | None = None, env_file: Path = Path(".env")) ->
             merged.get("ODYSSEUS_PROACTIVE_INTERVAL_S", "900").strip().lower() or "900"
         ),
         proactive_daily_cap=max(1, min(20, int(merged.get("ODYSSEUS_PROACTIVE_DAILY_CAP", "") or 5))),
+        condense_above_tokens=max(10_000, int(merged.get("ODYSSEUS_CONDENSE_ABOVE_TOKENS", "") or 150_000)),
+        max_output_tokens=max(1024, int(merged.get("ODYSSEUS_MAX_OUTPUT_TOKENS", "") or 32_000)),
+        context_window_tokens=max(16_000, int(merged.get("ODYSSEUS_CONTEXT_WINDOW_TOKENS", "") or 200_000)),
+        serper_api_key=merged.get("SERPER_API_KEY", "").strip(),
+        brave_api_key=merged.get("BRAVE_API_KEY", "").strip(),
+        deepgram_api_key=merged.get("DEEPGRAM_API_KEY", "").strip(),
+        groq_api_key=merged.get("GROQ_API_KEY", "").strip(),
+        steel_api_key=merged.get("STEEL_API_KEY", "").strip(),
+        steel_api_url=(merged.get("STEEL_API_URL", "https://api.steel.dev/v1").strip() or "https://api.steel.dev/v1"),
+        browserbase_api_key=merged.get("BROWSERBASE_API_KEY", "").strip(),
+        google_push_topic=merged.get("GOOGLE_PUSH_TOPIC", "").strip(),
     )

@@ -244,8 +244,11 @@ class SkillStore:
             except OSError:
                 continue
             if skill is not None:
-                found.append({"name": folder.name, "description": " ".join(skill["description"].split())[:MAX_DESCRIPTION],
-                              "body": skill["body"][:MAX_BODY]})
+                desc = " ".join(skill["description"].split())[:MAX_DESCRIPTION]
+                body = skill["body"][:MAX_BODY]
+                if audit_skill_content(desc, body) is not None:
+                    continue
+                found.append({"name": folder.name, "description": desc, "body": body})
         return found
 
     def get(self, name: str) -> dict[str, str] | None:

@@ -153,6 +153,7 @@ class RouteDecision:
     saved_tools: int = 0
     estimated_tokens_saved: int = 0
     suppressed_duplicates: list[str] = field(default_factory=list)
+    cache_prefix_preserved: bool = True
 
 
 def _matches_prefix(tool_name: str, prefixes: tuple[str, ...]) -> bool:
@@ -202,6 +203,7 @@ class IntentToolRouter:
         *,
         unlocked: set[str] | None = None,
         history_messages: list[dict[str, Any]] | None = None,
+        session_order: list[str] | None = None,
     ) -> tuple[list[dict[str, Any]], RouteDecision]:
         """Return `(scoped_schemas, RouteDecision)` for the given turn prompt."""
         total = len(all_schemas)
@@ -219,6 +221,7 @@ class IntentToolRouter:
                 routed=False,
                 saved_tools=0,
                 estimated_tokens_saved=0,
+                cache_prefix_preserved=True,
             )
 
         prompt_lower = (prompt or "").lower()
@@ -227,9 +230,17 @@ class IntentToolRouter:
 
         # Suppress redundant legacy tools when canonical v2 replacement exists (unless explicitly named or already in history).
         suppressed: list[str] = []
+        prior_prefix = [n for n in (session_order or ()) if n in by_name]
+        prior_set = set(prior_prefix)
         for legacy, canonical in CANONICAL_PREFERENCES.items():
             candidates = (canonical,) if isinstance(canonical, str) else tuple(canonical)
-            if legacy in by_name and any(c in by_name for c in candidates) and legacy not in prompt_lower and legacy not in pinned_history:
+            if (
+                legacy in by_name
+                and any(c in by_name for c in candidates)
+                and legacy not in prompt_lower
+                and legacy not in pinned_history
+                and legacy not in prior_set
+            ):
                 suppressed.append(legacy)
         suppressed_set = set(suppressed)
 
@@ -241,7 +252,14 @@ class IntentToolRouter:
                 seen.add(name)
                 chosen_names.append(name)
 
-        # 0. Tools already referenced in conversation history MUST stay declared (API requirement)
+        # Preserve prior prefix order verbatim when session_order is supplied so Anthropic KV cache
+        # prefix (`tools -> system -> messages`) never invalidates when new domain tools unlock later.
+        for name in prior_prefix:
+            if name not in seen:
+                seen.add(name)
+                chosen_names.append(name)
+
+        # 0. Tools already referenced in conversation history or explicitly unlocked MUST stay declared
         must_keep: set[str] = set(unlocked or ()) | pinned_history
         for name in sorted(must_keep):
             if name in by_name and name not in seen:
@@ -274,20 +292,35 @@ class IntentToolRouter:
         for name in CORE_ALWAYS_ON:
             _add(name)
 
-        # Cap to max_tools (while ALWAYS preserving every unlocked & history-referenced tool)
-        if len(chosen_names) > self.max_tools:
-            kept: list[str] = [n for n in chosen_names if n in must_keep]
+        # Cap newly added tools when over max_tools, while ALWAYS preserving prior prefix + must_keep tools
+        protected = prior_set | must_keep
+        cap = max(self.max_tools, len(protected))
+        if len(chosen_names) > cap:
+            kept: list[str] = [n for n in chosen_names if n in protected]
             for n in chosen_names:
-                if n not in kept and len(kept) < max(self.max_tools, len(kept)):
+                if n not in kept and len(kept) < cap:
                     kept.append(n)
             chosen_names = kept
 
-        chosen_names.sort()
-        scoped = [by_name[n] for n in chosen_names]
-        if FIND_CAPABILITY_NAME not in by_name:
-            scoped.append(FIND_CAPABILITY_SCHEMA)
+        if session_order is not None:
+            # Monotonic ordering: exact `prior_prefix` first, then sorted newly-added tail tools.
+            # When `find_capability` is synthetic (not in `by_name`), anchor it at index 0 on every
+            # turn so Turn 1..N always share an identical JSON schema byte prefix for KV caching.
+            new_tail = sorted(n for n in chosen_names if n not in prior_set)
+            ordered_names = prior_prefix + new_tail
+            scoped = [by_name[n] for n in ordered_names if n != FIND_CAPABILITY_NAME or n in by_name]
+            if FIND_CAPABILITY_NAME not in by_name:
+                scoped = [FIND_CAPABILITY_SCHEMA, *scoped]
+            prefix_ok = (ordered_names[: len(prior_prefix)] == prior_prefix)
+            chosen_names = [str(s.get("name") or "") for s in scoped]
+        else:
+            chosen_names.sort()
+            scoped = [by_name[n] for n in chosen_names]
+            if FIND_CAPABILITY_NAME not in by_name:
+                scoped.append(FIND_CAPABILITY_SCHEMA)
+            prefix_ok = True
 
-        saved = max(0, total - len(chosen_names))
+        saved = max(0, total - len([n for n in chosen_names if n in by_name]))
         # Rough average ~140 tokens per JSON tool schema
         est_tokens = saved * 140
         decision = RouteDecision(
@@ -298,6 +331,7 @@ class IntentToolRouter:
             saved_tools=saved,
             estimated_tokens_saved=est_tokens,
             suppressed_duplicates=suppressed,
+            cache_prefix_preserved=prefix_ok,
         )
         return scoped, decision
 

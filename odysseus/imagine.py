@@ -52,7 +52,7 @@ def _err(text: str) -> dict[str, Any]:
 
 
 async def _default_post(url: str, headers: dict[str, str], payload: dict[str, Any], timeout: float = 120.0) -> tuple[int, dict[str, Any]]:
-    from .kernel.runtime import get_shared_http_client
+    from .kernel.http_pool import get_shared_http_client
     client = get_shared_http_client()
     r = await client.post(url, headers=headers, json=payload, timeout=timeout)
     try:
@@ -63,7 +63,7 @@ async def _default_post(url: str, headers: dict[str, str], payload: dict[str, An
 
 
 async def _default_get_bytes(url: str, headers: dict[str, str], timeout: float = 120.0) -> tuple[int, bytes]:
-    from .kernel.runtime import get_shared_http_client
+    from .kernel.http_pool import get_shared_http_client
     client = get_shared_http_client()
     r = await client.get(url, headers=headers, timeout=timeout, follow_redirects=True)
     return r.status_code, r.content

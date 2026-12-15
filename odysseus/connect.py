@@ -56,7 +56,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import mcpapp
 from .attio import ATTIO_URL, CALLBACK_PORT, SCOPE, FileTokens, session
 from .journal import Journal
-from .links import _public
+from .links import _public, public_host
 
 SIGN_IN_TIMEOUT_S = 600
 RESERVED = {"odysseus", "attio", "mail", "calendar", "app", "web", "browse", "memory", "schedule", "watch"}
@@ -89,13 +89,7 @@ def free_port() -> int:
         return int(s.getsockname()[1])
 
 
-async def public_host(url: str) -> bool:
-    host = urlsplit(url).hostname or ""
-    try:
-        found = await asyncio.get_running_loop().getaddrinfo(host, 443, type=socket.SOCK_STREAM)
-    except OSError:
-        return False
-    return bool(found) and all(_public(str(a[4][0])) for a in found)
+# public_host lives in links.py and is re-exported above.
 
 
 REGISTRY = "https://registry.modelcontextprotocol.io/v0/servers"

@@ -28,6 +28,7 @@ from typing import Any, Awaitable, Callable
 
 from .brief import PUBLIC_MAIL, _domain, _local
 from .journal import Journal
+from .storage import atomic_write_json
 
 CHECK_EVERY_S = 600
 MAX_ITEMS = 8               # people in one morning's question; more than that and nobody reads it
@@ -147,8 +148,7 @@ class Capture:
         self._state["seen"] = {k: v for k, v in self._state["seen"].items() if now - (_local(v) or now) < FORGET_AFTER}
         if self._file is not None:
             try:
-                self._file.parent.mkdir(parents=True, exist_ok=True)
-                self._file.write_text(json.dumps(self._state), encoding="utf-8")
+                atomic_write_json(self._file, self._state)
             except OSError as e:
                 self._journal.write("error", where="capture.state", error=type(e).__name__)
 

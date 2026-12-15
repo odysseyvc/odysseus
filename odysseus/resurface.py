@@ -31,6 +31,7 @@ from typing import Any, Awaitable, Callable
 import yaml
 
 from .booknotes import FOLDER, IST, PROBLEMS
+from .storage import atomic_write_json
 
 PICKS = 3
 OPEN_QUESTIONS = 3
@@ -197,8 +198,7 @@ class Review:
             return ""
 
     def _mark(self, day: str) -> None:
-        self._state.parent.mkdir(parents=True, exist_ok=True)
-        self._state.write_text(json.dumps({"sent": day}), encoding="utf-8")
+        atomic_write_json(self._state, {"sent": day})
 
     async def everything(self) -> list[Mine]:
         out: list[Mine] = []

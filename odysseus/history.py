@@ -21,6 +21,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from .storage import atomic_write_text
+
 SAID, REPLY = 500, 1500      # characters kept of each side of an exchange
 SENT = 4000                  # characters kept of a message the program sent unasked (a routine's report, a reminder, a brief)
 SENT_NOTE = ("These are messages the program sent the owner unasked (routines, reminders, watches, briefs), oldest first, each as it was "
@@ -64,7 +66,7 @@ class History:
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")
             if self._path.stat().st_size > KEEP * (SAID + REPLY):     # far beyond what KEEP exchanges need: trim
                 rows = self.all()[-KEEP:]
-                self._path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+                atomic_write_text(self._path, "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
         except OSError:
             pass        # a history that cannot be written must never stop a reply
 

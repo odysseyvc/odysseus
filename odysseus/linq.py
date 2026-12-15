@@ -46,6 +46,7 @@ from typing import Any, Awaitable, Callable
 from .conversation import Conversation, split_message
 from . import fmt
 from .journal import Journal
+from .storage import atomic_write_json
 from .ocr import MAX_BYTES
 from .typed import TypedAnswers, how
 from .whatsapp import digits
@@ -196,7 +197,7 @@ class Linq:
         self.chat_id = chat_id
         try:
             if self._state is not None:
-                self._state.write_text(json.dumps({"chat_id": chat_id}), encoding="utf-8")
+                atomic_write_json(self._state, {"chat_id": chat_id})
         except OSError as e:
             self._journal.write("error", where="linq.state", error=type(e).__name__)
 

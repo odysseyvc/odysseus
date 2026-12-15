@@ -71,9 +71,9 @@ def verify_ed25519_envelope(envelope: dict[str, Any], *, now_ts: float | None = 
 
 
 async def _default_http(method: str, url: str, headers: dict[str, str], body: Any = None, timeout: float = 30.0) -> tuple[int, dict[str, Any]]:
-    from .runtime import get_shared_http_client
-    client = get_shared_http_client()
-    r = await client.request(method, url, headers=headers, json=body if body is not None else None, timeout=timeout)
+    from ..net_safety import create_ssrf_safe_async_client
+    async with create_ssrf_safe_async_client(timeout=timeout) as client:
+        r = await client.request(method, url, headers=headers, json=body if body is not None else None, timeout=timeout)
     try:
         data = r.json()
     except ValueError:

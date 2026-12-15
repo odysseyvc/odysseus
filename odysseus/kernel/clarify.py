@@ -72,6 +72,8 @@ class ClarifyStateMachine:
 
     def __init__(self) -> None:
         self._active: ClarifyRequest | None = None
+        self._answers: dict[int, Any] = {}
+        self._idx: int = 0
 
     @property
     def active(self) -> ClarifyRequest | None:
@@ -79,6 +81,8 @@ class ClarifyStateMachine:
 
     def start(self, request: ClarifyRequest) -> str:
         self._active = request
+        self._answers = {}
+        self._idx = 0
         lines: list[str] = []
         for qi, q in enumerate(request.questions, start=1):
             prefix = f"{qi}. " if len(request.questions) > 1 else ""
@@ -91,6 +95,21 @@ class ClarifyStateMachine:
                 lines.append(f"  ({hint}, option name, or 'skip')")
         return "\n".join(lines)
 
+    def _finish_or_advance(self, req: ClarifyRequest, answer: Any) -> tuple[ClarifyResolutionKind, dict[str, Any] | str]:
+        self._answers[self._idx] = answer
+        self._idx += 1
+        if self._idx < len(req.questions):
+            nq = req.questions[self._idx]
+            return (
+                ClarifyResolutionKind.REJECTED_SELECTION,
+                f"Got it ({self._idx}/{len(req.questions)}). Question {self._idx + 1}: {nq.question}",
+            )
+        answers = dict(self._answers)
+        self._active = None
+        self._answers = {}
+        self._idx = 0
+        return ClarifyResolutionKind.RESOLVED, {"id": req.id, "skipped": False, "answers": answers}
+
     def handle_reply(self, text: str) -> tuple[ClarifyResolutionKind, dict[str, Any] | str]:
         if self._active is None:
             return ClarifyResolutionKind.REJECTED_PROSE, str(text or "")
@@ -100,13 +119,15 @@ class ClarifyStateMachine:
         if not raw:
             return ClarifyResolutionKind.REJECTED_SELECTION, "Please choose an option number or say 'skip'."
         if low in ("skip", "/skip"):
+            answers = dict(self._answers)
             self._active = None
-            return ClarifyResolutionKind.RESOLVED, {"id": req.id, "skipped": True, "answers": {}}
+            self._answers = {}
+            self._idx = 0
+            return ClarifyResolutionKind.RESOLVED, {"id": req.id, "skipped": True, "answers": answers}
 
-        q = req.questions[0]
+        q = req.questions[self._idx]
         if not q.options:
-            self._active = None
-            return ClarifyResolutionKind.RESOLVED, {"id": req.id, "skipped": False, "answers": {0: raw}}
+            return self._finish_or_advance(req, raw)
 
         # Numeric index or multi-select indices ("1" or "1, 3")
         tokens = [t.strip() for t in raw.split(",") if t.strip()]
@@ -123,25 +144,17 @@ class ClarifyStateMachine:
                     "Please pick a single option number, or say 'skip'.",
                 )
             picked = [q.options[i - 1] for i in dict.fromkeys(indices)]
-            self._active = None
-            return ClarifyResolutionKind.RESOLVED, {
-                "id": req.id,
-                "skipped": False,
-                "answers": {0: picked if q.multi_select else picked[0]},
-            }
+            return self._finish_or_advance(req, picked if q.multi_select else picked[0])
 
         # Exact case-insensitive label match
         for opt in q.options:
             if low == opt.lower():
-                self._active = None
-                return ClarifyResolutionKind.RESOLVED, {
-                    "id": req.id,
-                    "skipped": False,
-                    "answers": {0: [opt] if q.multi_select else opt},
-                }
+                return self._finish_or_advance(req, [opt] if q.multi_select else opt)
 
         # Free prose while an option prompt is pending auto-cancels clarify so chat never deadlocks
         self._active = None
+        self._answers = {}
+        self._idx = 0
         return ClarifyResolutionKind.REJECTED_PROSE, raw
 
 

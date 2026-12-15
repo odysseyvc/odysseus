@@ -48,6 +48,7 @@ from typing import Any, Awaitable, Callable
 from .conversation import STOP_WORDS, Conversation, split_message
 from . import fmt
 from .journal import Journal
+from .storage import atomic_write_json
 from .lease import SessionTurnLeaseRegistry
 from .ocr import MAX_BYTES
 
@@ -308,7 +309,7 @@ class WhatsApp:
                 self._owner_user = user
                 try:
                     if self._ids_file is not None:
-                        self._ids_file.write_text(json.dumps({"owner_user_id": user}), encoding="utf-8")
+                        atomic_write_json(self._ids_file, {"owner_user_id": user})
                 except OSError as e:
                     self._journal.write("error", where="whatsapp.ids", error=type(e).__name__)
             return True

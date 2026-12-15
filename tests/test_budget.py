@@ -94,9 +94,9 @@ async def test_several_times_the_mark_is_a_wall_that_the_owner_raises_in_words(t
 
 def test_unattended_work_stops_at_the_mark_and_the_owners_agents_at_the_wall():
     import inspect
-    from odysseus import __main__ as main
-    src = inspect.getsource(main)
-    assert "agent.within(ledger, conversation.day_wall if agent is runner or agent in workers else settings.daily_usd)" in src
+    from odysseus.bootstrap import daemons as daemons_mod
+    src = inspect.getsource(daemons_mod)
+    assert "agent.within(conn.ledger, conversation.day_wall if agent is runner or agent in workers else settings.daily_usd)" in src
 
 
 async def test_the_code_runner_stops_where_the_day_does_and_not_at_its_expected_cost(tmp_path):

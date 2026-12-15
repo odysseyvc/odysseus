@@ -284,6 +284,7 @@ async def session(tokens: FileTokens, show_link: Callable[[str], Awaitable[None]
 # and Attio labels every tool as staying inside the workspace.
 
 from .apps import CALL_TIMEOUT_S, AppError, compact_inputs, hide_secrets, near_tools, safe_error, same_tool, within_bounds  # noqa: E402
+from .attio_intake import EXISTS_WORDS, exists_already  # noqa: E402, F401
 from .gate import ALLOW, ASK, Gate  # noqa: E402
 from .journal import Journal  # noqa: E402
 
@@ -309,19 +310,12 @@ WHOLE_CHARS = 9000      # and at most this much text of them in all
 ONLY_OPENINGS = ("[Added by the program: the listing above gives only the opening of each note. What a note says further down is not "
                  "there. Before you answer anything about what was said, agreed, promised or who did what, read the note whole with {tool}.]")
 RATE_WAITS_S = (1.5, 4.0)       # the waits before a request refused for the rate is sent again
-EXISTS_WORDS = ("uniqueness_conflict", "uniqueness conflict", "already exists")
 
 
 def rate_limited(text: str) -> bool:
     """Whether Attio's refusal says the rate was exceeded. Read from its own code for it, and from the status number."""
     low = (text or "").lower()
     return "rate_limit" in low or "rate limit" in low or "too many requests" in low or "429" in low
-
-
-def exists_already(text: str) -> bool:
-    """Whether Attio's refusal to create says that a record with this website or email address is already there."""
-    low = (text or "").lower()
-    return any(w in low for w in EXISTS_WORDS)
 
 
 LAPSED = "Attio's sign-in has lapsed or was withdrawn. Tell the owner that Attio has to be connected again; do not retry."

@@ -34,6 +34,7 @@ from typing import Any, Awaitable, Callable
 
 from .attio_layout import parse
 from .journal import Journal
+from .storage import atomic_write_json
 
 STALE_DAYS = 21
 NEW_DAYS = 7
@@ -370,8 +371,7 @@ class Reviewer:
     def _save(self) -> None:
         if self._file is not None:
             try:
-                self._file.parent.mkdir(parents=True, exist_ok=True)
-                self._file.write_text(json.dumps(self._state), encoding="utf-8")
+                atomic_write_json(self._file, self._state)
             except OSError as e:
                 self._journal.write("error", where="pipeline.state", error=type(e).__name__)
 
