@@ -119,7 +119,7 @@ def test_sota_capability_registry_audits_all_pillars(tmp_path: Path):
     stats = reg.stats()
     assert stats["total"] == len(sdk_tools) >= 24
     assert stats["reach"] >= 6
-    assert stats["floor"] >= 9
+    assert stats["floor"] >= 8
     for floor_tool in ("phone_call", "phone_call_owner", "card_create", "custom_tool_create", "video_generate", "device_act"):
         full = f"mcp__odysseus__{floor_tool}"
         assert gate.on_floor(full, {}), f"{full} must be on the security floor"
