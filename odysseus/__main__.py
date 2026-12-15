@@ -1281,6 +1281,8 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
             owed=owed,
             bundles=action_bundles,
             people_graph=people_graph,
+            second_call=second_call,
+            triage_model=settings.fast_model or settings.background_model,
             interval_s=settings.proactive_interval_s or 900,
             tz=settings.tz,
             now=now,

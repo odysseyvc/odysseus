@@ -144,7 +144,90 @@ class LifeSweepReport:
         return "\n".join(lines)
 
 
-_AUTO_SENDER_RE = re.compile(r"(no-?reply|notifications?@|mailer-daemon|donotreply)", re.I)
+_AUTO_SENDER_RE = re.compile(
+    r"(no-?reply|notifications?@|mailer-daemon|donotreply|"
+    r"(?:newsletter|news|digest|daily|weekly|crew|editorial|editors?|updates?|marketing|promo|broadcast|announcements?|events?|webinar|community|substack|bounce)@|"
+    r"@(?:[\w.-]+\.)?(?:substack\.com|beehiiv\.com|morningbrew\.com|marketingbrew\.com|techbrew\.com|emergingtechbrew\.com|"
+    r"mailchimp\.com|mcsv\.net|convertkit\.com|ck\.page|buttondown\.email|ghost\.io|revue\.email|getrevue\.co|"
+    r"hubspotemail\.net|klaviyomail\.com|constantcontact\.com|campaign-archive\.com|lu\.ma|luma-mail\.com|"
+    r"eventbrite\.com|medium\.com|quora\.com|linkedin\.com|skimm\.com|axios\.com|stratechery\.com|"
+    r"theinformation\.com|bloomberg\.com|nytimes\.com|wsj\.com|ft\.com|economist\.com)\b|"
+    r"\b(?:marketing\s+brew|morning\s+brew|tech\s+brew|substack)\b)",
+    re.I,
+)
+_ALERT_SENDER_RE = re.compile(r"\b(alerts?|security|billing|receipts?|statements?|fraud)@", re.I)
+_NEWSLETTER_SUBJECT_RE = re.compile(
+    r"\b(is\s+going\s+live|going\s+live\s+on|livestream|live\s+stream|new\s+episode|"
+    r"podcast:|newsletter|weekly\s+digest|daily\s+digest|weekly\s+roundup|morning\s+brief|"
+    r"edition\s*#?\d+|issue\s*#?\d+|webinar|a\s+whisper\s+a\s+day)\b",
+    re.I,
+)
+_NEWSLETTER_SNIPPET_RE = re.compile(
+    r"\b(unsubscribe|view\s+(?:this\s+email\s+)?in\s+(?:your\s+)?browser|"
+    r"manage\s+(?:your\s+)?(?:preferences|subscriptions?)|update\s+your\s+preferences|"
+    r"you\s+are\s+receiving\s+this\s+email\s+because|forwarded\s+this\s+email\?\s*subscribe|"
+    r"read\s+in\s+app|open\s+in\s+app)\b",
+    re.I,
+)
+_URGENT_ALERT_RE = re.compile(
+    r"\b(urgent|asap|flight|delayed|cancelled|canceled|fraud|unauthorized|"
+    r"payment\s+failed|declined|invoice|wire|deadline|expiring|action\s+required)\b",
+    re.I,
+)
+_BULK_HEADER_NAMES = frozenset({
+    "list-unsubscribe", "list-unsubscribe-post", "list-id",
+    "x-substack-id", "x-mailchimp-id", "x-campaign-id", "feedback-id",
+})
+
+
+def _extract_headers(m: dict[str, Any]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    raw = m.get("headers") or (m.get("payload") or {}).get("headers")
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            out[str(k).strip().lower()] = str(v or "").strip()
+    elif isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict) and item.get("name"):
+                out[str(item["name"]).strip().lower()] = str(item.get("value") or "").strip()
+    return out
+
+
+def _extract_snippet(m: dict[str, Any]) -> str:
+    prev = m.get("preview")
+    prev_body = prev.get("body", "") if isinstance(prev, dict) else (prev or "")
+    raw = m.get("snippet") or prev_body or m.get("messageText") or m.get("message_text") or m.get("body") or m.get("text") or ""
+    return _clean(raw, 320)
+
+
+def classify_mail_deterministic(m: dict[str, Any]) -> str:
+    """Return 'newsletter', 'urgent_alert', or 'candidate' using zero-cost Gmail metadata/patterns."""
+    sender = _clean(m.get("sender") or m.get("from") or "", 160)
+    subj = _clean(m.get("subject") or "", 200)
+    snippet = _extract_snippet(m)
+    labels = {str(x).upper() for x in (m.get("labelIds") or m.get("labels") or ())}
+    headers = _extract_headers(m)
+    urgent = bool(_URGENT_ALERT_RE.search(subj))
+
+    if labels & {"CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS"}:
+        return "newsletter"
+    if "CATEGORY_UPDATES" in labels:
+        return "urgent_alert" if urgent else "newsletter"
+
+    if any(k in headers for k in _BULK_HEADER_NAMES):
+        return "urgent_alert" if urgent else "newsletter"
+    prec = headers.get("precedence", "").lower()
+    auto_sub = headers.get("auto-submitted", "").lower()
+    if prec in ("bulk", "list", "junk") or (auto_sub and auto_sub != "no") or headers.get("x-pm-message-stream", "").lower() == "broadcast":
+        return "urgent_alert" if urgent else "newsletter"
+
+    if sender and _ALERT_SENDER_RE.search(sender):
+        return "urgent_alert" if urgent else "newsletter"
+    if sender and _AUTO_SENDER_RE.search(sender):
+        return "newsletter"
+    if _NEWSLETTER_SUBJECT_RE.search(subj) or (snippet and _NEWSLETTER_SNIPPET_RE.search(snippet)):
+        return "urgent_alert" if urgent else "newsletter"
+    return "candidate"
 
 
 def _message_age_hours(m: dict[str, Any], now_dt: datetime) -> int:
@@ -181,17 +264,21 @@ async def collect_live_signals(
     subscriptions: list[dict[str, Any]] = []
 
     if apps is not None:
-        # 1. Unread primary inbox threads (skip automated noreply mailers)
+        # 1. Unread primary inbox threads (skip automated mailers & newsletters)
         try:
+            q = "in:inbox is:unread -category:promotions -category:social -category:forums -list:*"
             try:
-                msgs = await apps.messages_for_code("in:inbox is:unread -category:promotions -category:social", limit=15, verbose=False)
+                msgs = await apps.messages_for_code(q, limit=15, verbose=False)
             except TypeError:
-                msgs = await apps.messages_for_code("in:inbox is:unread -category:promotions -category:social", limit=15)
+                msgs = await apps.messages_for_code(q, limit=15)
             for m in msgs or []:
                 if not isinstance(m, dict):
                     continue
                 sender = _clean(m.get("sender") or m.get("from") or "", 120)
-                if not sender or _AUTO_SENDER_RE.search(sender):
+                if not sender:
+                    continue
+                det_kind = classify_mail_deterministic(m)
+                if det_kind == "newsletter":
                     continue
                 msg_id = str(m.get("messageId") or m.get("message_id") or m.get("id") or "")
                 th_id = str(m.get("threadId") or m.get("thread_id") or "")
@@ -201,8 +288,11 @@ async def collect_live_signals(
                     "thread_id": th_id,
                     "from": sender,
                     "subject": _clean(m.get("subject") or "Unread thread", 120),
+                    "snippet": _extract_snippet(m),
+                    "labels": list(m.get("labelIds") or ()),
+                    "det_kind": det_kind,
                     "age_hours": _message_age_hours(m, now_dt),
-                    "needs_reply": True,
+                    "needs_reply": det_kind == "candidate",
                 })
         except Exception:
             pass
