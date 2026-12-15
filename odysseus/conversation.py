@@ -61,7 +61,7 @@ RAISE_WORDS = {"raise today's limit", "raise todays limit", "raise the limit", "
 MAX_WAITING = 25     # messages that can wait behind a running task
 _APPROVAL_ATTEMPT_RE = re.compile(
     r"^(?:yes|y|yeah|yep|yup|ok|okay|sure|approve|approved|confirm|go\s+ahead|no|n|nope|decline|declined|reject|thread)"
-    r"(?:\s+(?:please|thanks|thank\s+you|now|it|that|send|send\s+it))?$",
+    r"(?:[\s,!?.:;]|$)",
     re.I,
 )
 PICTURE_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
@@ -451,7 +451,7 @@ class Conversation:
                     return
                 gate_pending = bool(self._gate is not None and self._gate.pending())
                 if gate_pending:
-                    is_approval_reply = len(text) <= 28 and bool(_APPROVAL_ATTEMPT_RE.fullmatch(text.strip(" .!?,")))
+                    is_approval_reply = len(text) <= 60 and bool(_APPROVAL_ATTEMPT_RE.match(text.strip()))
                     if is_approval_reply:
                         # Typing is not an answer to an approval question, and must not turn into a new task called "yes".
                         await chat.send("I'm waiting for you to tap Approve or Decline on the question above. Typing does not answer it. "

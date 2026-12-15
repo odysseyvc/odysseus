@@ -639,9 +639,11 @@ async def test_whatsapp_silences_progress_and_never_drops_texts(tmp_path: Path):
         await asyncio.sleep(0.01)
     assert qchat.asks, "expected Gate approval to become pending"
 
-    # Typed "yes" is rejected safely (not queued)
+    # Typed "yes" or "Yes for Tara" is rejected safely (not queued)
     await conv_q.handle(1, "yes", qchat)
     assert "Typing does not answer it" in qchat.sent[-1]
+    await conv_q.handle(1, "Yes for Tara", qchat)
+    assert "tap Approve or Decline" in qchat.sent[-1]
     assert len(conv_q._waiting) == 0
 
     # Real message while approval pending IS queued cleanly and runs next!
