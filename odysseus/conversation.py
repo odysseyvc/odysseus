@@ -478,7 +478,7 @@ class Conversation:
         if command == "/accounts" or command.split()[0] == "/account":
             self._journal.write("command", name=command.split()[0])
             if self._apps is None:
-                await chat.send("Mail and calendar are not set up: there is no connector key in my settings.")
+                await chat.send("Mail and calendar are not set up: neither Google OAuth (GOOGLE_CLIENT_ID/GOOGLE_CLIENT_SECRET) nor a connector key is configured.")
             elif command == "/accounts":
                 await chat.send(await self._apps.accounts_text())
             else:
@@ -489,7 +489,7 @@ class Conversation:
         # Which accounts are connected, with a link to connect any that are not. No model is involved.
         if command == "/apps":
             if self._apps is None:
-                await chat.send("Mail and calendar are not set up: there is no connector key in my settings.")
+                await chat.send("Mail and calendar are not set up: neither Google OAuth (GOOGLE_CLIENT_ID/GOOGLE_CLIENT_SECRET) nor a connector key is configured.")
             else:
                 await chat.send(await asyncio.to_thread(self._apps.status))
             return

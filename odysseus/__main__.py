@@ -263,6 +263,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
         # Every call through the connector leaves its name, how it ended and the connector's id for it. No contents.
         connector.note = lambda slug, ended, log: journal.write("connector", action=slug[:80], ended=ended[:20], log=log[:60])
     app_backend: Any = connector
+    direct_google = None
     if not firm and settings.google_client_id and settings.google_client_secret:
         from .kernel.db import UnifiedDB
         from .kernel.google_direct import DirectGoogleBackend, HybridAppBackend
@@ -279,6 +280,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
             client_secret=settings.google_client_secret,
             redirect_uri=redirect_uri,
         )
+        direct_google.note = lambda slug, ended, log: journal.write("connector", action=slug[:80], ended=ended[:20], log=log[:60])
         me.closers.append(direct_google.close)
         if getattr(getattr(shared, "door", None), "listening", False):
             me.closers.append(direct_google.attach(shared.door))
@@ -288,10 +290,11 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
         unified_db = UnifiedDB(settings.data_dir / "odysseus.db", now=now)
         me.closers.append(unified_db.close)
     apps = me.apps = Apps(app_backend, journal, now, settings.tz, state_file=settings.data_dir / "mail_index.json") if app_backend is not None else None
-    # Every other app in the connector's catalogue. What this person's tasks use there is remembered between conversations
-    # in a file of their own (used.py): `settings.data_dir` is this person's folder, so one person's list is never another's.
+    # Every other app in the native Google Workspace or optional connector catalogue. What this person's tasks use there is
+    # remembered between conversations in a file of their own (used.py): `settings.data_dir` is this person's folder, so one
+    # person's list is never another's.
     from .used import Used
-    anyapp = AnyApp(connector, journal, used=Used(settings.data_dir / "used.json", now=now)) if connector else None
+    anyapp = AnyApp(app_backend, journal, used=Used(settings.data_dir / "used.json", now=now)) if app_backend is not None else None
     from .packs.reading import reading_enabled
     from .packs.vc import vc_enabled
     vc_on = vc_enabled(settings)
@@ -310,8 +313,8 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     cloud_ocr = MistralOcr(settings.mistral_api_key) if settings.mistral_api_key else None
     ocr = LocalFirstOcr(cloud_ocr) if settings.local_ocr else cloud_ocr
     voice = MistralVoice(settings.mistral_api_key, settings.voice_model) if settings.mistral_api_key else None     # same key: it also listens
-    # Watches: being told when something happens in mail or calendar. They need the connector, which sends the events.
-    watches = WatchStore(settings.data_dir / "watches.db", now=now) if connector else None
+    # Watches: being told when something happens in mail or calendar (Google Native polling or Composio triggers).
+    watches = WatchStore(settings.data_dir / "watches.db", now=now) if (direct_google is not None or connector is not None) else None
     box: dict = {}       # the watcher is built further down, once there is somewhere to send its messages
 
     async def on_watch():
@@ -534,13 +537,13 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
             await deliver(shelf, entry, files_go_to())
 
     async def batch_rows(sheet: dict, rows: list) -> None:
-        if connector is None or anyapp is None:
+        if app_backend is None or anyapp is None:
             raise RuntimeError("no spreadsheet is connected")
         slug = "GOOGLESHEETS_SPREADSHEETS_VALUES_APPEND"
         account = await anyapp._which_account(slug, sheet.get("account") or "", "change")
-        await asyncio.wait_for(asyncio.to_thread(connector.execute, slug, {"spreadsheetId": sheet["id"], "range": sheet.get("tab") or "Sheet1",
-                                                                           "values": rows, "valueInputOption": "RAW",
-                                                                           "insertDataOption": "INSERT_ROWS"}, *account), 90)
+        await asyncio.wait_for(asyncio.to_thread(app_backend.execute, slug, {"spreadsheetId": sheet["id"], "range": sheet.get("tab") or "Sheet1",
+                                                                             "values": rows, "valueInputOption": "RAW",
+                                                                             "insertDataOption": "INSERT_ROWS"}, *account), 90)
     batches = Batches(settings.data_dir / "batches", item_readers, journal, lambda text: me.notify.send(text), now=now, send_file=batch_file,
                       append=batch_rows, on_delivered=lambda text: late["c"].record_delivery(text),
                       ledger=ledger, daily_usd=(lambda: late["c"].day_wall() if "c" in late else settings.daily_usd) if limited(settings.daily_usd) else None)
@@ -550,11 +553,11 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     instructions += "\n\n" + batch_mod.prompt(limited(settings.task_usd))
 
     # A kept file put into a folder of the owner's Google Drive (drive.py): a receipt beside its row, a deck the owner wants
-    # kept. It needs the connector, and it reaches nobody, so under the owner's choice to be asked less it runs and is reported.
+    # kept. Uses Google Native or optional connector, and it reaches nobody, so under auto-small it runs and is reported.
     drive = None
-    if connector is not None and anyapp is not None:
+    if app_backend is not None and anyapp is not None:
         from . import drive as drive_mod
-        drive = drive_mod.DriveFiles(connector, journal, shelf, anyapp)
+        drive = drive_mod.DriveFiles(app_backend, journal, shelf, anyapp)
         drive.auto = not settings.ask_every_change
         drive.add_rules(gate)
         instructions += "\n\n" + drive_mod.PROMPT
@@ -1055,6 +1058,17 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
 
     if host and settings.web_token and getattr(getattr(shared, "door", None), "listening", False):
         from .channels.web_app import WebAppChannel
+        def _google_conn() -> dict[str, Any]:
+            if direct_google is not None and direct_google.is_connected():
+                return {"name": "Gmail & Calendar", "connected": True, "detail": "Google Native"}
+            if apps is not None:
+                try:
+                    if any(apps._b.connected().values()):
+                        return {"name": "Gmail & Calendar", "connected": True, "detail": "Composio"}
+                except Exception:
+                    pass
+            return {"name": "Gmail & Calendar", "connected": False, "detail": "Not connected yet"}
+
         web_app = web_app_box["web"] = WebAppChannel(
             settings.web_token,
             settings.owner_id,
@@ -1070,7 +1084,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
             public_url=settings.public_url,
             connections_provider=lambda: [
                 {"name": "Telegram", "connected": True, "detail": "Primary chat channel"},
-                {"name": "Gmail & Calendar", "connected": bool(settings.composio_api_key), "detail": "Signed in" if settings.composio_api_key else "Not connected yet"},
+                _google_conn(),
                 {"name": "Built-in browser", "connected": native_browser is not None, "detail": "Persistent browser + takeover"},
                 {"name": "Phone Concierge", "connected": bool(phone_concierge and phone_concierge.offered), "detail": "Voice calls"},
                 {"name": "Cards & bank data", "connected": bool(finance_desk and finance_desk.offered), "detail": f"Max cap ${settings.max_card_usd:.0f}"},
@@ -1187,7 +1201,13 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                         my_address=apps.my_address) if apps is not None else None
         if urgent is not None and urgent.on:
             owed.extra = urgent.evening
-        watcher = box["watcher"] = Watcher(watches, ComposioTriggers(settings.composio_api_key, f"odysseus-{settings.owner_id}"), triage, notify,
+        trigger_backend: Any
+        if direct_google is not None:
+            from .kernel.google_direct import DirectGoogleTriggers
+            trigger_backend = DirectGoogleTriggers(direct_google, journal)
+        else:
+            trigger_backend = ComposioTriggers(settings.composio_api_key, f"odysseus-{settings.owner_id}")
+        watcher = box["watcher"] = Watcher(watches, trigger_backend, triage, notify,
                                            journal, ledger, settings.daily_usd, now=now, on_delivered=conversation.record_delivery,
                                            on_read=lambda text: gate.taint.add(text, source=None), urgent=urgent,
                                            on_event_hook=(lambda about, text, sender: goals.notify_event(about, text, sender=sender)) if goals is not None else None)

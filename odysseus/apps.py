@@ -997,9 +997,15 @@ class Apps:
         out, self._pending = self._pending, []
         return out
 
+    def _uses_direct_google(self) -> bool:
+        direct = getattr(self._b, "_direct", self._b)
+        return bool(getattr(direct, "configured", False) and hasattr(direct, "handle_callback"))
+
     def connect_links(self) -> list[tuple[str, str]]:
         """(what to call it, the sign-in address) for each of mail and calendar that is not connected yet."""
         state = self._b.connected()
+        if self._uses_direct_google() and not state.get(GMAIL) and not state.get(CALENDAR):
+            return [("Connect Google (Gmail, Calendar, Drive, Sheets & Docs)", self._b.connect_link(GMAIL))]
         return [(f"Connect {label}", self._b.connect_link(kit)) for kit, label in ((GMAIL, "Gmail"), (CALENDAR, "Google Calendar")) if not state.get(kit)]
 
     def status(self) -> str:
@@ -1007,6 +1013,11 @@ class Apps:
             state = self._b.connected()
         except Exception as e:
             return f"The connector could not be reached ({type(e).__name__})."
+        if self._uses_direct_google() and not state.get(GMAIL) and not state.get(CALENDAR):
+            try:
+                return f"Google Workspace (Mail, Calendar, Drive, Sheets & Docs): not connected. To connect it, open this link and sign in once:\n{self._b.connect_link(GMAIL)}"
+            except Exception as e:
+                return f"Google Workspace: not connected, and a link could not be made ({type(e).__name__})."
         lines = []
         for kit, label in ((GMAIL, "Mail"), (CALENDAR, "Calendar")):
             if state.get(kit):
@@ -1016,6 +1027,8 @@ class Apps:
                     lines.append(f"{label}: not connected. To connect it, open this link and sign in:\n{self._b.connect_link(kit)}")
                 except Exception as e:
                     lines.append(f"{label}: not connected, and a link could not be made ({type(e).__name__}).")
+        if self._uses_direct_google() and state.get("googledrive"):
+            lines.append("Drive, Sheets & Docs (Google Native): connected.")
         return "\n\n".join(lines)
 
     async def _call(self, tool: str, slug: str, arguments: dict[str, Any]) -> Any:
@@ -1563,7 +1576,7 @@ class Apps:
             message_id, wanted = str(a.get("message_id", "")).strip(), " ".join(str(a.get("name", "")).split()).lower()
             if not message_id:
                 raise AppError("mail_attachment needs a message_id from mail_search.")
-            if self.reader is None or not self.reader.ready or self.fetcher is None:
+            if self.reader is None or not self.reader.ready:
                 raise AppError("Attachments cannot be read here: no text-recognition key is in the settings.")
             data = _unwrap(await self._call("mail_read", "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", {"message_id": message_id, "format": "full"}))
             message = data if isinstance(data, dict) and "attachmentList" in data else next(
@@ -1577,15 +1590,20 @@ class Apps:
             chosen = hit[0] if len(hit) == 1 else files[0]
             got = _unwrap(await self._call("mail_attachment", "GMAIL_GET_ATTACHMENT", {
                 "message_id": message_id, "attachment_id": chosen["attachmentId"], "file_name": chosen["filename"]}))
+            raw_b64 = str(got.get("data") or "").strip() if isinstance(got, dict) else ""
             where = str(((got or {}).get("file") or {}).get("s3url") or "") if isinstance(got, dict) else ""
-            if not where:
-                raise AppError("The mail service did not hand the attachment over.")
             from .links import LinkError
             from .ocr import OcrError
             try:
-                content, _ = await self.fetcher.fetch(where, pdf_only=False)
+                if raw_b64:
+                    import base64
+                    content = base64.urlsafe_b64decode(raw_b64 + "=" * (-len(raw_b64) % 4))
+                elif where and self.fetcher is not None:
+                    content, _ = await self.fetcher.fetch(where, pdf_only=False)
+                else:
+                    raise AppError("The mail service did not hand the attachment over.")
                 block = await self.reader.read(content, str(chosen["filename"]), str(chosen.get("mimeType") or ""), len(content), source="mail")
-            except (LinkError, OcrError) as e:
+            except (LinkError, OcrError, ValueError) as e:
                 raise AppError(f"The attachment {chosen['filename']} could not be read: {e}") from None
             block = hide_secrets(block)
             if self.keep is not None:

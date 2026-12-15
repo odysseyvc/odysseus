@@ -6,7 +6,7 @@ from .browser_engine import BrowserDriver, BrowserEngineError, NativeBrowserEngi
 from .bundles import ActionBundleEngine, bundle_digest
 from .db import UnifiedDB, cosine_sim, hash_embed
 from .evolve import EvolutionEngine
-from .google_direct import DirectGoogleBackend, HybridAppBackend
+from .google_direct import DirectGoogleBackend, DirectGoogleTriggers, HybridAppBackend
 from .knowledge import KnowledgeGraph
 from .local_sandbox import LocalDockerSandbox
 from .onboarding import HARD_FLOOR_INVARIANTS, TRUST_TIERS, LifeSweepReport, OnboardingConcierge
@@ -73,6 +73,7 @@ __all__ = [
     "SaaSControlPlane",
     "verify_stripe_signature",
     "DirectGoogleBackend",
+    "DirectGoogleTriggers",
     "HybridAppBackend",
     "LocalDockerSandbox",
     "PlacesEngine",
