@@ -109,7 +109,7 @@ async def test_a_typed_message_is_reacted_to_beside_its_task_and_a_command_or_a_
 async def test_each_chat_sets_a_reaction_its_own_way():
     from odysseus.telegram import TelegramChat
     from odysseus.vobiz import VobizChat
-    from odysseus.whatsapp import WhatsAppChat
+    from odysseus.whatsapp import GRAPH, WhatsAppChat
 
     class Bot:
         def __init__(self):
@@ -135,7 +135,40 @@ async def test_each_chat_sets_a_reaction_its_own_way():
     chat.heard_id = "in-9"
     assert await chat.react("🙏") is True
     assert posted[0]["type"] == "reaction" and posted[0]["reaction"] == {"message_id": "in-9", "emoji": "🙏"}
-    assert not hasattr(VobizChat, "react"), "the telephone company's line has no call for a reaction, so none is tried"
+
+    vchat = VobizChat(http, "https://api.vobiz.ai/api/v1/Account/A/WhatsApp/Message/", "c1", "15550001111", Quiet(), None)
+    assert vchat.can_react is False and await vchat.react("🙏") is False
+    assert await react.put(vchat, small("👍"), "hello", Journal_tmp := Quiet()) == ""
+
+    meta_posted = []
+
+    async def meta_http(method, url, body=None, **more):
+        meta_posted.append((method, url, body))
+        return 200, {"messages": [{"id": "out-v1"}]}
+
+    vchat_live = VobizChat(http, "https://api.vobiz.ai/api/v1/Account/A/WhatsApp/Message/", "c1", "15550001111", Quiet(), None,
+                           meta_http=meta_http, line_id="line-1")
+    vchat_live.heard_id = "wamid.9"
+    assert vchat_live.can_react is True and await vchat_live.react("🙏") is True
+    assert meta_posted[0] == (
+        "POST",
+        f"{GRAPH}/line-1/messages",
+        {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": "15550001111",
+            "type": "reaction",
+            "reaction": {"message_id": "wamid.9", "emoji": "🙏"},
+        },
+    )
+
+    async def meta_fail(method, url, body=None, **more):
+        return 400, {"error": {"message": "bad request"}}
+
+    vchat_bad = VobizChat(http, "https://api.vobiz.ai/api/v1/Account/A/WhatsApp/Message/", "c1", "15550001111", Quiet(), None,
+                          meta_http=meta_fail, line_id="line-1")
+    vchat_bad.heard_id = "wamid.10"
+    assert await vchat_bad.react("🙏") is False
 
 
 def test_every_pick_is_one_a_telegram_bot_may_set():

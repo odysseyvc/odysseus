@@ -141,8 +141,8 @@ class WhatsAppChat:
             pass
 
     async def react(self, emoji: str) -> bool:
-        """Put a reaction on the message that was just received (react.py). The other route to WhatsApp, through the
-        telephone company's number, has no such call, so its chat has no `react` and nothing is set there."""
+        """Put a reaction on the message that was just received (react.py). The Vobiz route also sets reactions via
+        Meta's Graph API when WHATSAPP_TOKEN is configured."""
         if not self.heard_id:
             return False
         await self._post({"type": "reaction", "reaction": {"message_id": self.heard_id, "emoji": emoji}})
@@ -485,6 +485,8 @@ class WhatsApp:
                 data, size = await self._download((m.get("audio") or {}).get("id", ""))
                 # WhatsApp does not say how long a recording is, so only its size is checked here.
                 await conv.handle_voice(who, data, "voice.ogg", size, 0, chat)
+            elif kind == "reaction":
+                self._journal.write("whatsapp", notice="reaction")
             elif kind == "system":
                 # Meta's own notice (the person changed their number or their id), not something the owner wrote.
                 self._journal.write("whatsapp", notice=str((m.get("system") or {}).get("type", ""))[:40])

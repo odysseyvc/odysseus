@@ -54,7 +54,7 @@ async def pick(small: Small, text: str, wait_s: float = WAIT_S) -> tuple[str, fl
 async def put(chat: Any, small: Small | None, text: str, journal: Any, wait_s: float = WAIT_S) -> str:
     """Pick and set. Returns the emoji set, or "" when the chat takes no reactions or refused this one."""
     setter = getattr(chat, "react", None)
-    if setter is None:
+    if setter is None or getattr(chat, "can_react", True) is False:
         return ""
     emoji, usd, own = await pick(small, text, wait_s) if small is not None else (LOOKING, 0.0, False)
     try:

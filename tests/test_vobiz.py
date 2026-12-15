@@ -180,3 +180,60 @@ def test_the_route_is_on_only_with_all_its_settings_and_can_be_switched_off_with
     for missing in six:
         assert not vobiz_on(load({**base, **{k: v for k, v in six.items() if k != missing}}, nowhere))
     assert not vobiz_on(load({**base, **six, "ODYSSEUS_VOBIZ": "off"}, nowhere)) and vobiz_on(load({**base, **six, "ODYSSEUS_VOBIZ": "on"}, nowhere))
+
+
+async def test_vobiz_reactions_typing_and_inbound_reaction_webhook(tmp_path):
+    meta_calls = []
+
+    async def meta_http(method, url, body=None):
+        meta_calls.append((method, url, body))
+        return 200, {"messages": [{"id": "wamid.react"}]}
+
+    sent, conv, journal = [], FakeConversation(), Journal(tmp_path / "journal.jsonl")
+
+    async def http(method, url, body):
+        sent.append((method, url.removeprefix(BASE), body))
+        return 201, {"id": "v-1", "status": "pending", "meta_message_id": "wamid.out"}
+
+    v = Vobiz(conv, journal, http, auth_id="MA_TEST", channel_id="chan-1", number="+91 80 4000 1234",
+              owner_number="+91 98200 12345", secret=SECRET, owner_id=7, clock=lambda: NOW, meta_http=meta_http)
+
+    v.receive(*delivery(text("Check my calendar today", mid="wamid.cal")))
+    await v.wait()
+    chat = v.chat()
+    chat.heard_id = "wamid.cal"
+    assert chat.can_react is True
+    await chat.mark_typing()
+    assert await chat.react("🫡") is True
+    from odysseus.whatsapp import GRAPH
+    assert meta_calls[0] == (
+        "POST",
+        f"{GRAPH}/line-id-1/messages",
+        {
+            "messaging_product": "whatsapp",
+            "status": "read",
+            "message_id": "wamid.cal",
+            "typing_indicator": {"type": "text"},
+        },
+    )
+    assert meta_calls[1] == (
+        "POST",
+        f"{GRAPH}/line-id-1/messages",
+        {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": OWNER,
+            "type": "reaction",
+            "reaction": {"message_id": "wamid.cal", "emoji": "🫡"},
+        },
+    )
+    assert any(r.get("kind") == "wa_out" and r.get("route") == "vobiz" and r.get("type") == "reaction" for r in journal.read())
+
+    # Inbound WhatsApp reaction webhook (owner tapping an emoji on Odysseus's reply) is logged cleanly and never gets OTHER_NOTE.
+    sent.clear()
+    inbound_reaction = {"from": OWNER, "id": "wamid.react-in", "timestamp": str(int(NOW)), "type": "reaction",
+                        "reaction": {"message_id": "wamid.out", "emoji": "🙏"}}
+    v.receive(*delivery(inbound_reaction))
+    await v.wait()
+    assert sent == []
+    assert any(r.get("kind") == "whatsapp" and r.get("notice") == "reaction" for r in journal.read())

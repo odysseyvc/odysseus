@@ -38,7 +38,7 @@ from . import fmt
 from .journal import Journal
 from .ocr import MAX_BYTES
 from .typed import WAIT_S, TypedAnswers, how
-from .whatsapp import CAPTION_LIMIT, STALE_AFTER_S, TEXT_LIMIT, Http, WhatsApp, digits, file_kind, reports, sent_id, signature_ok, size_of
+from .whatsapp import CAPTION_LIMIT, GRAPH, STALE_AFTER_S, TEXT_LIMIT, Http, WhatsApp, digits, file_kind, reports, sent_id, signature_ok, size_of
 
 FILE_LIMIT = 16 * 1024 * 1024        # the largest file this route takes
 OPENING_MOST = 120                   # characters of the message carried in the approved opening line
@@ -54,14 +54,62 @@ def base(auth_id: str) -> str:
 class VobizChat:
     """The owner's WhatsApp thread on the Vobiz number, as conversation.py sees it."""
 
-    def __init__(self, http: Http, url: str, channel_id: str, to: str, journal: Journal, typed: TypedAnswers):
+    def __init__(self, http: Http, url: str, channel_id: str, to: str, journal: Journal, typed: TypedAnswers,
+                 *, meta_http: Http | None = None, line_id: str = ""):
         self._http, self._url, self._channel, self._to, self._journal, self._typed = http, url, channel_id, to, journal, typed
+        self._meta_http, self._line_id = meta_http, line_id
+        self.heard_id = ""
         self.who = ""       # the sender's name as WhatsApp gives it; used only when someone joins (people.py)
         self.channel = "whatsapp"
         self.route = "vobiz"
         self.template, self.template_lang = "", "en"     # an approved opening line for writing after a day's silence, if the owner has one
         # Said once to a person who joins on this number, after the welcome: one more company carries what they send.
         self.welcome_more = "\n\nOne more thing about this number: messages on it pass through the telephone company that provides it, which can read them."
+
+    @property
+    def can_react(self) -> bool:
+        """Whether this chat has Meta Graph API credentials and message/line IDs needed for native reactions and typing."""
+        return bool(self.heard_id and self._meta_http is not None and self._line_id)
+
+    async def mark_typing(self) -> None:
+        """Send Meta's native read receipt + typing indicator when direct Meta Graph access is available."""
+        if not self.can_react:
+            return
+        try:
+            await self._meta_http(
+                "POST",
+                f"{GRAPH}/{self._line_id}/messages",
+                {
+                    "messaging_product": "whatsapp",
+                    "status": "read",
+                    "message_id": self.heard_id,
+                    "typing_indicator": {"type": "text"},
+                },
+            )
+        except Exception:
+            pass
+
+    async def react(self, emoji: str) -> bool:
+        """Put a native WhatsApp reaction on the incoming message via Meta's Graph API (Vobiz has no reaction endpoint)."""
+        if not self.can_react:
+            return False
+        status, data = await self._meta_http(
+            "POST",
+            f"{GRAPH}/{self._line_id}/messages",
+            {
+                "messaging_product": "whatsapp",
+                "recipient_type": "individual",
+                "to": self._to,
+                "type": "reaction",
+                "reaction": {"message_id": self.heard_id, "emoji": emoji},
+            },
+        )
+        if status < 300:
+            self._journal.write("wa_out", route=self.route, type="reaction", chars=len(emoji), id=sent_id(data))
+            return True
+        detail = json.dumps(data)[:300] if not isinstance(data, (bytes, str)) else str(data)[:300]
+        self._journal.write("error", where="vobiz.react", status=status, message=detail)
+        return False
 
     async def _post(self, body: dict[str, Any], again: bool = True) -> None:
         status, data = await self._http("POST", self._url, {"channel_id": self._channel, "to": "+" + self._to, **body})
@@ -131,10 +179,11 @@ class Vobiz(WhatsApp):
     route = "vobiz"
 
     def __init__(self, conversation: Conversation, journal: Journal, http: Http, *, auth_id: str, channel_id: str, number: str,
-                 owner_number: str, secret: str, owner_id: int, **more: Any):
+                 owner_number: str, secret: str, owner_id: int, meta_http: Http | None = None, **more: Any):
         super().__init__(conversation, journal, http, phone_id="", owner_number=owner_number, app_secret=secret, verify_token="",
                          owner_id=owner_id, **more)
         self._base, self._channel, self._number = base(auth_id), channel_id, digits(number)
+        self._meta_http = meta_http
         self._wait_s = float(getattr(getattr(conversation, "_gate", None), "_timeout_s", WAIT_S) or WAIT_S)
         self._typed = TypedAnswers(self._clock, wait_s=self._wait_s)
         self.template, self.template_lang = "", "en"     # set by the program from the owner's settings (ODYSSEUS_WA_TEMPLATE)
@@ -146,7 +195,16 @@ class Vobiz(WhatsApp):
         to = to or self._owner
         if to not in self._typed_by:
             self._typed_by[to] = TypedAnswers(self._clock, wait_s=self._wait_s)
-        chat = VobizChat(self._http, f"{self._base}/Message/", self._channel, to, self._journal, self._typed_by[to])
+        chat = VobizChat(
+            self._http,
+            f"{self._base}/Message/",
+            self._channel,
+            to,
+            self._journal,
+            self._typed_by[to],
+            meta_http=self._meta_http,
+            line_id=self._line_id,
+        )
         chat.template, chat.template_lang = self.template, self.template_lang
         return chat
 
@@ -164,10 +222,16 @@ class Vobiz(WhatsApp):
                 self._seen.append(m.get("id"))
                 self._came(m, True)
                 approval_id, answer, first = found
+                c = self.chat(number)
+                c.heard_id = str(m.get("id") or "")
+                if c.can_react:
+                    rtask = asyncio.create_task(c.react("👍" if answer in ("y", "t") else "👌"))
+                    self._tasks.add(rtask)
+                    rtask.add_done_callback(self._tasks.discard)
                 try:
                     line = (await conv.handle_decision(who, approval_id, True, thread=True) if answer == "t"
                             else await conv.handle_decision(who, approval_id, answer == "y"))
-                    await self.chat(number).send(f'{line or "Noted."} ("{first}")')
+                    await c.send(f'{line or "Noted."} ("{first}")')
                 except Exception as e:
                     self._journal.write("error", where="vobiz.answer", error=type(e).__name__, message=str(e)[:300])
                 return

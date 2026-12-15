@@ -258,6 +258,7 @@ class Settings:
     google_push_topic: str = ""
     attio_api_key: str = ""
     whatsapp_progress: bool = False
+    auto_remember: bool = True
 
     @property
     def runtime_config(self) -> RuntimeConfig:
@@ -539,4 +540,5 @@ def load(env: Mapping[str, str] | None = None, env_file: Path = Path(".env")) ->
         google_push_topic=merged.get("GOOGLE_PUSH_TOPIC", "").strip(),
         attio_api_key=merged.get("ATTIO_API_KEY", "").strip(),
         whatsapp_progress=merged.get("ODYSSEUS_WHATSAPP_PROGRESS", "off").strip().lower() in ("1", "true", "yes", "on"),
+        auto_remember=merged.get("ODYSSEUS_AUTO_REMEMBER", "on").strip().lower() not in ("0", "false", "no", "off"),
     )

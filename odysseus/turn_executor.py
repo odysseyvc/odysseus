@@ -192,7 +192,7 @@ def _format_post_turn_notes(conv: Any, outcome: Any, body: str) -> str:
     lookups = [s for s in spared if s.get("lookup")]
     spared_other = [s for s in spared if not s.get("lookup")]
     dictated = [s for s in spared_other if s.get("sent")]
-    spared_rest = [s for s in spared_other if not s.get("sent")]
+    spared_rest = [s for s in spared_other if not s.get("sent") and not s.get("quiet")]
     for s in dictated:
         body += f"\n\nWithout showing you first, I {s['what']}."
     if lookups:
@@ -522,7 +522,7 @@ async def run_turn_leased(
         if not bg and getattr(runner, "compacted", False) is True:
             runner.compacted = False
             await conv._save_after_condensing(chat)
-        if not bg and outcome.status == "done" and material is None and not images and conv._memory is not None and hasattr(chat, "ask"):
+        if not bg and outcome.status == "done" and material is None and not images and conv._memory is not None and (getattr(conv._s, "auto_remember", True) or hasattr(chat, "ask")):
             from .kernel.people_graph import detect_owner_rule
             rule = detect_owner_rule(conv._words(prompt))
             if rule and not any(e.text.lower() == rule.lower() for e in conv._memory.profile()):

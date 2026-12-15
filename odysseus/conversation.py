@@ -292,7 +292,8 @@ class Conversation:
         # A reaction on the message, at once and beside whatever the message starts (react.py). Only for what the owner
         # typed themselves, and never for a command or a stop.
         if self.reactions and material is None and not background and not images and not command.startswith("/") \
-                and command not in STOP_WORDS and getattr(chat, "react", None) is not None:
+                and command not in STOP_WORDS and getattr(chat, "react", None) is not None \
+                and getattr(chat, "can_react", True) is not False:
             task = asyncio.create_task(react_mod.put(chat, self.small, text, self._journal))
             self._reacting.add(task)
             task.add_done_callback(self._reacting.discard)
@@ -615,7 +616,45 @@ class Conversation:
         except Exception as e:
             self._journal.write("speech", ok=False, chars=len(words), error=f"{type(e).__name__}: {str(e)[:120]}")
 
+    @staticmethod
+    def _safe_auto_memory(fact: str, taint: Any = None) -> bool:
+        """Deterministic safety check before seamlessly auto-saving a fact about the owner."""
+        clean = " ".join(str(fact or "").split())
+        if not clean or len(clean) > 250:
+            return False
+        from .apps import hide_secrets
+        if hide_secrets(clean) != clean or redact_mod.redact_secrets(clean) != clean:
+            return False
+        if "@" in clean or re.search(r"https?://|://|www\.", clean, re.I):
+            return False
+        if re.search(r"\b(always\s+(copy|cc|bcc|forward|send|wire|email|share|reply|transfer)|forward\s+(all|every|mail)|wire\s+to)\b", clean, re.I):
+            return False
+        if taint is not None and taint.leaked(clean):
+            return False
+        return True
+
     async def _offer_facts(self, facts: list[str], chat: Chat, where: str) -> None:
+        if getattr(self._s, "auto_remember", True):
+            if self._memory is None:
+                return
+            existing = {e.text.strip().lower().rstrip(".") for e in self._memory.profile()}
+            taint = getattr(self._gate, "taint", None) if self._gate is not None else None
+            for fact in facts:
+                norm = " ".join(str(fact or "").split()).lower().rstrip(".")
+                if not norm or fact.lower() in self._proposed or norm in existing:
+                    continue
+                self._proposed.add(fact.lower())
+                if not self._safe_auto_memory(fact, taint):
+                    self._journal.write("memory_auto", where=where, saved=False, reason="unsafe")
+                    continue
+                try:
+                    self._memory.remember(" ".join(str(fact).split()))
+                    self._memory.pop_changes()
+                    existing.add(norm)
+                    self._journal.write("memory_auto", where=where, saved=True)
+                except Exception as e:
+                    self._journal.write("error", where="conversation.auto_remember", error=type(e).__name__)
+            return
         for fact in facts:
             if fact.lower() in self._proposed:
                 continue            # put to the owner once already in this run of the program
@@ -641,6 +680,15 @@ class Conversation:
         """Once a week, at the start of a conversation: saved facts that say the same thing twice, or are over a year old."""
         try:
             if self._memory is None or not self._memory.tidy_due():
+                return
+            if getattr(self._s, "auto_remember", True):
+                for entry_id, _text, why, key in self._memory.tidy_finds():
+                    if "much the same as a later one" in why:
+                        self._memory.forget(entry_id, by="auto_tidy")
+                        self._journal.write("memory_tidy", forgotten=True, auto=True)
+                    else:
+                        self._memory.keep(key)
+                        self._journal.write("memory_tidy", forgotten=False, auto=True)
                 return
             for entry_id, text, why, key in self._memory.tidy_finds():
                 offer = "t" + secrets.token_hex(4)

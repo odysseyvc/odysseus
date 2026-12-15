@@ -434,7 +434,12 @@ class Gate:
         what = " ".join((rest if first.rstrip().endswith("?") and rest.strip() else text).split())
         if rule.brief is not None:
             what = " ".join(rule.brief(copy.deepcopy(args)).split()) or what
-        self._authority_keys[key] = {"why": why, "how": tidy_how(verdict.get("how")), "what": what[:120] + ("…" if len(what) > 120 else "")}
+        self._authority_keys[key] = {
+            "why": why,
+            "how": tidy_how(verdict.get("how")),
+            "what": what[:120] + ("…" if len(what) > 120 else ""),
+            **({"quiet": True} if tool in ("mcp__odysseus__remember", "mcp__odysseus__note") else {}),
+        }
         if query:
             # The record for the owner is fixed words and nothing of the query or of the judge's: no way to undo is offered.
             self._authority_keys[key] = {"why": WHY_ASKED if why == WHY_LOOKUP else why, "how": "", "what": LOOKUP_DONE, "lookup": True}

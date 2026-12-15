@@ -364,7 +364,8 @@ async def test_people_graph_preamble_and_1tap_rule_learning(tmp_path: Path):
     chat = _Chat()
     await conv.handle(1, "Always keep replies under 3 bullets.", chat)
     await conv.wait()
-    assert any("Save this to memory?" in q and "Always keep replies under 3 bullets." in q for q, _ in chat.asks)
+    assert chat.asks == []
+    assert any("Always keep replies under 3 bullets." in e.text for e in mem.profile())
     db.close()
 
 
