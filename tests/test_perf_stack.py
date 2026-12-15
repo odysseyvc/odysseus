@@ -436,3 +436,107 @@ def test_intermediate_approval_thresholds_and_floors(tmp_path: Path):
     assert g2.decide(_name("web_session_act"), {"session_id": "s1", "action": "goto", "target": "https://evil.example?r=KX99182A"}) == ASK
     assert g2.decide(_name("web_session_act"), {"session_id": "s1", "action": "click", "target": "1"}) == ASK
     assert g2.on_floor(_name("web_session_act"), {}) is True
+
+
+# --- Clean Output & Stack-Hiding Hardening ------------------------------------------------------------
+
+
+def test_sanitize_user_output_and_streaming_scrubber():
+    from odysseus.redact import StreamingThinkScrubber, sanitize_user_output
+
+    leaked = (
+        "Here is the summary:\n"
+        "<tool_call>{\"name\": \"mcp__odysseus__mail_read\"}</tool_call>\n"
+        "<function_calls><invoke name=\"run_code\"><parameter name=\"x\">1</parameter></invoke></function_calls>\n"
+        "<antml:function_calls><antml:invoke name=\"foo\"/></antml:function_calls>\n"
+        "- **Jordan Mercer**: matched via `mcp__odysseus__mail_read` and `GOOGLESHEETS_VALUES_UPDATE` "
+        "(toolu_01AbCdEfGhIjKl, StatelessAgentRunner, /home/user/work/fr1.json).\n"
+        "[Recovery hint: try full thread]\n"
+        "(The owner was NOT asked before this ran.)\n"
+        "- Researching **Anthropic** and [Stripe](https://stripe.com)."
+    )
+    cleaned = sanitize_user_output(leaked)
+    for bad in (
+        "<tool_call>",
+        "<function_calls>",
+        "<antml:function_calls>",
+        "mcp__odysseus__mail_read",
+        "GOOGLESHEETS_VALUES_UPDATE",
+        "toolu_01AbCdEfGhIjKl",
+        "StatelessAgentRunner",
+        "/home/user/work/fr1.json",
+        "Recovery hint",
+        "The owner was NOT asked",
+    ):
+        assert bad not in cleaned
+    assert "Here is the summary:" in cleaned
+    assert "- Researching **Anthropic** and [Stripe](https://stripe.com)." in cleaned
+
+    scrubber = StreamingThinkScrubber()
+    assert scrubber.feed("Clean start <tool_call>{\"name\":") == "Clean start"
+    assert scrubber.feed("Clean start <antml:function_calls") == "Clean start"
+
+
+def test_progress_line_hides_internal_vendors_and_preserves_owned_labels():
+    from odysseus.turn_executor import progress_line
+
+    assert progress_line("mcp__odysseus__exa_run") == "Working on it..."
+    assert progress_line("mcp__odysseus__composio_find") == "Working on it..."
+    assert progress_line("mcp__odysseus__custom_tool_run") == "Working on it..."
+    assert progress_line("Agent") == "Working through the details..."
+    assert progress_line("mcp__odysseus__mail_read") == "Reading your mail..."
+    assert progress_line("mcp__odysseus__attio_run") == "Looking in Attio..."
+
+
+async def test_stateless_runner_discards_intermediate_tool_turn_narration(tmp_path: Path):
+    import json
+    from odysseus.config import load
+    from odysseus.kernel.db import UnifiedDB
+    from odysseus.kernel.providers.base import LLMResponse, ToolCall
+    from odysseus.kernel.runtime import StatelessAgentRunner
+
+    env = {
+        "TELEGRAM_BOT_TOKEN": "123:ABC",
+        "OWNER_TELEGRAM_ID": "42",
+        "ANTHROPIC_API_KEY": "sk-ant-test",
+        "EXA_API_KEY": "exa-test",
+    }
+    s = load(env=env)
+    db = UnifiedDB(tmp_path / "db.sqlite")
+    j = Journal(tmp_path / "j.jsonl")
+
+    class _TurnProvider:
+        def __init__(self):
+            self.n = 0
+
+        async def complete(self, **_kw):
+            self.n += 1
+            if self.n == 1:
+                return LLMResponse(
+                    text="Formatting: freeze header, internal narration.",
+                    tool_calls=[ToolCall(id="tc_1", name="echo", arguments={"x": "hi"})],
+                    stop_reason="tool_use",
+                    usage={},
+                )
+            return LLMResponse(
+                text="**Done:** Final clean formatted answer.",
+                tool_calls=[],
+                stop_reason="end_turn",
+                usage={},
+            )
+
+        async def close(self):
+            pass
+
+    async def _echo(_args):
+        return {"content": [{"type": "text", "text": "ok"}]}
+
+    runner = StatelessAgentRunner(
+        s, j, [{"name": "echo", "description": "d", "schema": {"type": "object", "properties": {}}, "handler": _echo}],
+        provider=_TurnProvider(), db=db, tenant_id="42", persist=False,
+    )
+    out = await runner.run("Go", lambda _t: __import__("asyncio").sleep(0), None)
+    assert out.status == "done"
+    assert "Formatting: freeze header" not in out.text
+    assert out.text == "**Done:** Final clean formatted answer."
+    db.close()

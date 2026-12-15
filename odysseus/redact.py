@@ -60,6 +60,45 @@ _OPEN_KV_TAIL_RE = re.compile(
     r"(?i)(?:authorization\s*:\s*bearer\s+|bearer\s+|(?:password|passwd|api_key|apikey|secret|token|cookie|x-api-key)\s*[:=]\s*)[^\s\n]*$"
 )
 
+TOOL_TAG_NAMES = (
+    "tool_call",
+    "function_calls",
+    "invoke",
+    "tool_code",
+    "tool_response",
+    "parameter",
+    "antml:function_calls",
+    "antml:invoke",
+    "antml:parameter",
+)
+_TOOL_TAG_ALT = "|".join(re.escape(n) for n in TOOL_TAG_NAMES)
+_TOOL_BLOCK_RE = re.compile(rf"(?is)<\s*({_TOOL_TAG_ALT})(?:\b[^>]*)?>.*?</\s*\1\s*>")
+_TOOL_OPEN_TAIL_RE = re.compile(rf"(?is)<\s*(?:{_TOOL_TAG_ALT})(?:\b[^>]*)?>.*$")
+_TOOL_ORPHAN_RE = re.compile(rf"(?is)</?\s*(?:{_TOOL_TAG_ALT})(?:\b[^>]*)?>")
+
+_MCP_TOOL_RE = re.compile(r"\bmcp__odysseus__[a-z0-9_]+\b")
+_TOOL_USE_ID_RE = re.compile(r"\btoolu_[A-Za-z0-9_-]{8,}\b")
+_CONNECTOR_SLUG_RE = re.compile(
+    r"\b(?:GOOGLESHEETS|GMAIL|GOOGLECALENDAR|GOOGLEDRIVE|GOOGLEDOCS|COMPOSIO|ATTIO)_[A-Z0-9_]{3,}\b"
+)
+_KERNEL_CLASS_RE = re.compile(
+    r"\b(?:StatelessAgentRunner|CapabilitySpec|UnifiedDB|CodeRunner|NativeBrowserEngine|"
+    r"SteelBrowserDriver|PlaywrightDriver|HybridAppBackend|DirectGoogleBackend|ComposioBackend|"
+    r"EventBus|SpeculativePrefetcher|MemoryConsolidator|DurableRunJournal|CredentialVault)\b"
+)
+_INTERNAL_PATH_RE = re.compile(
+    r"(?:/home/user/(?:work|in|out)/[^\s`'\"),;]*"
+    r"|/tmp/look/[^\s`'\"),;]*"
+    r"|/srv/odysseus/[^\s`'\"),;]*"
+    r"|/data/(?:odysseus\.db|journal\.jsonl|history\.jsonl|computer\.json|taint\.bin)\b)"
+)
+_HARNESS_NOTE_BRACKET_RE = re.compile(
+    r"\[(?:Recovery hint|Reflexion hint|Identical result to earlier|From the program)[^\]]*\]"
+)
+_HARNESS_NOTE_PAREN_RE = re.compile(
+    r"\((?:The owner was NOT asked|The program showed the owner)[^)]*\)"
+)
+
 THINK_TAG_NAMES = (
     "think",
     "thinking",
@@ -166,19 +205,61 @@ def strip_think_tags(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
 
 
+def _strip_tool_markup(text: str) -> str:
+    """Remove completed and unclosed XML/antml tool-call blocks and stray tags."""
+    s = str(text or "")
+    if not s:
+        return ""
+    for _ in range(3):
+        prev = s
+        s = _TOOL_BLOCK_RE.sub("", s)
+        if s == prev:
+            break
+    s = _TOOL_OPEN_TAIL_RE.sub("", s)
+    return _TOOL_ORPHAN_RE.sub("", s)
+
+
+def sanitize_user_output(text: str) -> str:
+    """Scrub leaked tool-call XML, internal slugs/paths, kernel symbols, and harness notes."""
+    s = str(text or "")
+    if not s:
+        return ""
+    s = _strip_tool_markup(s)
+
+    def _clean_prose(seg: str) -> str:
+        seg = _HARNESS_NOTE_BRACKET_RE.sub("", seg)
+        seg = _HARNESS_NOTE_PAREN_RE.sub("", seg)
+        seg = _MCP_TOOL_RE.sub("", seg)
+        seg = _TOOL_USE_ID_RE.sub("", seg)
+        seg = _CONNECTOR_SLUG_RE.sub("", seg)
+        seg = _KERNEL_CLASS_RE.sub("", seg)
+        seg = _INTERNAL_PATH_RE.sub("", seg)
+        # Collapse spaces inside a line while keeping newlines and leading list indentation intact
+        lines = [re.sub(r"(?<=\S)[ \t]{2,}", " ", ln).rstrip() for ln in seg.splitlines()]
+        return "\n".join(lines)
+
+    cleaned = _outside_code_fences_replace(s, _clean_prose)
+    return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+
+
 class StreamingThinkScrubber:
-    """Stateful streaming filter hiding open <think>...</think> blocks and partial tag prefixes."""
+    """Stateful streaming filter hiding open <think> and <tool_call> blocks and partial tag prefixes."""
 
     def feed(self, full_text: str) -> str:
         s = str(full_text or "")
         if not s:
             return ""
-        # Strip completed blocks (both multiline and inline pairs) outside fenced code blocks first
+        # Strip completed think & tool-call blocks cleanly
+        s = _strip_tool_markup(s)
         cleaned = _outside_code_fences_replace(
             s,
             lambda seg: _ORPHAN_CLOSE_RE.sub("", _THINK_INLINE_PAIR_RE.sub("", _THINK_BLOCK_RE.sub("", seg))),
         )
-        # Hide an unclosed open <think> tail strictly outside any fenced code block
+        # Hide an unclosed open <tool_call> anywhere (including tail)
+        m_tool_open = _TOOL_OPEN_TAIL_RE.search(cleaned)
+        if m_tool_open:
+            cleaned = cleaned[:m_tool_open.start()]
+        # Hide an unclosed open <think> tail or partial tag prefix strictly outside any fenced code block
         segs = re.split(r"(```[\s\S]*?```)", cleaned)
         tail = segs[-1]
         if tail and "```" not in tail:
@@ -186,9 +267,12 @@ class StreamingThinkScrubber:
             if m_open:
                 tail = tail[:m_open.start()]
             lt = tail.rfind("<")
-            if lt != -1 and ">" not in tail[lt:] and len(tail) - lt <= 24:
-                frag = tail[lt + 1:].lower()
-                if any(name.lower().startswith(frag) for name in THINK_TAG_NAMES) or not frag:
+            if lt != -1 and ">" not in tail[lt:] and len(tail) - lt <= 32:
+                frag = tail[lt + 1:].lstrip("/").lower()
+                if (
+                    not frag
+                    or any(name.lower().startswith(frag) for name in (*THINK_TAG_NAMES, *TOOL_TAG_NAMES))
+                ):
                     tail = tail[:lt]
             segs[-1] = tail
         cleaned = "".join(segs)

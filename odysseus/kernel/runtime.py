@@ -973,6 +973,8 @@ class StatelessAgentRunner:
 
                 for tc in resp.tool_calls:
                     progress.asked(f"mcp__{SERVER}__{tc.name}", tc.arguments)
+                # Discard any narration text emitted alongside tool calls so it never leaks into final output.
+                last_text = said
 
                 # Execute contiguous read-only waves concurrently; run mutating/gated calls sequentially in order
                 def _is_read_tc(call: ToolCall) -> bool:

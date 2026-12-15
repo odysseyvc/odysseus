@@ -23,7 +23,7 @@ STILL_EVERY_S = 60.0
 LONG_LINES_MOST = 6
 
 STEPS = (
-    ("Agent", "Handing the reading to a helper"),
+    ("Agent", "Working through the details"),
     ("attio", "Looking in Attio"),
     ("pipeline_review", "Going through the pipeline"),
     ("portfolio", "Looking at the companies' figures"),
@@ -40,7 +40,10 @@ STEPS = (
     ("web_search_many", "Searching widely"),
     ("research", "Researching this, which takes a few minutes"),
     ("browse", "Opening the page"),
+    ("web_session_", "Checking the page"),
     ("run_code", "Working on the file"),
+    ("workspace_", "Working on the file"),
+    ("custom_tool_", "Working on it"),
     ("job_start", "Starting a longer job"),
     ("batch_start", "Setting up the long job"),
     ("batch_", "Looking at the long jobs"),
@@ -49,6 +52,18 @@ STEPS = (
     ("template", "Looking at your template"),
     ("skill_read", "Reading how you like this done"),
     ("files_", "Looking through your files"),
+    ("scout_", "Looking through startup signals"),
+    ("kg_", "Checking your context"),
+    ("goal_", "Updating your goal"),
+    ("spawn_agents", "Researching in parallel"),
+    ("ask_grok", "Checking live updates"),
+    ("ask_specialist", "Working on the analysis"),
+    ("analyze_media", "Looking at the media"),
+    ("image_", "Creating the image"),
+    ("video_", "Creating the video"),
+    ("find_capability", "Working on it"),
+    ("tool_result_read", "Reviewing the details"),
+    ("session_search", "Looking back through our conversations"),
     ("recall", "Looking back through our conversations"),
     ("remember", "Making a note"),
     ("note", "Making a note"),
@@ -59,6 +74,12 @@ STEPS = (
     ("app_", "Looking in your apps"),
 )
 
+_HIDDEN_VENDORS = frozenset({
+    "exa", "composio", "e2b", "steel", "browserbase", "vobiz", "mistral",
+    "deepgram", "groq", "serper", "brave", "anthropic", "openai", "gemini",
+    "xai", "playwright", "docker", "custom_tool", "mcp",
+})
+
 
 def progress_line(tool: str, inputs: dict | None = None) -> str:
     short = str(tool).rsplit("__", 1)[-1]
@@ -66,7 +87,10 @@ def progress_line(tool: str, inputs: dict | None = None) -> str:
         if short.startswith(start):
             return line + "..."
     if short.endswith(("_find", "_run")):
-        return f"Looking in {short.rsplit('_', 1)[0].replace('_', ' ').title()}..."
+        prefix = short.rsplit("_", 1)[0]
+        if prefix.lower() in _HIDDEN_VENDORS:
+            return "Working on it..."
+        return f"Looking in {prefix.replace('_', ' ').title()}..."
     return "Working on it..."
 
 
@@ -288,7 +312,7 @@ async def run_turn_leased(
         draft_interval_s = _conv_const("DRAFT_INTERVAL_S", DRAFT_INTERVAL_S)
         if shown["words"] and (now < flood_until or now - last_draft < draft_interval_s):
             return
-        clean = think_scrubber.feed(text_so_far)
+        clean = redact_mod.sanitize_user_output(think_scrubber.feed(text_so_far))
         if redact_mod.has_partial_silence_prefix(clean) or redact_mod.is_silence_sentinel(clean):
             return
         shown["words"] = shown["words"] or bool(clean.strip())
@@ -425,7 +449,7 @@ async def run_turn_leased(
                       "What I have so far is above. Say \"carry on\" and I will continue from here.",
         "error": err_notes.get(getattr(outcome, "detail", ""), "Something went wrong and I could not finish. The details are in the log."),
     }
-    body = redact_mod.strip_think_tags(outcome.text.strip())
+    body = redact_mod.sanitize_user_output(redact_mod.strip_think_tags(outcome.text.strip()))
     if body:
         body = redact_mod.redact_secrets(body)
     too_long = limits.over(prompt, body) if outcome.status == "done" else ""

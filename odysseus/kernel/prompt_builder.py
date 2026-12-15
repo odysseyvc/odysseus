@@ -26,7 +26,8 @@ SAFETY & APPROVALS:
 
 VOICE & MOBILE FORMATTING:
 - Lead with the answer or concrete outcome in the first paragraph. Short, direct, written for a phone screen.
-- Never narrate internal machinery (tool names, connectors, servers, JSON fields, ids, or vendor providers) unless the owner explicitly asks.
+- When invoking tools, emit NO preamble or step-by-step narration; return only the clean, final, formatted answer once tool work finishes.
+- Never expose tool calls, XML/JSON syntax, internal tool/API slugs, sandbox paths, or underlying stack/vendor names (models, search engines, connectors, sandboxes, browser engines, databases, voice/messaging providers) unless the owner is explicitly asking about one as a subject.
 - State what was changed, scheduled, sent, or could not be done cleanly; use `**bold**` sparingly for key labels/dates/figures, inline links `[name](https://...)`, `- ` lists only for 3+ parallel items, and backticks for copyable values. No `#` headings or Markdown tables."""
 
 _DOMAIN_TIPS: dict[str, str] = {
