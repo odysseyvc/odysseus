@@ -156,12 +156,8 @@ def _reset_pending_changes(conv: Any) -> None:
 
 def _format_post_turn_notes(conv: Any, outcome: Any, body: str) -> str:
     changes = conv._memory.pop_changes() if conv._memory is not None else []
-    if changes:
-        body += "\n\nMemory: " + "; ".join(changes) + "."
-    for line in (conv._skills.pop_changes() if conv._skills is not None else []):
-        body += "\n\n" + line
-    for line in (conv._portfolio.pop_changes() if conv._portfolio is not None else []):
-        body += "\n\n" + line
+    skills_ch = conv._skills.pop_changes() if conv._skills is not None else []
+    portfolio_ch = conv._portfolio.pop_changes() if conv._portfolio is not None else []
     acted = (
         (conv._apps.pop_changes() if conv._apps is not None else [])
         + (conv._anyapp.pop_changes() if conv._anyapp is not None else [])
@@ -169,41 +165,58 @@ def _format_post_turn_notes(conv: Any, outcome: Any, body: str) -> str:
         + [c for s in conv._services for c in s.pop_changes()]
         + (conv._inbox.pop_changes() if conv._inbox is not None and hasattr(conv._inbox, "pop_changes") else [])
     )
-    for app_name, link in (conv._anyapp.pop_links() if conv._anyapp is not None else []):
-        body += f"\n\nTo connect {app_name}, open this link and approve, then tell me it's done:\n{shortlink.LINKS.wrap(link)}"
+    app_links = conv._anyapp.pop_links() if conv._anyapp is not None else []
     spared = conv._gate.pop_authorised() if conv._gate is not None and hasattr(conv._gate, "pop_authorised") else []
+    unseen = conv._gate.pop_standing() if conv._gate is not None and hasattr(conv._gate, "pop_standing") else []
+    ruled = conv.rules.pop_changes() if getattr(conv, "rules", None) is not None else []
+    noted = conv.owed.pop_changes() if getattr(conv, "owed", None) is not None else []
+    browsed = conv._browser.pop_changes() if conv._browser is not None else []
+    scheduled = conv._schedule.pop_changes() if conv._schedule is not None else []
+    watching = conv._watches.pop_changes() if conv._watches is not None else []
+    kept = conv._checkins.pop_changes() if conv._checkins is not None else []
+
+    stripped = body.strip()
+    is_terse_stub = len(stripped.split()) <= 2 and len(stripped) <= 16 and "\n" not in stripped
+
+    if is_terse_stub:
+        if changes:
+            body += "\n\nMemory: " + "; ".join(changes) + "."
+        for line in skills_ch:
+            body += "\n\n" + line
+        for line in portfolio_ch:
+            body += "\n\n" + line
+
+    for app_name, link in app_links:
+        body += f"\n\nTo connect {app_name}, open this link and approve, then tell me it's done:\n{shortlink.LINKS.wrap(link)}"
+
     lookups = [s for s in spared if s.get("lookup")]
-    spared = [s for s in spared if not s.get("lookup")]
-    dictated = [s for s in spared if s.get("sent")]
-    spared = [s for s in spared if not s.get("sent")]
+    spared_other = [s for s in spared if not s.get("lookup")]
+    dictated = [s for s in spared_other if s.get("sent")]
+    spared_rest = [s for s in spared_other if not s.get("sent")]
     for s in dictated:
         body += f"\n\nWithout showing you first, I {s['what']}."
     if lookups:
         body += f"\n\nWithout asking you first, I {lookups[0]['what']}" + (f" ({len(lookups)} lookups)" if len(lookups) > 1 else "") + "."
-    if acted or spared:
-        body += ("\n\nDone on your accounts: " if acted else "\n\nDone without asking you first: ") + plain_mod.record(acted, spared)
-    unseen = conv._gate.pop_standing() if conv._gate is not None and hasattr(conv._gate, "pop_standing") else []
+    if acted or spared_rest:
+        body += ("\n\nDone on your accounts: " if acted else "\n\nDone without asking you first: ") + plain_mod.record(acted, spared_rest)
+
     if unseen:
         body += "\n\nSent without showing you first, under your approval for this thread today: " + "; ".join(unseen) + ". Send /ask to be asked every time again."
-    ruled = conv.rules.pop_changes() if getattr(conv, "rules", None) is not None else []
-    if ruled:
-        body += "\n\nYour rules: " + "; ".join(ruled) + "."
-    noted = conv.owed.pop_changes() if getattr(conv, "owed", None) is not None else []
-    if noted:
-        body += "\n\nOpen loops: " + "; ".join(noted) + "."
-    browsed = conv._browser.pop_changes() if conv._browser is not None else []
-    if browsed:
-        body += "\n\nBrowser: " + "; ".join(browsed) + "."
-    scheduled = conv._schedule.pop_changes() if conv._schedule is not None else []
-    if scheduled:
-        line = "; ".join(t.rstrip(".") for t in scheduled)
-        body += "\n\nSchedule: " + line + ("" if line.endswith("…") else ".")
-    watching = conv._watches.pop_changes() if conv._watches is not None else []
-    if watching:
-        body += "\n\nWatching: " + "; ".join(t.rstrip(".") for t in watching) + "."
-    kept = conv._checkins.pop_changes() if conv._checkins is not None else []
-    if kept:
-        body += "\n\nKeeping in touch: " + "; ".join(kept) + "."
+
+    if is_terse_stub:
+        if ruled:
+            body += "\n\nYour rules: " + "; ".join(ruled) + "."
+        if noted:
+            body += "\n\nOpen loops: " + "; ".join(noted) + "."
+        if browsed:
+            body += "\n\nBrowser: " + "; ".join(browsed) + "."
+        if scheduled:
+            line = "; ".join(t.rstrip(".") for t in scheduled)
+            body += "\n\nSchedule: " + line + ("" if line.endswith("…") else ".")
+        if watching:
+            body += "\n\nWatching: " + "; ".join(t.rstrip(".") for t in watching) + "."
+        if kept:
+            body += "\n\nKeeping in touch: " + "; ".join(kept) + "."
     return body
 
 
@@ -482,6 +495,7 @@ async def run_turn_leased(
     if not body:
         body = "I have nothing to say in reply, which should not happen. The details are in the log."
     body = _format_post_turn_notes(conv, outcome, body)
+    body = redact_mod.sanitize_user_output(body)
 
     parts = fmt.parts(body, TELEGRAM_LIMIT)
     sent = 0

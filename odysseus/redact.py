@@ -98,6 +98,17 @@ _HARNESS_NOTE_BRACKET_RE = re.compile(
 _HARNESS_NOTE_PAREN_RE = re.compile(
     r"\((?:The owner was NOT asked|The program showed the owner)[^)]*\)"
 )
+_URL_SPLIT_RE = re.compile(r"(https?://[^\s)\]>]+)")
+_SPREADSHEET_OF_ID_RE = re.compile(r"\bof the spreadsheet\s+[`'\"]?[A-Za-z0-9_-]{20,}[`'\"]?")
+_SPREADSHEET_ID_PHRASE_RE = re.compile(r"\bspreadsheet\s+[`'\"]?[A-Za-z0-9_-]{20,}[`'\"]?")
+_LABELED_ID_RE = re.compile(
+    r"(?i)\b(?:spreadsheet|sheet|document|doc|file|folder|thread|message|event|record|job|run|session|workflow)_?id"
+    r"\s*[:=]\s*['\"`]?[A-Za-z0-9_-]{8,}['\"`]?"
+)
+_UUID_RE = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
+_OPAQUE_CLOUD_ID_RE = re.compile(
+    r"(?<![A-Za-z0-9_/@.-])[`'\"]?(?=[A-Za-z0-9_-]{24,})(?=[A-Za-z0-9_-]*[A-Z])(?=[A-Za-z0-9_-]*[a-z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{24,}[`'\"]?(?![A-Za-z0-9_/@.-])"
+)
 
 THINK_TAG_NAMES = (
     "think",
@@ -226,6 +237,15 @@ def sanitize_user_output(text: str) -> str:
         return ""
     s = _strip_tool_markup(s)
 
+    def _clean_non_url(chunk: str) -> str:
+        chunk = _SPREADSHEET_OF_ID_RE.sub("of the spreadsheet", chunk)
+        chunk = _SPREADSHEET_ID_PHRASE_RE.sub("spreadsheet", chunk)
+        chunk = _LABELED_ID_RE.sub("", chunk)
+        chunk = _UUID_RE.sub("", chunk)
+        chunk = _OPAQUE_CLOUD_ID_RE.sub("", chunk)
+        chunk = re.sub(r"\(\s*\)", "", chunk)
+        return chunk
+
     def _clean_prose(seg: str) -> str:
         seg = _HARNESS_NOTE_BRACKET_RE.sub("", seg)
         seg = _HARNESS_NOTE_PAREN_RE.sub("", seg)
@@ -234,6 +254,9 @@ def sanitize_user_output(text: str) -> str:
         seg = _CONNECTOR_SLUG_RE.sub("", seg)
         seg = _KERNEL_CLASS_RE.sub("", seg)
         seg = _INTERNAL_PATH_RE.sub("", seg)
+        parts = _URL_SPLIT_RE.split(seg)
+        seg = "".join(p if (i % 2 == 1) else _clean_non_url(p) for i, p in enumerate(parts))
+        seg = re.sub(r"\s+([.,;:])", r"\1", seg)
         # Collapse spaces inside a line while keeping newlines and leading list indentation intact
         lines = [re.sub(r"(?<=\S)[ \t]{2,}", " ", ln).rstrip() for ln in seg.splitlines()]
         return "\n".join(lines)

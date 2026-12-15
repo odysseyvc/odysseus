@@ -323,7 +323,10 @@ class ScheduleStore:
             return ""
         if p["state"] != "on":
             return " (its adding of rows is switched off)"
-        return f" (may add up to {p['per_day']} rows a day to the tab {p['tab']} of the spreadsheet {p['target']})"
+        target = str(p["target"] or "").strip()
+        if len(target) >= 20 and " " not in target:
+            return f" (may add up to {p['per_day']} rows a day to the tab {p['tab']})"
+        return f" (may add up to {p['per_day']} rows a day to the tab {p['tab']} of the spreadsheet {target})"
 
     def jobs(self) -> list[Job]:
         rows = self._db.execute("select id, kind, text, next_run, repeat, created, until, quiet_from, quiet_to from jobs "

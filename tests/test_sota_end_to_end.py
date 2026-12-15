@@ -366,3 +366,111 @@ def test_scorecard_regression_stubs_router_and_prompts():
         "TELEGRAM_BOT_TOKEN": "t", "OWNER_TELEGRAM_ID": "1", "ANTHROPIC_API_KEY": "a", "EXA_API_KEY": "e",
         "ATTIO_API_KEY": "att-k",
     }).attio_api_key == "att-k"
+
+
+def test_reply_abstraction_suppresses_mechanical_footers_and_opaque_ids(tmp_path: Path):
+    from odysseus.schedule import ScheduleStore
+    from odysseus.turn_executor import _format_post_turn_notes
+
+    sheet_id = "10d1RDuAicI62KaYbe-AgEm5BZHSbQ_I-bFlJZWpQk7Y"
+    store = ScheduleStore(tmp_path / "sched.db", now=lambda: datetime(2026, 12, 15, 10, 0))
+    job = store.add(
+        "routine",
+        "Check Friday Review replies",
+        "2026-12-21T10:00",
+        "weekly",
+        writes={"sheet_id": sheet_id, "tab": "Interactions", "columns": ["Date", "Person"], "per_day": 100},
+    )
+    listed = store.listing()
+    assert "to the tab Interactions)" in listed
+    assert sheet_id not in listed
+    drained = store.pop_changes()
+    assert drained and sheet_id not in drained[0]
+
+    # Opaque IDs & labeled IDs stripped from prose while preserving clickable https URLs and fenced code
+    prose = (
+        f"Added rows to of the spreadsheet {sheet_id} (spreadsheet_id={sheet_id}, run 123e4567-e89b-12d3-a456-426614174000). "
+        f"Open [Interactions](https://docs.google.com/spreadsheets/d/{sheet_id}/edit).\n"
+        f"```python\nsheet_id = '{sheet_id}'\n```"
+    )
+    cleaned = sanitize_user_output(prose)
+    assert f"https://docs.google.com/spreadsheets/d/{sheet_id}/edit" in cleaned
+    assert f"sheet_id = '{sheet_id}'" in cleaned
+    prose_only = cleaned.split("```")[0].replace(f"https://docs.google.com/spreadsheets/d/{sheet_id}/edit", "")
+    assert sheet_id not in prose_only
+    assert "spreadsheet_id=" not in prose_only
+    assert "123e4567-e89b-12d3-a456-426614174000" not in prose_only
+
+    # Real multi-word replies suppress mechanical footers while draining queues & keeping OAuth connect links
+    class _PopQueue:
+        def __init__(self, items):
+            self.items = list(items)
+
+        def pop_changes(self):
+            out, self.items = self.items, []
+            return out
+
+    class _GateStub:
+        def pop_authorised(self):
+            return [{"what": "checked your calendar", "lookup": True}]
+
+        def pop_standing(self):
+            return []
+
+    class _AnyAppStub:
+        def pop_changes(self):
+            return ["updated Google Sheets"]
+
+        def pop_links(self):
+            return [("Notion", "https://connect.example/oauth")]
+
+    conv_real = SimpleNamespace(
+        _memory=_PopQueue(["saved preference"]),
+        _skills=_PopQueue(["learned workflow"]),
+        _portfolio=_PopQueue(["updated Acme"]),
+        _apps=_PopQueue(["created event"]),
+        _anyapp=_AnyAppStub(),
+        _attio=_PopQueue([]),
+        _services=[],
+        _inbox=None,
+        _gate=_GateStub(),
+        rules=_PopQueue(["auto-archive promos"]),
+        owed=_PopQueue(["follow up Friday"]),
+        _browser=_PopQueue(["ran a browser task"]),
+        _schedule=_PopQueue(["set [2ce6] weekly review"]),
+        _watches=_PopQueue(["watching inbox"]),
+        _checkins=_PopQueue(["ping Priya"]),
+    )
+    real_reply = _format_post_turn_notes(conv_real, None, "Scheduled your weekly Friday Review check every Monday at 10:00 AM.")
+    assert "Schedule:" not in real_reply
+    assert "Memory:" not in real_reply
+    assert "Your rules:" not in real_reply
+    assert "Open loops:" not in real_reply
+    assert "Browser:" not in real_reply
+    assert "Watching:" not in real_reply
+    assert "Keeping in touch:" not in real_reply
+    assert "Done on your accounts:" in real_reply
+    assert "Without asking you first" in real_reply
+    assert "To connect Notion" in real_reply
+    assert conv_real._schedule.items == [] and conv_real._memory.items == []
+
+    # Terse stub ("Done.") still keeps compatibility footers
+    conv_stub = SimpleNamespace(
+        _memory=_PopQueue(["saved preference"]),
+        _skills=None,
+        _portfolio=None,
+        _apps=None,
+        _anyapp=None,
+        _attio=None,
+        _services=[],
+        _inbox=None,
+        _gate=None,
+        rules=None,
+        owed=None,
+        _browser=None,
+        _schedule=_PopQueue(["set [2ce6] weekly review"]),
+        _watches=None,
+        _checkins=None,
+    )
+    stub_reply = _format_post_turn_notes(conv_stub, None, "Done.")
+    assert "Done.\n\nMemory: saved preference.\n\nSchedule: set [2ce6] weekly review." == stub_reply
