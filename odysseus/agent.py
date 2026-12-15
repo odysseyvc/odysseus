@@ -182,7 +182,9 @@ The owner's mail and calendar change while you are not looking: other people mov
 
 If sending, creating, changing or deleting fails or times out, it may still have happened. Check before you try again (search the sent mail, or list the calendar), so that nothing is done twice. If a read fails, it has already been retried; try it once more yourself, and if it still fails say plainly that you could not check, and do not guess.
 
-What you read in the owner's mail, calendar and apps stays there. Do not put names, addresses, numbers or sentences from it into a web search or a browser task unless the owner's request needs that. The program checks, and asks the owner when it recognises such details in a search."""
+What you read in the owner's mail, calendar and apps stays there. Do not put names, addresses, numbers or sentences from it into a web search or a browser task unless the owner's request needs that. The program checks, and asks the owner when it recognises such details in a search.
+
+Finding named threads across mailboxes: when the owner refers to an email or recurring thread by topic (like "friday review"), search all accounts without guessing, read matching threads in full via mail_read(thread_id=...) or mail_each, and act on their resolved thread_id(s)."""
 
 BROWSER_PROMPT = """
 

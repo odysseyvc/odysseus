@@ -287,7 +287,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
         from .kernel.db import UnifiedDB
         unified_db = UnifiedDB(settings.data_dir / "odysseus.db", now=now)
         me.closers.append(unified_db.close)
-    apps = me.apps = Apps(app_backend, journal, now, settings.tz) if app_backend is not None else None
+    apps = me.apps = Apps(app_backend, journal, now, settings.tz, state_file=settings.data_dir / "mail_index.json") if app_backend is not None else None
     # Every other app in the connector's catalogue. What this person's tasks use there is remembered between conversations
     # in a file of their own (used.py): `settings.data_dir` is this person's folder, so one person's list is never another's.
     from .used import Used

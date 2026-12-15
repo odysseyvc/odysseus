@@ -25,6 +25,8 @@ import json
 import time
 import re
 from datetime import datetime, timedelta
+from email.utils import parsedate_to_datetime
+from pathlib import Path
 from typing import Any, Callable, Protocol
 
 from .gate import ALLOW, ASK, Gate
@@ -323,6 +325,89 @@ def _clip(text: Any, n: int) -> str:
     return text if len(text) <= n else text[:n].rstrip() + "…"
 
 
+_MSG_SIGNAL_KEYS = ("subject", "sender", "from", "messageText", "message_text", "body", "text", "snippet", "preview")
+
+
+def _extract_items(data: Any) -> list[dict[str, Any]]:
+    raw = _unwrap(data)
+    if isinstance(raw, list):
+        return [m for m in raw if isinstance(m, dict)]
+    if isinstance(raw, dict):
+        key = next((k for k in ("messages", "emails") if k in raw), None)
+        if key is not None:
+            return [m for m in (raw[key] or []) if isinstance(m, dict)]
+        if isinstance(raw.get("thread"), dict):
+            sub = _first(raw["thread"], "messages", "emails", default=None)
+            if isinstance(sub, list):
+                return [m for m in sub if isinstance(m, dict)]
+        return [raw] if any(k in raw for k in _MSG_SIGNAL_KEYS) else []
+    return []
+
+
+def _msg_sort_key(m: dict[str, Any]) -> tuple[float, int]:
+    raw_ms = m.get("internalDate")
+    if raw_ms is not None and str(raw_ms).isdigit():
+        return (float(raw_ms) / 1000.0, 0)
+    raw_dt = str(m.get("messageTimestamp") or m.get("date") or "").strip()
+    if raw_dt:
+        try:
+            return (datetime.fromisoformat(raw_dt.replace("Z", "+00:00")).timestamp(), 0)
+        except ValueError:
+            pass
+        try:
+            return (parsedate_to_datetime(raw_dt).timestamp(), 0)
+        except Exception:
+            pass
+    return (0.0, 1)
+
+
+def _format_one(m: dict[str, Any], *, full: bool = False, header_prefix: str = "") -> str:
+    preview = m.get("preview")
+    body = _first(m, "messageText", "message_text", "body", "text", "snippet",
+                  default=(preview.get("body", "") if isinstance(preview, dict) else preview or ""))
+    head = (header_prefix
+            + f"id: {_first(m, 'messageId', 'message_id', 'id')}  thread: {_first(m, 'threadId', 'thread_id')}\n"
+            + f"From: {_clip(_first(m, 'sender', 'from'), 160)}\nTo: {_clip(_first(m, 'to', 'recipient'), 160)}\n"
+            + f"Date: {_first(m, 'messageTimestamp', 'date', 'internalDate')}\nSubject: {hide_secrets(_clip(_first(m, 'subject'), 200))}")
+    text = hide_secrets(str(body)) if full else hide_secrets(_clip(body, 300))
+    files = [f"{_clip(a.get('filename'), 80)} ({a.get('mimeType') or 'unknown type'})" for a in (m.get("attachmentList") or [])
+             if isinstance(a, dict) and a.get("filename")]
+    if files:
+        head += "\nAttachments: " + "; ".join(files[:8]) + (f"; and {len(files) - 8} more" if len(files) > 8 else "")
+    return head + ("\n\n" + text if text else "")
+
+
+def format_thread(msgs: list[dict[str, Any]], part: int = 1) -> str:
+    ordered = [m for m in msgs if isinstance(m, dict)]
+    if not ordered:
+        return "No messages."
+    total = len(ordered)
+    combined = "\n\n---\n\n".join(
+        _format_one(m, full=True, header_prefix=(f"[Message {idx} of {total}]\n" if total > 1 else ""))
+        for idx, m in enumerate(ordered, 1)
+    )
+    parts = max(1, -(-len(combined) // MAIL_PART))
+    at = min(max(1, int(part or 1)), parts)
+    chunk = combined[(at - 1) * MAIL_PART: at * MAIL_PART]
+    if parts > 1:
+        kind_noun = "thread" if total > 1 else "message"
+        chunk += (f"\n\n[This is part {at} of {parts} of this {kind_noun}. " + (
+            f"Read on with mail_read and part={at + 1}. Nothing after this point has been read yet: do not answer as if it had."
+            if at < parts else "This is the last part.") + "]")
+    return chunk
+
+
+def _relaxed_mail_query(query: str) -> str:
+    q = " ".join(str(query or "").split())
+    if len(q) <= 1 or "category:" in q.lower():
+        return q
+    relaxed = re.sub(r'(\b\w+):"([^"]+)"', r"\1:(\2)", q).replace('"', "").strip()
+    low = relaxed.lower()
+    if "in:" not in low and "label:" not in low:
+        relaxed = f"{relaxed} in:anywhere".strip()
+    return relaxed
+
+
 def format_messages(data: Any, full: bool = False, part: int = 1) -> str:
     data = _unwrap(data)
     if isinstance(data, list):
@@ -613,8 +698,10 @@ CALL_TIMEOUT_S = 60      # a call to the connector that has not answered by then
 
 
 class Apps:
-    def __init__(self, backend: AppBackend, journal: Journal, now: Callable[[], datetime] = datetime.now, tz: str = ""):
+    def __init__(self, backend: AppBackend, journal: Journal, now: Callable[[], datetime] = datetime.now, tz: str = "",
+                 state_file: Path | None = None):
         self._b, self._journal, self._now, self._tz = backend, journal, now, tz
+        self._state_file = Path(state_file) if state_file is not None else None
         self._pending: list[str] = []
         self._events: dict[str, dict[str, Any]] = {}     # events calendar_list has returned, by id
         self.retry_wait_s = 0.25                         # pause before a failed read is tried again; doubled for the second retry
@@ -635,6 +722,35 @@ class Apps:
         self.mail_cache_ttl_s: float = 240.0             # TTL cache for background non-verbose messages_for_code scans
         self._mail_cache: dict[tuple[str, str, int, bool], tuple[float, list[dict[str, Any]]]] = {}
         self._thread_to_msg: dict[str, str] = {}         # maps Gmail threadId -> messageId for mail_read fallback
+        self._load_index()
+
+    def _load_index(self) -> None:
+        if self._state_file is None:
+            return
+        try:
+            raw = json.loads(self._state_file.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                w = raw.get("where")
+                t = raw.get("thread_to_msg")
+                if isinstance(w, dict):
+                    self._where.update({str(k): str(v) for k, v in w.items() if k and v})
+                if isinstance(t, dict):
+                    self._thread_to_msg.update({str(k): str(v) for k, v in t.items() if k and v})
+        except (OSError, ValueError):
+            pass
+
+    def _save_index(self) -> None:
+        if self._state_file is None:
+            return
+        try:
+            self._state_file.parent.mkdir(parents=True, exist_ok=True)
+            where_items = list(self._where.items())[-4000:]
+            ttm_items = list(self._thread_to_msg.items())[-1000:]
+            tmp = self._state_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"where": dict(where_items), "thread_to_msg": dict(ttm_items)}), encoding="utf-8")
+            tmp.replace(self._state_file)
+        except OSError:
+            pass
 
     # --- archiving everything a search matches (tidy.py) ---------------------------------------------------------
     @staticmethod
@@ -746,6 +862,27 @@ class Apps:
         finally:
             _ACCOUNT.reset(token)
 
+    async def _probe_account(self, accounts: list[dict[str, str]], about: str, *, is_thread: bool) -> dict[str, str] | None:
+        """Read-only probe across accounts to find which single mailbox owns a given thread_id or message_id."""
+        async def check(acct: dict[str, str]) -> dict[str, str] | None:
+            async def run_probe(_a: dict[str, Any]) -> bool:
+                if is_thread:
+                    return bool(await self._fetch_thread(about))
+                data = await self._call("mail_read", "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", {"message_id": about, "format": "full"})
+                return bool(_extract_items(data) or (isinstance(_unwrap(data), dict) and (_unwrap(data).get("messageId") or _unwrap(data).get("id"))))
+            try:
+                ok = await self._as(acct, run_probe, {})
+                return acct if ok else None
+            except Exception:
+                return None
+
+        found = [r for r in await asyncio.gather(*(check(a) for a in accounts)) if r is not None]
+        if len(found) == 1:
+            self._where[about] = found[0]["id"]
+            self._save_index()
+            return found[0]
+        return None
+
     async def _on_accounts(self, name: str, fn: Any, args: dict[str, Any]) -> str:
         """Run one mail or calendar tool for the right account. With one account, exactly as before."""
         accounts = await self.accounts(GMAIL if name.startswith("mail") else CALENDAR)
@@ -774,12 +911,24 @@ class Apps:
                 if first_exc is not None:
                     raise first_exc
                 raise AppError("No account has that.")
+            if name in ("mail_reply", "mail_draft", "mail_archive"):
+                is_thread = bool(str(args.get("thread_id") or "").strip() and about == str(args.get("thread_id") or "").strip())
+                probed = await self._probe_account(accounts, about, is_thread=is_thread)
+                if probed is not None:
+                    return await self._as(probed, fn, args)
         if name in SPREAD:
             texts = await asyncio.gather(*(self._as(a, fn, args) for a in accounts), return_exceptions=True)
             parts = []
+            matched_accounts: list[str] = []
             for a, text in zip(accounts, texts):
-                parts.append(f"In the account {a['name']}:\n" + (f"Could not be read: {text}" if isinstance(text, BaseException) else str(text)))
-            return "\n\n".join(parts)
+                s = f"Could not be read: {text}" if isinstance(text, BaseException) else str(text)
+                parts.append(f"In the account {a['name']}:\n" + s)
+                if not isinstance(text, BaseException) and "No messages." not in s and "No messages match" not in s:
+                    matched_accounts.append(a["name"])
+            out_txt = "\n\n".join(parts)
+            if name in ("mail_search", "mail_each") and len(matched_accounts) == 1:
+                out_txt += f"\n\n[Matched only in account '{matched_accounts[0]}'. Follow-up actions on these threads belong to '{matched_accounts[0]}'.]"
+            return out_txt
         raise AppError(f"The owner has {len(accounts)} accounts for this: {names}. Say which one in `account`. "
                        "If the owner did not say which, ask them; do not choose for them.")
 
@@ -880,7 +1029,12 @@ class Apps:
                 if account:
                     if len(self._where) > 20000:
                         self._where.clear()
-                    self._where.update({i: account for i in _ids_in(data)})
+                    new_ids = _ids_in(data)
+                    if new_ids:
+                        added = any(i not in self._where for i in new_ids)
+                        self._where.update({i: account for i in new_ids})
+                        if added:
+                            self._save_index()
             except (Exception, asyncio.TimeoutError) as e:
                 err_txt = str(e)
                 # Permanent 4xx / missing-id / disconnected-account errors will never succeed on retry:
@@ -1003,17 +1157,62 @@ class Apps:
         return self._address
 
     def _remember_messages(self, data: Any) -> None:
-        raw = _unwrap(data)
-        items = raw if isinstance(raw, list) else _first(raw, "messages", "emails", default=[]) if isinstance(raw, dict) else []
-        for m in items if isinstance(items, list) else ():
-            if not isinstance(m, dict):
-                continue
+        items = _extract_items(data)
+        acct = _ACCOUNT.get()
+        changed = False
+        for m in items:
             tid = str(m.get("threadId") or m.get("thread_id") or "").strip()
             mid = str(m.get("messageId") or m.get("message_id") or m.get("id") or "").strip()
             if tid and mid and tid != mid:
-                self._thread_to_msg[tid] = mid
-        while len(self._thread_to_msg) > 500:
+                if self._thread_to_msg.get(tid) != mid:
+                    self._thread_to_msg[tid] = mid
+                    changed = True
+            if acct:
+                for key in (tid, mid):
+                    if key and self._where.get(key) != acct:
+                        self._where[key] = acct
+                        changed = True
+        while len(self._thread_to_msg) > 1000:
             self._thread_to_msg.pop(next(iter(self._thread_to_msg)))
+        if changed:
+            self._save_index()
+
+    async def _fetch_thread(self, thread_id: str) -> list[dict[str, Any]]:
+        """Fetch every message in a Gmail thread chronologically via GMAIL_FETCH_MESSAGE_BY_THREAD_ID."""
+        tid = str(thread_id or "").strip()
+        if not tid:
+            return []
+        collected: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        page_token: str | None = None
+        for _ in range(5):
+            req: dict[str, Any] = {"thread_id": tid}
+            if page_token:
+                req["page_token"] = page_token
+            try:
+                raw = await self._call("mail_read", "GMAIL_FETCH_MESSAGE_BY_THREAD_ID", req)
+            except AppError:
+                return []
+            page_msgs = _extract_items(raw)
+            if not page_msgs:
+                break
+            for m in page_msgs:
+                mid = str(m.get("messageId") or m.get("message_id") or m.get("id") or "").strip()
+                sig = mid or str(len(collected))
+                if sig in seen_ids:
+                    continue
+                seen_ids.add(sig)
+                collected.append(m)
+            unwrapped = _unwrap(raw)
+            nxt = unwrapped.get("nextPageToken") or unwrapped.get("next_page_token") if isinstance(unwrapped, dict) else None
+            if not nxt or len(collected) >= 50:
+                break
+            page_token = str(nxt)
+        if not collected:
+            return []
+        self._remember_messages(collected)
+        collected.sort(key=_msg_sort_key)
+        return collected
 
     async def messages_for_code(self, query: str, limit: int = 5, *, verbose: bool = True) -> list[dict[str, Any]]:
         """Messages as the service gives them, with nothing removed. For code only (deckview.py reads one kind of link
@@ -1144,9 +1343,21 @@ class Apps:
 
         async def mail_search(a):
             n = max(1, min(int(a.get("max_results") or 10), 25))
-            data = await self._call("mail_search", "GMAIL_FETCH_EMAILS", {"query": str(a.get("query", "")), "max_results": n, "verbose": False})
+            q = str(a.get("query", ""))
+            data = await self._call("mail_search", "GMAIL_FETCH_EMAILS", {"query": q, "max_results": n, "verbose": False})
+            items = _extract_items(data)
+            relaxed_used = ""
+            if not items and q.strip():
+                rq = _relaxed_mail_query(q)
+                if rq and rq != " ".join(q.split()):
+                    data2 = await self._call("mail_search", "GMAIL_FETCH_EMAILS", {"query": rq, "max_results": n, "verbose": False})
+                    items2 = _extract_items(data2)
+                    if items2:
+                        data, items, relaxed_used = data2, items2, rq
             self._remember_messages(data)
             text = format_messages(data)
+            if relaxed_used:
+                text = f"[Expanded search to archived/all mail: {relaxed_used}]\n\n" + text
             if text.count("\nSubject: ") >= n:
                 # Say so when the list may be cut short, so that "all of them" is not claimed from a partial list.
                 text += (f"\n\n[These are the {n} newest matches. There may be more: narrow the query, for example by date "
@@ -1157,15 +1368,14 @@ class Apps:
             if "Subject: " in text:
                 text += ("\n\n[Added by the program: the list above shows only the first 300 characters of each message. What a message says "
                          "further down is not there. To answer anything about what these messages say"
-                         + (", use mail_each with a query for them and the question: it reads every match to its end and is far quicker than "
-                            "opening them yourself. For one message, mail_read." if self.small is not None else ", read each with mail_read.")
+                         + (", use mail_each with a query for them and the question: it reads every matching thread in full and is far quicker than "
+                            "opening them yourself. For one thread/message, call mail_read(thread_id=...) or mail_read(message_id=...)."
+                            if self.small is not None else ", read each thread with mail_read(thread_id=...) or mail_read(message_id=...).")
                          + " Do not answer from the openings.]")
             # A search that finds a few messages is nearly always followed by opening each of them, which costs the owner
             # another step's wait. When there are few, code opens them now, together, and hands the full texts over with
             # the list. No call to the model is spent on it. More than a few, and the list stands alone as before.
-            items = _unwrap(data)
-            items = items if isinstance(items, list) else _first(items, "messages", default=[]) if isinstance(items, dict) else []
-            ids = [str(m.get("messageId") or m.get("id") or "") for m in items if isinstance(m, dict)]
+            ids = [str(m.get("messageId") or m.get("id") or "") for m in items]
             ids = [i for i in dict.fromkeys(ids) if i]
             if 0 < len(ids) <= WHOLE_MAIL:
                 got = await asyncio.gather(*(self._call("mail_read", "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", {"message_id": i, "format": "full"}) for i in ids),
@@ -1186,21 +1396,48 @@ class Apps:
 
         async def mail_read(a):
             mid = str(a.get("message_id", "")).strip()
-            if not mid:
-                raise AppError("mail_read needs a message_id from mail_search.")
-            try:
-                data = await self._call("mail_read", "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", {"message_id": mid, "format": "full"})
-            except AppError as exc:
-                low = str(exc).lower()
-                fallback_mid = self._thread_to_msg.get(mid)
-                if fallback_mid and fallback_mid != mid and ("404" in low or "not found" in low):
-                    data = await self._call("mail_read", "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", {"message_id": fallback_mid, "format": "full"})
-                else:
-                    raise
+            tid = str(a.get("thread_id", "")).strip()
+            full_thread = bool(a.get("full_thread"))
+            if not mid and not tid:
+                raise AppError("mail_read needs a message_id or thread_id from mail_search.")
             try:
                 part = int(a.get("part") or 1)
             except (TypeError, ValueError):
                 part = 1
+            if tid:
+                tmsgs = await self._fetch_thread(tid)
+                if tmsgs:
+                    return MAIL_NOTE + "\n\n" + self._seen(format_thread(tmsgs, part=part))
+                fallback_mid = self._thread_to_msg.get(tid) or mid
+                if fallback_mid:
+                    data = await self._call("mail_read", "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", {"message_id": fallback_mid, "format": "full"})
+                    self._remember_messages(data)
+                    return MAIL_NOTE + "\n\n" + self._seen(format_messages(data, full=True, part=part))
+                raise AppError("That thread could not be read.")
+            try:
+                data = await self._call("mail_read", "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", {"message_id": mid, "format": "full"})
+                self._remember_messages(data)
+            except AppError as exc:
+                low = str(exc).lower()
+                if "404" in low or "not found" in low:
+                    tmsgs = await self._fetch_thread(mid)
+                    if tmsgs:
+                        return MAIL_NOTE + "\n\n" + self._seen(format_thread(tmsgs, part=part))
+                    fallback_mid = self._thread_to_msg.get(mid)
+                    if fallback_mid and fallback_mid != mid:
+                        data = await self._call("mail_read", "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", {"message_id": fallback_mid, "format": "full"})
+                        self._remember_messages(data)
+                    else:
+                        raise
+                else:
+                    raise
+            if full_thread:
+                found_items = _extract_items(data)
+                found_tid = str(_first(found_items[0], "threadId", "thread_id") if found_items else "").strip() or mid
+                if found_tid:
+                    tmsgs = await self._fetch_thread(found_tid)
+                    if tmsgs:
+                        return MAIL_NOTE + "\n\n" + self._seen(format_thread(tmsgs, part=part))
             return MAIL_NOTE + "\n\n" + self._seen(format_messages(data, full=True, part=part))
 
         async def mail_each(a):
@@ -1217,34 +1454,78 @@ class Apps:
                 part = max(1, int(a.get("part") or 1))
             except (TypeError, ValueError):
                 part = 1
-            key = (query, question, most, _ACCOUNT.get())
+            expand_threads = a.get("full_threads") is not False
+            key = (query, question, most, expand_threads, _ACCOUNT.get())
             kept = self._each.get(key)
             if kept is not None and time.monotonic() - kept[0] < EACH_KEPT_S:
                 return self._each_part(kept[1], kept[2], part)         # read once; the other parts cost nothing
             if part > 1:
                 raise AppError("That reading is no longer kept. Call mail_each again without `part` to read the messages afresh.")
             began = time.monotonic()
-            listed = _unwrap(await self._call("mail_search", "GMAIL_FETCH_EMAILS", {"query": query, "max_results": most, "verbose": False}))
-            items = listed if isinstance(listed, list) else _first(listed, "messages", "emails", default=[]) if isinstance(listed, dict) else []
-            ids = [i for i in dict.fromkeys(str(m.get("messageId") or m.get("message_id") or m.get("id") or "") for m in items if isinstance(m, dict)) if i]
-            if not ids:
+            listed = await self._call("mail_search", "GMAIL_FETCH_EMAILS", {"query": query, "max_results": most, "verbose": False})
+            items = _extract_items(listed)
+            if not items and query:
+                rq = _relaxed_mail_query(query)
+                if rq and rq != " ".join(query.split()):
+                    listed2 = await self._call("mail_search", "GMAIL_FETCH_EMAILS", {"query": rq, "max_results": most, "verbose": False})
+                    items2 = _extract_items(listed2)
+                    if items2:
+                        listed, items = listed2, items2
+            self._remember_messages(listed)
+            targets: list[tuple[str, str]] = []
+            seen_keys: set[str] = set()
+            for m in items:
+                mid = str(m.get("messageId") or m.get("message_id") or m.get("id") or "").strip()
+                tid = str(m.get("threadId") or m.get("thread_id") or "").strip()
+                if not mid and not tid:
+                    continue
+                dedup = (f"t:{tid}" if (expand_threads and tid) else f"m:{mid or tid}")
+                if dedup in seen_keys:
+                    continue
+                seen_keys.add(dedup)
+                targets.append((mid, tid))
+            if not targets:
                 return MAIL_NOTE + "\n\nNo messages match that query. Nothing was read."
             gate_, spent = asyncio.Semaphore(EACH_AT_ONCE), [0.0]
 
-            async def one(message_id: str) -> tuple[str, str, str]:
-                """(the message's heading, what was pulled from it, why it could not be read)"""
+            async def one(message_id: str, thread_id: str) -> tuple[str, str, str]:
+                """(the message/thread heading, what was pulled from it, why it could not be read)"""
                 async with gate_:
-                    try:
-                        data = _unwrap(await self._call("mail_read", "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", {"message_id": message_id, "format": "full"}))
-                    except AppError as e:
-                        return f"id: {message_id}", "", str(e)[:120]
-                    m = data if isinstance(data, dict) and not isinstance(data.get("messages"), list) else next(
-                        (x for x in (data.get("messages") or []) if isinstance(x, dict)), {}) if isinstance(data, dict) else {}
-                    preview = m.get("preview")
-                    body = hide_secrets(str(_first(m, "messageText", "message_text", "body", "text", "snippet",
-                                                   default=(preview.get("body", "") if isinstance(preview, dict) else preview or ""))))
-                    head = (f"{_first(m, 'messageTimestamp', 'date', 'internalDate')} | {_clip(_first(m, 'sender', 'from'), 80)} | "
-                            f"{hide_secrets(_clip(_first(m, 'subject'), 120))} (id {message_id})")
+                    tmsgs = await self._fetch_thread(thread_id) if (expand_threads and thread_id) else []
+                    if tmsgs:
+                        m_last = tmsgs[-1]
+                        last_mid = str(_first(m_last, "messageId", "message_id", "id") or message_id)
+                        total_t = len(tmsgs)
+                        bodies = []
+                        for idx, tm in enumerate(tmsgs, 1):
+                            prev_t = tm.get("preview")
+                            txt_t = hide_secrets(str(_first(
+                                tm, "messageText", "message_text", "body", "text", "snippet",
+                                default=(prev_t.get("body", "") if isinstance(prev_t, dict) else prev_t or ""),
+                            )))
+                            hdr_t = (f"[Message {idx}/{total_t} | {_first(tm, 'messageTimestamp', 'date', 'internalDate')} | "
+                                     f"From: {_clip(_first(tm, 'sender', 'from'), 80)}]")
+                            bodies.append(f"{hdr_t}\n{txt_t}")
+                        body = "\n\n---\n\n".join(bodies)
+                        head = (f"{_first(m_last, 'messageTimestamp', 'date', 'internalDate')} | {_clip(_first(m_last, 'sender', 'from'), 80)} | "
+                                f"{hide_secrets(_clip(_first(m_last, 'subject'), 120))} (id {last_mid}"
+                                + (f", thread {thread_id}, {total_t} msgs" if thread_id else "") + ")")
+                    else:
+                        use_mid = message_id or self._thread_to_msg.get(thread_id, "")
+                        try:
+                            data = _unwrap(await self._call("mail_read", "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", {"message_id": use_mid, "format": "full"}))
+                        except AppError as e:
+                            return f"id: {use_mid or thread_id}", "", str(e)[:120]
+                        self._remember_messages(data)
+                        m = data if isinstance(data, dict) and not isinstance(data.get("messages"), list) else next(
+                            (x for x in (data.get("messages") or []) if isinstance(x, dict)), {}) if isinstance(data, dict) else {}
+                        preview = m.get("preview")
+                        body = hide_secrets(str(_first(m, "messageText", "message_text", "body", "text", "snippet",
+                                                       default=(preview.get("body", "") if isinstance(preview, dict) else preview or ""))))
+                        tid_out = str(_first(m, "threadId", "thread_id") or thread_id or "").strip()
+                        head = (f"{_first(m, 'messageTimestamp', 'date', 'internalDate')} | {_clip(_first(m, 'sender', 'from'), 80)} | "
+                                f"{hide_secrets(_clip(_first(m, 'subject'), 120))} (id {use_mid}"
+                                + (f", thread {tid_out}" if tid_out and tid_out != use_mid else "") + ")")
                     cut = len(body) > EACH_BODY
                     try:
                         said, cost = await self.small(EACH_SYSTEM, f"What to pull out of this email: {question}\n\nThe email. {head}\n\n{body[:EACH_BODY]}")
@@ -1253,26 +1534,27 @@ class Apps:
                     spent[0] += float(cost or 0.0)
                     said = " ".join(said.split()) if said.strip().upper().rstrip(".") == "NOTHING" else said.strip()
                     return head + (f" [only the first {EACH_BODY} characters of this one were read]" if cut else ""), said[:EACH_EXTRACT], ""
-            got = await asyncio.gather(*(one(i) for i in ids))
+
+            got = await asyncio.gather(*(one(mid, tid) for mid, tid in targets))
             read = [(h, s) for h, s, why in got if not why]
             failed = [(h, why) for h, s, why in got if why]
             found = [(h, s) for h, s in read if s.upper().rstrip(".") != "NOTHING"]
-            self._journal.write("tool", name="mail_each", ok=True, messages=len(ids), read=len(read), found=len(found), failed=len(failed),
+            self._journal.write("tool", name="mail_each", ok=True, messages=len(targets), read=len(read), found=len(found), failed=len(failed),
                                 seconds=round(time.monotonic() - began, 1), cost_usd=round(spent[0], 5))
             # The count is written by code from what happened, so that "all of them" is never claimed from a part.
-            head = (f"[Written by the program: {len(ids)} message{'s' if len(ids) != 1 else ''} matched. {len(read)} were read to the end, each by "
+            head = (f"[Written by the program: {len(targets)} message{'s' if len(targets) != 1 else ''} matched. {len(read)} were read to the end, each by "
                     f"itself; {len(found)} held something asked for; {len(failed)} could not be read."
                     + (f" The search returns at most {most} at a time, so there may be more: go on with a narrower query (by date) for the rest."
-                       if len(ids) >= most else "") + " What follows is what was pulled from each, not the emails themselves.")
-            items = [f"- {h}\n{s}" for h, s in found]
+                       if len(items) >= most else "") + " What follows is what was pulled from each, not the emails themselves.")
+            items_out = [f"- {h}\n{s}" for h, s in found]
             if failed:
-                items.append("Could not be read: " + "; ".join(f"{h} ({why})" for h, why in failed[:10]))
+                items_out.append("Could not be read: " + "; ".join(f"{h} ({why})" for h, why in failed[:10]))
             if len(read) > len(found):
-                items.append(f"Held nothing asked for: {len(read) - len(found)} message(s).")
+                items_out.append(f"Held nothing asked for: {len(read) - len(found)} message(s).")
             if len(self._each) >= 4:
                 self._each.pop(next(iter(self._each)))
-            self._each[key] = (time.monotonic(), head, items)
-            return self._each_part(head, items, 1)
+            self._each[key] = (time.monotonic(), head, items_out)
+            return self._each_part(head, items_out, 1)
 
         async def mail_attachment(a):
             """One attachment of one message, read as any file is. The mail service hands the file over as a short-lived
@@ -1521,23 +1803,19 @@ SCHEMAS: dict[str, tuple[str, dict[str, Any]]] = {
                     "'is:unread'. Returns sender, subject, date and a short extract, with ids for mail_read.",
                     {"type": "object", "properties": {"query": {"type": "string"}, "max_results": {"type": "integer", "description": "1 to 25. Default 10."}},
                      "required": ["query"]}),
-    "mail_read": ("Read one message in full, by the id mail_search returned. A long message comes a part at a time and says how many parts "
-                  "there are: read every part before you report on it, and never report on a message you have read only the start of "
-                  "without saying so.",
-                  {"type": "object", "properties": {"message_id": {"type": "string"},
-                                                    "part": {"type": "integer", "description": "Which part of a long message. Default 1."}},
-                   "required": ["message_id"]}),
-    "mail_each": ("Go through many messages for one question: every weekly review for who was met, every update from a company for its "
-                  "figures, all mail from someone over some months. The program finds the messages, reads each one to its end, and gives you "
-                  "what was asked for from each, with a count of how many were read. Use this, and not mail_search with mail_read, whenever "
-                  "the owner wants something from more than three or four messages or says all, every or the entire: it reads everything, "
-                  "in a fraction of the time of opening them yourself. Then put the answer together from what comes back, and report the count.",
+    "mail_read": ("Read one message or full thread by message_id or thread_id (pass full_thread=true with message_id to get every reply chronologically). Read every part before answering.",
+                  {"type": "object", "properties": {"message_id": {"type": "string"}, "thread_id": {"type": "string"},
+                                                    "full_thread": {"type": "boolean"},
+                                                    "part": {"type": "integer", "description": "Default 1."}},
+                   "required": []}),
+    "mail_each": ("Go through many threads/messages across accounts for one question (e.g. every Friday review). Reads matching threads in full and returns extracts plus exact counts. "
+                  "Use this whenever the owner asks across more than three or four messages.",
                   {"type": "object",
-                   "properties": {"query": {"type": "string", "description": "Which messages, in Gmail search syntax, e.g. 'subject:(weekly review) after:2026/10/01'."},
-                                  "question": {"type": "string", "description": "What to pull out of each message, as a full sentence, naming every field you need "
-                                               "(for example: every founder or company met, who met them, who introduced them, and the writer's view)."},
-                                  "max_results": {"type": "integer", "description": "How many messages at most, 1 to 80. Default 40."},
-                                  "part": {"type": "integer", "description": "For a long result that came in parts: which part, with the same query and question."}},
+                   "properties": {"query": {"type": "string", "description": "Gmail search query, e.g. 'friday review' or 'subject:(weekly review) after:2026/10/01'."},
+                                  "question": {"type": "string", "description": "What to extract from each thread, as a full sentence."},
+                                  "max_results": {"type": "integer", "description": "1 to 80. Default 40."},
+                                  "full_threads": {"type": "boolean", "description": "Read full thread per match (default true)."},
+                                  "part": {"type": "integer", "description": "Part number for long results."}},
                    "required": ["query", "question"]}),
     "mail_attachment": ("Read one attachment of a message: a PDF, a Word or PowerPoint file, a scan or a picture. mail_search and mail_read "
                         "list a message's attachments by name. Returns the file's text, page by page, with notes on charts and pictures "
