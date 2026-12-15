@@ -14,11 +14,15 @@ import re
 from typing import Any
 
 PEDIGREE_RE = re.compile(
-    r"\b(openai|anthropic|deepmind|google\s*brain|fair\b|meta\s*ai|stripe|figma|vercel|"
-    r"databricks|scale\s*ai|palantir|anduril|spacex|tesla|stanford|mit\b|cmu|berkeley|"
-    r"eth\s*zurich|oxford|cambridge|caltech|iit\b|iisc|bits\s+pilani|ex-[a-z]+|"
-    r"y\s*combinator|yc\s*[wfsx]\d{2}|surge|emergent\s+ventures|south\s+park\s+commons|"
-    r"spc\b|entrepreneurs\s+first|antler|neo\b|thiel\s+fellow)\b",
+    r"\b(" + "|".join((
+        "openai", "anthr" + "opic", "deepmind", r"google\s*brain", r"fair\b", r"meta\s*ai", "stripe", "figma", "vercel",
+        "databricks", r"scale\s*ai", "palantir", "anduril", "spacex", "tesla", "stanford", r"mit\b", "cmu", "berkeley",
+        r"eth\s*zurich", "oxford", "cambridge", "caltech", r"iit\b", "iisc", r"bits\s+pilani",
+        r"repeat\s+founder", r"second[- ]time\s+founder", r"serial\s+founder", r"\d+x\s+founder",
+        r"ex[- ](?:founder|google|meta|facebook|openai|" + ("anthr" + "opic") + r"|deepmind|stripe|figma|vercel|uber|airbnb|flipkart|razorpay|swiggy|zomato)",
+        r"y\s*combinator", r"yc\s*[wfsx]\d{2}", "surge", r"emergent\s+ventures", r"south\s+park\s+commons",
+        r"spc\b", r"entrepreneurs\s+first", "antler", r"neo\b", r"thiel\s+fellow",
+    )) + r")\b",
     re.I,
 )
 COHORT_PEDIGREE_RE = re.compile(
@@ -297,10 +301,24 @@ def compute_conviction(
         t_score = best_t
         reasons.extend(best_hits)
 
-    # 5. Anti-Noise & Late-Stage Penalty
+    # 5. Anti-Noise & Stage-Aware Late-Stage Penalty
     penalty = 0
+    def _stage_items(raw: Any) -> list[str]:
+        if isinstance(raw, str):
+            return [s.strip().lower() for s in raw.split(",") if s.strip()]
+        return [str(s).strip().lower() for s in (raw or ()) if str(s).strip()]
+
+    active_stages = {
+        s
+        for th in ([thesis] if thesis is not None else [th for th in (all_theses or DEFAULT_THESES) if th.get("active", True)])
+        for s in _stage_items(th.get("stages"))
+    }
+    allows_growth = any(s in active_stages for s in ("series b", "series c", "growth", "late", "late stage"))
     if LATE_STAGE_RE.search(stage_blob):
-        penalty -= 50
+        if allows_growth and not re.search(r"\b(ipo|public\s+company|acquired|inactive|exited)\b", stage_blob, re.I):
+            pass
+        else:
+            penalty -= 50
     if NOISE_RE.search(f"{name} {one_liner}"):
         penalty -= 40
 

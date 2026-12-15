@@ -116,6 +116,9 @@ class Leads:
         name, company = " ".join(str(name or "").split())[:80], " ".join(str(company or "").split())[:80]
         if not name:
             return []
+        if self._ledger is not None and self._daily > 0 and self._ledger.spent_today() >= self._daily:
+            self._journal.write("leads", outcome="budget", spent=round(self._ledger.spent_today(), 4))
+            return []
         key = _norm(f"{name} {company}")
         earlier = self._kept.get(key) or {}
         if reuse_days and earlier.get("found") and self._clock() - earlier.get("at", 0) < reuse_days * 86400:

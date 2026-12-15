@@ -390,7 +390,8 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
     mark("gate")
     instructions = conversation_prompt(apps is not None, browser is not None, settings.browser_ask_signed_in,
                                        with_files=ocr is not None, with_anyapp=anyapp is not None,
-                                       with_watches=watches is not None, with_attio=attio is not None) + "".join(s.prompt() for s in services)
+                                       with_watches=watches is not None, with_attio=attio is not None,
+                                       with_vc=vc_on) + "".join(s.prompt() for s in services)
 
     # Who to ask a contact about (leads.py): part of the opt-in VC pack (`ODYSSEUS_PACKS=vc`).
     leads = leads_runner = None
@@ -959,7 +960,7 @@ async def assemble(settings: Settings, shared: SimpleNamespace, host: bool, mark
                                 places=places_engine, sourcing=sourcing_engine, reflexion=reflexion_store,
                                 clarify_broker=locals().get("clarify_broker"),
                                 group_firewall=(group_firewall, settings.owner_id) if (firm and group_firewall is not None) else None,
-                                include_round_maths=vc_on)
+                                include_round_maths=vc_on, include_vc_metrics=vc_on)
 
     shared_db = unified_db
     if getattr(settings, "runtime", "sdk") == "stateless" and shared_db is None:

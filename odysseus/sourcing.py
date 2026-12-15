@@ -176,14 +176,19 @@ _EXTRA_STARTUP_COLS: tuple[tuple[str, str], ...] = (
     ("embedding_json", "TEXT NOT NULL DEFAULT '[]'"),
 )
 
-YC_ENDPOINTS: tuple[tuple[str, str], ...] = (
-    ("YC India", "https://yc-oss.github.io/api/tags/india.json"),
-    ("YC W26", "https://yc-oss.github.io/api/batches/winter-2026.json"),
-    ("YC F25", "https://yc-oss.github.io/api/batches/fall-2025.json"),
-    ("YC S25", "https://yc-oss.github.io/api/batches/summer-2025.json"),
-    ("YC X25", "https://yc-oss.github.io/api/batches/spring-2025.json"),
-    ("YC W25", "https://yc-oss.github.io/api/batches/winter-2025.json"),
-)
+def _recent_yc_batches(ref_year: int | None = None) -> tuple[tuple[str, str], ...]:
+    """Build recent YC cohort URLs dynamically across the current and prior calendar year."""
+    y = int(ref_year or datetime.now().year)
+    seasons = (("W", "winter"), ("F", "fall"), ("S", "summer"), ("X", "spring"))
+    out: list[tuple[str, str]] = [("YC India", "https://yc-oss.github.io/api/tags/india.json")]
+    for yr in (y, y - 1):
+        yy = str(yr)[-2:]
+        for code, slug in seasons:
+            out.append((f"YC {code}{yy}", f"https://yc-oss.github.io/api/batches/{slug}-{yr}.json"))
+    return tuple(out)
+
+
+YC_ENDPOINTS: tuple[tuple[str, str], ...] = _recent_yc_batches(2026)
 SURGE_URL = "https://www.surgeahead.com/companies/"
 EMERGENT_URLS: tuple[str, ...] = (
     "https://marginalrevolution.com/?s=Emergent+Ventures+India+winners",

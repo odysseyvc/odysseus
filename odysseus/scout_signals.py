@@ -650,6 +650,55 @@ async def harvest_arxiv(
 # SEC EDGAR Form D Harvester
 # ---------------------------------------------------------------------------
 
+def parse_form_d_xml(xml_text: str) -> dict[str, Any]:
+    """Parse SEC EDGAR Form D primary_doc.xml safely for offering size, amount sold, first sale, and executives."""
+    import xml.etree.ElementTree as ET
+
+    if not xml_text or "<" not in xml_text:
+        return {}
+    try:
+        root = ET.fromstring(xml_text[:500_000])
+    except ET.ParseError:
+        return {}
+
+    def _find_text(tag_name: str) -> str:
+        for elem in root.iter():
+            local = elem.tag.rsplit("}", 1)[-1]
+            if local == tag_name and elem.text:
+                return _clean(elem.text, 80)
+        return ""
+
+    def _float_or_none(raw: str) -> float | None:
+        if not raw:
+            return None
+        try:
+            return float(raw.replace(",", ""))
+        except ValueError:
+            return None
+
+    persons: list[str] = []
+    for elem in root.iter():
+        if elem.tag.rsplit("}", 1)[-1] == "relatedPersonInfo":
+            first = last = ""
+            for child in elem.iter():
+                cl = child.tag.rsplit("}", 1)[-1]
+                if cl == "firstName" and child.text:
+                    first = child.text.strip()
+                elif cl == "lastName" and child.text:
+                    last = child.text.strip()
+            full = _clean(f"{first} {last}".strip(), 60)
+            if full and full not in persons:
+                persons.append(full)
+
+    return {
+        "total_offering_amount": _float_or_none(_find_text("totalOfferingAmount")),
+        "total_amount_sold": _float_or_none(_find_text("totalAmountSold")),
+        "total_remaining": _float_or_none(_find_text("totalRemaining")),
+        "date_of_first_sale": _find_text("value") if _find_text("dateOfFirstSale") == "" else _find_text("dateOfFirstSale"),
+        "related_persons": persons[:10],
+    }
+
+
 def parse_sec_hits(payload: Any) -> list[dict[str, Any]]:
     """Parse SEC EDGAR EFTS Form D search JSON response into early financing signals."""
     hits = ((payload.get("hits") or {}).get("hits") or []) if isinstance(payload, dict) else []

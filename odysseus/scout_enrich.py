@@ -85,6 +85,53 @@ def find_warm_paths(
     return paths
 
 
+async def find_warm_paths_with_attio(
+    knowledge: Any,
+    attio: Any,
+    *,
+    name: str = "",
+    domain: str = "",
+    founders: str = "",
+    affiliations: str = "",
+) -> list[dict[str, str]]:
+    """Combine KnowledgeGraph paths with Attio CRM connection strength & colleague ownership records."""
+    paths = find_warm_paths(knowledge, name=name, domain=domain, founders=founders, affiliations=affiliations)
+    if attio is None or not hasattr(attio, "_call"):
+        return paths
+    from .attio_layout import parse
+
+    seen = {(p["contact"].lower(), p["relation"].lower(), p["target"].lower()) for p in paths}
+    queries = [q for q in (domain.strip() or name.strip(), *(p.strip() for p in re.split(r"[,;/]", founders or "") if len(p.strip()) >= 3)) if q]
+    for idx, q in enumerate(queries[:4]):
+        obj = "companies" if idx == 0 else "people"
+        try:
+            raw = await attio._call(attio._b.call("search-records", {"object": obj, "query": q, "limit": 3}))
+            parsed = raw if isinstance(raw, dict) else parse(str(raw or ""))
+            for hit in (parsed.get("results") or parsed.get("records") or ()):
+                if not isinstance(hit, dict):
+                    continue
+                attrs = hit.get("attributes") if isinstance(hit.get("attributes"), dict) else hit
+                strength = _clean(attrs.get("strongest_connection_strength") or attrs.get("connection_strength") or "", 40)
+                owner_user = _clean(attrs.get("strongest_connection_user") or attrs.get("owner") or "", 60)
+                label = _clean(attrs.get("name") or q, 80)
+                if strength or owner_user:
+                    contact = owner_user or "Firm Attio network"
+                    rel = f"Attio {strength or 'connection'} to"
+                    key = (contact.lower(), rel.lower(), label.lower())
+                    if key not in seen:
+                        seen.add(key)
+                        paths.insert(0, {
+                            "contact": contact,
+                            "relation": rel,
+                            "target": label,
+                            "match_on": f"attio:{obj}",
+                            "source": "attio",
+                        })
+        except Exception:
+            continue
+    return paths[:12]
+
+
 def _deterministic_dossier(
     startup: dict[str, Any],
     conviction: dict[str, Any],
@@ -208,11 +255,12 @@ async def enrich_startup(
         except Exception:
             pass
 
-    # 4. Warm intro pathfinding via KnowledgeGraph
+    # 4. Warm intro pathfinding via KnowledgeGraph + Attio CRM
     affs = ", ".join(b.get("affiliations") or "" for b in builders if b.get("affiliations"))
     founders_str = detail.get("founders") or ", ".join(b.get("name") or b.get("handle") or "" for b in builders[:3])
-    warm_paths = find_warm_paths(
+    warm_paths = await find_warm_paths_with_attio(
         getattr(engine, "_knowledge", None),
+        getattr(engine, "_attio", None),
         name=detail["name"],
         domain=detail.get("domain") or "",
         founders=founders_str,
@@ -412,6 +460,17 @@ def build_market_map(
     }
 
 
+def _similar(a: str, b: str) -> bool:
+    """Fuzzy company/person name equality normalizing case, URLs, and corporate suffixes."""
+    from .attio_intake import _norm
+    def _strip(s: str) -> str:
+        s = _norm(s)
+        s = re.sub(r"[,.'\"()]|\b(inc|llc|ltd|limited|corp|corporation|co|gmbh|pvt|labs)\b", " ", s)
+        return re.sub(r"\s+", " ", s).strip()
+    na, nb = _strip(a), _strip(b)
+    return bool(na and nb and na == nb)
+
+
 async def push_startup_to_attio(engine: Any, attio: Any, name_or_id: str) -> dict[str, Any]:
     """Create or link a company record in Attio and attach a rich Odysseus Scout dossier note."""
     if attio is None:
@@ -449,7 +508,7 @@ async def push_startup_to_attio(engine: Any, attio: Any, name_or_id: str) -> dic
             if not isinstance(hit, dict):
                 continue
             texts = _texts(hit.get("attributes") or hit)
-            if (want_n and want_n in {_norm(t) for t in texts}) or (want_d and any(want_d in str(t).lower() for t in texts)):
+            if (want_n and any(_similar(name, t) for t in texts if t)) or (want_d and any(want_d in str(t).lower() for t in texts)):
                 existing_id = str(hit.get("record_id") or _find_id(hit) or "")
                 if existing_id:
                     break
@@ -500,6 +559,20 @@ async def push_startup_to_attio(engine: Any, attio: Any, name_or_id: str) -> dic
             }))
         except Exception:
             pass
+
+    if detail.get("founders") and rid:
+        for f_raw in re.split(r"[,;/]", str(detail["founders"]))[:4]:
+            fname = _clean(f_raw, 60)
+            if len(fname) < 3 or "@" in fname:
+                continue
+            try:
+                p_found = _parse_attio_out(await attio._call(attio._b.call("search-records", {"object": "people", "query": fname, "limit": 3})))
+                p_exists = any(_similar(fname, t) for h in (p_found.get("results") or p_found.get("records") or [])
+                               if isinstance(h, dict) for t in _texts(h.get("attributes") or h))
+                if not p_exists:
+                    await attio._call(attio._b.call("create-record", {"object": "people", "values": {"name": fname}}))
+            except Exception:
+                pass
 
     updated = engine.mark_status(detail["id"], "attio", note=f"Attio record {rid or 'linked'}")
     return {"ok": True, "created": created, "record_id": rid or "", "startup": updated or detail}

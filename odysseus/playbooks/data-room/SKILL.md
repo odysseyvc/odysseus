@@ -33,10 +33,11 @@ Series A and later, in addition
 - Board minutes and past financing documents
 
 Then check the files against each other and against the deck, and report every case where they disagree, with both figures and where each is:
-- Revenue, customers, headcount and cash in the deck against the accounts and the model, for the same period.
-- The cap table against the financing documents: do the shares add up to 100 percent, are notes and options counted.
-- For what the round will do to ownership, call round_maths with the cap table's numbers. Do no arithmetic yourself.
-- Contracts named in the deck against contracts in the room.
+- Revenue, bookings/GMV vs true recurring ARR, customers, headcount and cash in the deck against the accounts and the model, for the same period.
+- Unit economics & cohorts: call `vc_saas_metrics` (watch for burn multiple > 3x, GRR < 85%, NRR < 100%, logo vs dollar churn mismatch, and unadjusted AI/inference COGS inflating headline gross margin) and `vc_cohort_audit` (check whether recent customer vintages decay faster than older cohorts).
+- The cap table against the financing documents: do the shares add up to 100 percent, are notes, SAFEs (pre- vs post-money caps, accrued interest), and option pool top-ups counted.
+- For what the round will do to ownership or multi-class exit proceeds, call `round_maths` and `vc_exit_waterfall` with the cap table's numbers. Do no arithmetic yourself.
+- Contracts named in the deck against contracts in the room (concentration, MFN/change-of-control, short termination clauses, IP assignment).
 - Dates: accounts that stop months ago, a model that starts from a different base.
 
 The answer, in this order, short:

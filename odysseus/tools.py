@@ -148,7 +148,10 @@ def describe_search(args: dict[str, Any], taint: Taint) -> str:
 #   once would each be checked before either was counted;
 # - reading an attachment is not: it keeps the file, and may pay for its pages against what is left of the budget;
 # - the `..._run` tools are not: one name covers reading and changing, and a label belongs to the name.
-READS = frozenset({"recall", "list_schedule", "checkin_list", "list_watches", "skill_read", "portfolio_show", "round_maths", "rule_list",
+READS = frozenset({"recall", "list_schedule", "checkin_list", "list_watches", "skill_read",
+                   "portfolio_show", "portfolio_fund_summary", "round_maths",
+                   "vc_saas_metrics", "vc_exit_waterfall", "vc_fund_math", "vc_cohort_audit",
+                   "rule_list",
                    "mail_search", "mail_read", "calendar_list", "inbox_list", "inbox_read", "files_find", "attio_find", "app_find",
                    "goal_list", "goal_get", "custom_tool_list", "page_versions", "phone_status", "card_list",
                    "finance_balances", "finance_transactions", "finance_subscriptions", "device_status",
@@ -290,7 +293,8 @@ def make_gate(journal: Journal, now=None, timeout_s: float = 1800.0, with_apps: 
     # Three tools that are code reading or code calculating. The round's sums change nothing. The pipeline review only
     # reads. Recording a company's figures writes numbers, and nothing else, to the assistant's own notebook, and code
     # shows the owner each one under the reply.
-    for name in ("round_maths", "pipeline_review", "portfolio_record", "portfolio_show"):
+    for name in ("round_maths", "pipeline_review", "portfolio_record", "portfolio_show", "portfolio_fund_summary",
+                 "vc_saas_metrics", "vc_exit_waterfall", "vc_fund_math", "vc_cohort_audit"):
         gate.rule(_name(name), ALLOW)
     gate.rule(_name("skill_remove"), ALLOW)
     # A search is allowed unless it carries details recognised from the owner's accounts, or more that is not the owner's
@@ -578,7 +582,7 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
                      places: Any = None, sourcing: Any = None, reflexion: Any = None,
                      clarify_broker: Any = None,
                      group_firewall: tuple[Any, int] | None = None,
-                     pack_bundles: tuple[Any, ...] = (), include_round_maths: bool = True):
+                     pack_bundles: tuple[Any, ...] = (), include_round_maths: bool = True, include_vc_metrics: bool = False):
     """The full server for conversations, or (read_only) the small one for unattended routines.
 
     `vouch` (read_only only): for the agent that runs the owner's routines, what may let a lookup that carries details
@@ -665,8 +669,11 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
             reading += [tool(n, anyapp_mod.SCHEMAS[n][0], anyapp_mod.SCHEMAS[n][1])(h[n]) for n in ("app_find", "app_run")]
         if portfolio is not None:
             from . import portfolio as portfolio_mod
+            ph = portfolio.handlers(journal)
             reading.append(tool("portfolio_show", portfolio_mod.SCHEMAS["portfolio_show"][0], portfolio_mod.SCHEMAS["portfolio_show"][1])(
-                portfolio.handlers(journal)["portfolio_show"]))
+                ph["portfolio_show"]))
+            reading.append(tool("portfolio_fund_summary", portfolio_mod.SCHEMAS["portfolio_fund_summary"][0], portfolio_mod.SCHEMAS["portfolio_fund_summary"][1])(
+                ph["portfolio_fund_summary"]))
         if browser is not None and vouch is not None:      # the owner's routines only: nothing else has instructions to be judged by
             reading.append(tool("browse", browser_mod.SCHEMA[0], browser_mod.SCHEMA[1])(browser_mod.unattended(browser, journal, vouch)))
         mail = [app_tools[n] for n in ("mail_search", "mail_read", "calendar_list") if n in app_tools]
@@ -894,6 +901,10 @@ def make_tool_server(spec: SearchSpec, journal: Journal, memory: MemoryStore, sc
     if include_round_maths:
         from . import rounds as rounds_mod
         tools.append(tool("round_maths", rounds_mod.SCHEMA[0], rounds_mod.SCHEMA[1])(rounds_mod.handler(journal)))
+    if include_vc_metrics:
+        from . import vc_metrics as vc_metrics_mod
+        vh = vc_metrics_mod.handlers(journal)
+        tools += [tool(n, vc_metrics_mod.SCHEMAS[n][0], vc_metrics_mod.SCHEMAS[n][1])(vh[n]) for n in vc_metrics_mod.SCHEMAS]
     if portfolio is not None:
         from . import portfolio as portfolio_mod
         ph = portfolio.handlers(journal, getattr(gate, "taint", None))

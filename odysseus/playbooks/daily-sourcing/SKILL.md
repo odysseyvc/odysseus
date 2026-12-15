@@ -1,18 +1,19 @@
 ---
 name: daily-sourcing
-description: Daily deal sourcing workflow for India and Indian-origin Pre-seed/Seed startups across YC, Peak XV Surge, Emergent Ventures, Antler, EF, and SPC cohorts with Attio deduplication.
+description: Multi-stage startup & breakout builder sourcing across YC, Surge, Emergent Ventures, Antler, EF, SPC, GitHub, Show HN, Hugging Face, arXiv, and SEC Form D with warm-path mapping and Attio CRM deduplication.
 ---
 
-# Daily Startup Sourcing
+# Daily Startup & Thesis Sourcing
 
-Use `sourcing_sync`, `sourcing_shortlist`, `sourcing_export`, and `sourcing_mark` for daily outbound deal flow.
+Use `scout_search`, `scout_enrich`, `scout_breakouts`, `scout_market_map`, `scout_thesis`, `scout_push_attio`, alongside `sourcing_sync`, `sourcing_shortlist`, `sourcing_export`, and `sourcing_mark` to surface verified, non-duplicate deal flow.
 
-## Thesis
-- Target: India and Indian-origin founders globally, Pre-seed or Seed, thesis-agnostic (AI, deep-tech, robotics, fintech, dev-tools, infra, bio, consumer, SaaS).
-- Always prioritize unseen startups (`status='new'`) with multi-source signals or recent cohort launches.
-- Never resurface companies already present in Attio CRM (`known`), already in pipeline (`attio` / `outreach`), or passed (`passed`).
+## Workflow
+1. Match against active theses (`scout_thesis`) or owner's requested geography/sector/stage (pre-seed through growth; respect stage bounds explicitly requested by the owner).
+2. Run live discovery via `scout_search(live=true)` / `scout_breakouts` / `sourcing_sync`, prioritizing multi-source convergence (GitHub velocity + Show HN + Hugging Face + arXiv + SEC Form D + recent YC/Surge/EV cohorts).
+3. Exclude companies already in Attio (`known` / `attio` / `outreach`) or previously `passed`.
+4. For the highest-conviction names, call `scout_enrich` to verify founders, traction, and warm intro paths from `KnowledgeGraph` + Attio (`strongest_connection_strength`).
 
-## Daily Delivery
-1. Send the Top 5 to 10 digest to the owner with score, cohort/geography/sector tag, 1-line description, and URL.
-2. When the owner asks to add startups to Attio or a Google Sheet, check Attio first, create missing company records with a concise sourcing note, and mark each startup with `sourcing_mark`.
-3. Never email or message a founder without explicit owner approval via the gate.
+## Grounding & Delivery
+- Never cite a company name, founder, funding figure, or URL from memory: include only verified fields and clickable URLs returned by `scout_*` / `web_search` / `sourcing_*` in this run.
+- Deliver a ranked shortlist (Score, Why Now, Signals, Warm Path, Source URL) cleanly scannable on mobile.
+- Never file into Attio (`scout_push_attio`) or contact any founder without explicit owner approval via the gate.

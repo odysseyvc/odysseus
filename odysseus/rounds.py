@@ -90,17 +90,29 @@ def work_out(a: dict[str, Any]) -> dict[str, Any]:
     for i, c in enumerate([c for c in a.get("convertibles") or [] if isinstance(c, dict)][:30], 1):
         cap = _num(c["cap"], "cap", 1) if c.get("cap") else 0.0
         disc = _num(c.get("discount_percent") or 0, "discount_percent", 0, 90) / 100
-        convs.append({"name": _name(c.get("name"), f"Note {i}"), "amount": _num(c.get("amount"), "a convertible's amount", 1), "cap": cap,
+        principal = _num(c.get("amount"), "a convertible's amount", 1)
+        rate = _num(c.get("interest_rate_percent") or 0, "interest_rate_percent", 0, 100) / 100
+        months = _num(c.get("months") or 0, "months", 0, 240)
+        eff_amount = principal * (1.0 + rate * (months / 12.0)) if (rate and months) else principal
+        cname = _name(c.get("name"), f"Note {i}")
+        if rate and months:
+            notes.append(f"{cname} accrued {rate * 100:g}% p.a. over {months:g}m: principal {money(principal)} -> {money(eff_amount)}.")
+        convs.append({"name": cname, "amount": eff_amount, "cap": cap,
                       "discount": disc, "post": c.get("post_money") is not False, "shares": 0.0, "how": ""})
+
+    pool_post_money = bool(a.get("pool_post_money"))
+    if pool_post_money and target:
+        notes.append("Option pool was modeled post-money (diluting both existing holders and new investors).")
 
     pool_new, price = 0.0, pre / s0
     for _ in range(5000):
         conv_total = sum(c["shares"] for c in convs)
-        pre_fd = s0 + conv_total + pool_new
+        pre_fd = s0 + conv_total + (0.0 if pool_post_money else pool_new)
         if not pre_fd < s0 * 1e6:        # the notes and the pool keep growing: there is no cap table that satisfies them
             raise RoundError(UNFIT)
         price = pre / pre_fd
-        post_fd = pre_fd + investment / price
+        new_shares = investment / price
+        post_fd = s0 + conv_total + pool_new + new_shares
         moved = 0.0
         for c in convs:
             ways = []
@@ -116,7 +128,11 @@ def work_out(a: dict[str, Any]) -> dict[str, Any]:
             new = c["amount"] / at
             moved += abs(new - c["shares"])
             c["shares"], c["how"] = new, how
-        top = max(0.0, target * post_fd - pool_now) if target else 0.0
+        if pool_post_money:
+            base_after = s0 + conv_total + new_shares
+            top = max(0.0, (target * base_after - pool_now) / max(1e-9, 1.0 - target)) if target else 0.0
+        else:
+            top = max(0.0, target * post_fd - pool_now) if target else 0.0
         moved += abs(top - pool_new)
         pool_new = top
         if moved < 1e-7 * s0:
@@ -124,10 +140,10 @@ def work_out(a: dict[str, Any]) -> dict[str, Any]:
     else:
         raise RoundError(UNFIT)
     conv_total = sum(c["shares"] for c in convs)
-    pre_fd = s0 + conv_total + pool_new
+    pre_fd = s0 + conv_total + (0.0 if pool_post_money else pool_new)
     price = pre / pre_fd
     new_shares = investment / price
-    post_fd = pre_fd + new_shares
+    post_fd = s0 + conv_total + pool_new + new_shares
 
     table = [{"name": h["name"], "before": h["shares"] / s0, "after": h["shares"] / post_fd} for h in holders if not h["pool"]]
     if pool_now or pool_new:
@@ -139,28 +155,39 @@ def work_out(a: dict[str, Any]) -> dict[str, Any]:
                            "price": price if real else None, "table": table, "notes": notes,
                            "existing_keep": s0 / post_fd, "ours": None}
 
-    # The firm's own position: a cheque into this round, a holding from before, or both.
+    # The firm's own position: a cheque into this round, a holding (equity or converting SAFE/note) from before, or both.
     cheque = _num(a.get("our_cheque") or 0, "our_cheque", 0)
     if cheque > investment:
         raise RoundError("our_cheque is larger than the whole investment.")
-    mine = 0.0
+    mine, from_conv = 0.0, False
     who = _name(a.get("our_holder"), "")
     if who:
         match = [h for h in holders if h["name"].lower() == who.lower()]
-        if not match:
-            raise RoundError(f"our_holder is {who!r}, and no holder has that name. The names: {', '.join(h['name'] for h in holders)}.")
-        mine = match[0]["shares"]
+        if match:
+            mine = match[0]["shares"]
+        else:
+            conv_match = [c for c in convs if c["name"].lower() == who.lower()]
+            if not conv_match:
+                names = [h["name"] for h in holders] + [c["name"] for c in convs]
+                raise RoundError(f"our_holder is {who!r}, and no holder or convertible has that name. The names: {', '.join(names)}.")
+            mine = conv_match[0]["shares"]
+            from_conv = True
     elif a.get("our_percent_before") is not None:
         mine = _num(a["our_percent_before"], "our_percent_before", 0, 100) / 100 * s0
+    before_denom = pre_fd if from_conv else s0
+    fund_size = _num(a.get("fund_size") or 0, "fund_size", 0)
     if cheque or mine:
-        ours: dict[str, Any] = {"cheque": cheque, "before": mine / s0, "after": (mine + cheque / price) / post_fd}
+        ours: dict[str, Any] = {"cheque": cheque, "before": mine / before_denom, "after": (mine + cheque / price) / post_fd, "from_conv": from_conv}
         if mine:
             ours["after_without"] = mine / post_fd
             ours["pro_rata"] = mine / pre_fd * investment                       # the usual right: our share of the round, by our holding just before it
             ours["pro_rata_share"] = mine / pre_fd
-            ours["to_keep"] = max(0.0, (mine / s0 * post_fd - mine) * price)    # what holds the share exactly where it was
+            ours["to_keep"] = max(0.0, (mine / before_denom * post_fd - mine) * price)
             if ours["to_keep"] > investment:
                 ours["to_keep_note"] = "more than the whole round, so it cannot be kept in this round"
+        if fund_size and ours["after"] > 0:
+            ours["fund_returner_1x"] = fund_size / ours["after"]
+            ours["fund_returner_1x_diluted"] = fund_size / (ours["after"] * 0.6)
         out["ours"] = ours
     return out
 
@@ -189,44 +216,46 @@ def text(r: dict[str, Any], currency: str = "") -> str:
     o = r.get("ours")
     if o:
         lines.append("\nOur position:")
+        conv_note = " (from converting note/SAFE)" if o.get("from_conv") else ""
         if o["cheque"]:
-            lines.append(f"  A cheque of {cur}{money(o['cheque'])} into this round" + (f", on top of {pct(o['before'])} held before," if o["before"] else "")
+            lines.append(f"  A cheque of {cur}{money(o['cheque'])} into this round" + (f", on top of {pct(o['before'])}{conv_note} held before," if o["before"] else "")
                          + f" gives {pct(o['after'])} after the round.")
         if "after_without" in o:
-            lines.append(f"  Putting in nothing, {pct(o['before'])} becomes {pct(o['after_without'])}.")
+            lines.append(f"  Putting in nothing, {pct(o['before'])}{conv_note} becomes {pct(o['after_without'])}.")
             lines.append(f"  Pro rata: {cur}{money(o['pro_rata'])}. That is {pct(o['pro_rata_share'])} of the round: our holding just before the new money, "
                          "once the notes have converted and the pool is topped up.")
             lines.append(f"  To hold exactly {pct(o['before'])} after the round: {cur}{money(o['to_keep'])}"
                          + (f" ({o['to_keep_note']})." if o.get("to_keep_note") else "."))
+        if o.get("fund_returner_1x"):
+            lines.append(f"  1x Fund Returner exit: {cur}{money(o['fund_returner_1x'])} at current {pct(o['after'])} ({cur}{money(o['fund_returner_1x_diluted'])} assuming 40% future dilution).")
     lines += [f"\nNote: {n}" for n in r["notes"]]
     return "\n".join(lines) + "\n\n" + CONVENTIONS
 
 
-SCHEMA = ("Work out a financing round by code: what share the new money buys, how far each holder is diluted, what notes and SAFEs convert "
-          "into, what an option-pool top-up costs the holders, and what it costs the owner's firm to take or keep a share. Use it whenever "
-          "the owner asks about dilution, ownership after a round, a pro rata, or what a cheque buys, and for every such figure in a memo. "
-          "Read the numbers from what the owner gave you (their message, a term sheet, a cap table) and pass them in; do not do this "
-          "arithmetic yourself, and do not fill in a number nobody gave: ask for it, or say which one is missing. Give your reply's "
-          "figures exactly as this returns them, with its line on how they were worked out.",
+SCHEMA = ("Work out a financing round: ownership bought, dilution, converting notes/SAFEs, option-pool top-up, pro rata and 1x fund-returner math. "
+          "Pass numbers read from the deck/term sheet; do not do this arithmetic yourself or invent missing inputs.",
           {"type": "object",
            "properties": {
-               "pre_money": {"type": "number", "description": "Pre-money valuation, in full units (4000000, not 4)."},
-               "post_money": {"type": "number", "description": "Post-money valuation, if that is what was given and not the pre-money."},
-               "investment": {"type": "number", "description": "All the new money in this round."},
-               "currency": {"type": "string", "description": "Shown beside the amounts, e.g. USD. Only if a currency was named; never assume one."},
-               "holders": {"type": "array", "description": "The cap table before the round, if known: every holder with `shares`, or every "
-                           "holder with `percent`. Include the unissued option pool as a holder with pool=true.",
+               "pre_money": {"type": "number", "description": "Pre-money valuation in full units (4000000, not 4)."},
+               "post_money": {"type": "number", "description": "Post-money valuation, if given instead of pre_money."},
+               "investment": {"type": "number", "description": "Total new money in the round."},
+               "currency": {"type": "string", "description": "Currency label if stated (e.g. USD)."},
+               "holders": {"type": "array", "description": "Pre-round holders (`shares` or `percent`; set pool=true on unissued pool).",
                            "items": {"type": "object", "properties": {"name": {"type": "string"}, "shares": {"type": "number"},
                                                                       "percent": {"type": "number"}, "pool": {"type": "boolean"}}}},
-               "pool_target_percent": {"type": "number", "description": "The option pool the term sheet asks for, as a percentage of the company after the round."},
-               "convertibles": {"type": "array", "description": "Notes and SAFEs that convert in this round.",
+               "pool_target_percent": {"type": "number", "description": "Post-round target option pool %."},
+               "pool_post_money": {"type": "boolean", "description": "true if pool top-up is post-money."},
+               "convertibles": {"type": "array", "description": "Converting notes/SAFEs.",
                                 "items": {"type": "object", "required": ["amount"],
-                                          "properties": {"name": {"type": "string"}, "amount": {"type": "number", "description": "With any interest already added."},
+                                          "properties": {"name": {"type": "string"}, "amount": {"type": "number"},
                                                          "cap": {"type": "number"}, "discount_percent": {"type": "number"},
-                                                         "post_money": {"type": "boolean", "description": "true (the default) for a post-money SAFE; false for a pre-money SAFE or a note."}}}},
-               "our_cheque": {"type": "number", "description": "What the owner's firm would put into this round, if anything."},
-               "our_holder": {"type": "string", "description": "The name in `holders` that is the owner's firm, if it holds shares already."},
-               "our_percent_before": {"type": "number", "description": "The firm's share before the round, if no cap table was given."}},
+                                                         "interest_rate_percent": {"type": "number"},
+                                                         "months": {"type": "number"},
+                                                         "post_money": {"type": "boolean"}}}},
+               "our_cheque": {"type": "number", "description": "Our cheque into this round."},
+               "our_holder": {"type": "string", "description": "Name in `holders` or `convertibles` that is us."},
+               "our_percent_before": {"type": "number", "description": "Our pre-round % if no cap table given."},
+               "fund_size": {"type": "number", "description": "Fund size to show 1x fund-returner exit."}},
            "required": ["investment"]})
 
 

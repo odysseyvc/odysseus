@@ -29,13 +29,14 @@ class VCPack:
 
     def setup(self, ctx: PackContext) -> PackBundle:
         from .. import rounds as rounds_mod
+        from .. import vc_metrics as vc_metrics_mod
 
         bundle = PackBundle(
             name=self.name,
             playbooks_dir=self.playbooks_dir(),
-            routine_read_tools=("portfolio_show",),
+            routine_read_tools=("portfolio_show", "portfolio_fund_summary"),
         )
-        # Register pure-math cap-table tool declaratively via the v2 CapabilityRegistry.
+        # Register pure-math VC tools declaratively via the v2 CapabilityRegistry.
         bundle.registry.register(CapabilitySpec(
             name="round_maths",
             description=rounds_mod.SCHEMA[0],
@@ -43,4 +44,13 @@ class VCPack:
             handler=rounds_mod.handler(ctx.journal),
             risk=READ,
         ))
+        vh = vc_metrics_mod.handlers(ctx.journal)
+        for name, (desc, schema) in vc_metrics_mod.SCHEMAS.items():
+            bundle.registry.register(CapabilitySpec(
+                name=name,
+                description=desc,
+                schema=schema,
+                handler=vh[name],
+                risk=READ,
+            ))
         return bundle
