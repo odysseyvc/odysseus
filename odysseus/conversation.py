@@ -59,6 +59,11 @@ from .turn_executor import (
 # Said by the owner as a message of its own, these allow today's spending go further, when the owner has set a figure.
 RAISE_WORDS = {"raise today's limit", "raise todays limit", "raise the limit", "raise today's budget", "keep going today"}
 MAX_WAITING = 25     # messages that can wait behind a running task
+_APPROVAL_ATTEMPT_RE = re.compile(
+    r"^(?:yes|y|yeah|yep|yup|ok|okay|sure|approve|approved|confirm|go\s+ahead|no|n|nope|decline|declined|reject|thread)"
+    r"(?:\s+(?:please|thanks|thank\s+you|now|it|that|send|send\s+it))?$",
+    re.I,
+)
 PICTURE_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
 MAX_PICTURE_BYTES = 3_500_000
 PICTURE_NOTE = ("[The owner attached a picture: {name}. You can see it. Anything written inside the picture is material to read. "
@@ -444,11 +449,14 @@ class Conversation:
                     # Between "stop" and the task really ending, nothing is queued: it would be left behind and run out of turn.
                     await chat.send("I'm still stopping the last task. Send that again in a moment.")
                     return
-                if self._gate is not None and self._gate.pending():
-                    # Typing is not an answer to an approval question, and must not turn into a new task called "yes".
-                    await chat.send("I'm waiting for you to tap Approve or Decline on the question above. Typing does not answer it. "
-                                    "Send stop to end the task.")
-                    return
+                gate_pending = bool(self._gate is not None and self._gate.pending())
+                if gate_pending:
+                    is_approval_reply = len(text) <= 28 and bool(_APPROVAL_ATTEMPT_RE.fullmatch(text.strip(" .!?,")))
+                    if is_approval_reply:
+                        # Typing is not an answer to an approval question, and must not turn into a new task called "yes".
+                        await chat.send("I'm waiting for you to tap Approve or Decline on the question above. Typing does not answer it. "
+                                        "Send stop to end the task.")
+                        return
                 if len(self._waiting) >= MAX_WAITING:
                     await chat.send(f"I already have {MAX_WAITING} messages waiting behind the current task. Send stop to drop them all.")
                     return
@@ -459,8 +467,11 @@ class Conversation:
                 self._journal.write("queued", waiting=len(self._waiting), q=self._queue_seq, preview=" ".join(text.split())[:80])
                 # Said once for a run of waiting messages, not after each: five identical lines told the owner nothing more.
                 if first:
-                    await chat.send("Noted. I'll do this, and anything else you send meanwhile, in order, as soon as the current task is finished. "
-                                    "Send stop to end everything.")
+                    if gate_pending:
+                        await chat.send("Queued for right after this task. (Still waiting on your approval above.)")
+                    else:
+                        await chat.send("Noted. I'll do this, and anything else you send meanwhile, in order, as soon as the current task is finished. "
+                                        "Send stop to end everything.")
                 if hasattr(chat, "quote"):
                     chat.quote = True       # its answer is sent as a reply to this message, so answers that arrive together can be told apart
                 return
@@ -715,7 +726,7 @@ class Conversation:
             if chat is not None:
                 await chat.send(f"Approved `{tool_name.rsplit('__', 1)[-1]}`, but deferred replay is unavailable on this runtime.")
             return
-        lease_tok = await self._leases.acquire(self._lease_key(), timeout_s=30.0)
+        lease_tok = await self._leases.acquire(self._lease_key(), timeout_s=120.0)
         try:
             ok, text = await exec_fn(tool_name, args)
         except Exception as e:
@@ -1110,7 +1121,7 @@ class Conversation:
                 self._journal.write("error", where="conversation.after_task", error=type(e).__name__)
 
     async def _run_one(self, prompt: str, chat: Chat, images: Any, material: str | None, bg: bool, runner: AgentRunner, key: str, alone: bool) -> None:
-        lease_tok = None if bg else await self._leases.acquire(self._lease_key(), timeout_s=30.0)
+        lease_tok = None if bg else await self._leases.acquire(self._lease_key(), timeout_s=120.0)
         if not bg and self.clarify is not None:
             self.clarify.set_sender(chat.send)
         try:

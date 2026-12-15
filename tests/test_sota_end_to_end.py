@@ -474,3 +474,183 @@ def test_reply_abstraction_suppresses_mechanical_footers_and_opaque_ids(tmp_path
     )
     stub_reply = _format_post_turn_notes(conv_stub, None, "Done.")
     assert "Done.\n\nMemory: saved preference.\n\nSchedule: set [2ce6] weekly review." == stub_reply
+
+
+async def test_whatsapp_silences_progress_and_never_drops_texts(tmp_path: Path):
+    import asyncio
+    import hmac
+    import hashlib
+    from odysseus import turn_executor as te_mod
+    from odysseus.conversation import Conversation
+    from odysseus.gate import Gate
+    from odysseus.journal import Ledger
+    from odysseus.kernel.pricing import Outcome
+    from odysseus.memory import MemoryStore
+    from odysseus.whatsapp import WhatsApp
+
+    j = Journal(tmp_path / "jwa.jsonl")
+
+    class _WaProgressChat:
+        channel = "whatsapp"
+        route = "vobiz"
+
+        def __init__(self):
+            self.sent: list[str] = []
+            self.statuses: list[str] = []
+            self.asks: list[tuple[str, str]] = []
+
+        async def send(self, text: str) -> None:
+            self.sent.append(text)
+
+        async def status(self, line: str) -> None:
+            self.statuses.append(line)
+
+        async def ask(self, text: str, approval_id: str, thread: bool = False) -> None:
+            self.asks.append((text, approval_id))
+
+        async def draft(self, _did: int, _t: str) -> None:
+            return None
+
+    class _SlowToolRunner:
+        session_id = "s_wa"
+        context_tokens = 10
+        compacted = False
+        stuck_why = ""
+        day_room = None
+        resumed = False
+        estimate = 0.0
+
+        def within(self, _l, _w) -> None:
+            return None
+
+        async def forget_session(self) -> None:
+            return None
+
+        async def run(self, prompt: str, _on_text, _pre=None, *, on_step=None, on_back=None, **_kw):
+            await on_step("mail_read", {})
+            await asyncio.sleep(0.08)
+            await on_back()
+            await on_step("browse", {})
+            await asyncio.sleep(0.08)
+            await on_back()
+            return Outcome("done", text="All done: " + prompt.split("\n\n")[0][:40])
+
+    # 1. WhatsApp chat silences all "Reading..." / "Opening..." / "Still..." progress messages
+    orig_long, orig_still = te_mod.LONG_CALL_S, te_mod.STILL_EVERY_S
+    te_mod.LONG_CALL_S, te_mod.STILL_EVERY_S = 0.02, 0.02
+    try:
+        s_off = _settings(tmp_path)
+        assert s_off.whatsapp_progress is False
+        conv_off = Conversation(s_off, j, Ledger(j), _SlowToolRunner(), MemoryStore(tmp_path / "m1"), gate=Gate(j))
+        wa_chat = _WaProgressChat()
+        await conv_off.handle(1, "check my mail", wa_chat)
+        await conv_off.wait()
+        assert wa_chat.statuses == []
+        assert len(wa_chat.sent) == 1 and wa_chat.sent[0].startswith("All done:")
+
+        # Opt-in ODYSSEUS_WHATSAPP_PROGRESS=on re-enables status bubbles
+        s_on = load(env={
+            "TELEGRAM_BOT_TOKEN": "t", "OWNER_TELEGRAM_ID": "1", "ANTHROPIC_API_KEY": "a", "EXA_API_KEY": "e",
+            "ODYSSEUS_WHATSAPP_PROGRESS": "on",
+        })
+        assert s_on.whatsapp_progress is True
+        s_on = Settings(**{**s_on.__dict__, "data_dir": tmp_path})
+        conv_on = Conversation(s_on, j, Ledger(j), _SlowToolRunner(), MemoryStore(tmp_path / "m2"), gate=Gate(j))
+        wa_chat2 = _WaProgressChat()
+        await conv_on.handle(1, "check my mail", wa_chat2)
+        await conv_on.wait()
+        assert len(wa_chat2.statuses) >= 1 and "Reading your mail..." in wa_chat2.statuses[0]
+    finally:
+        te_mod.LONG_CALL_S, te_mod.STILL_EVERY_S = orig_long, orig_still
+
+    # 2. Slow file upload/OCR never blocks/drops incoming text messages in WhatsApp._handle
+    handled_texts: list[str] = []
+
+    class _FakeConvForWa:
+        async def handle(self, _who, body, _chat):
+            handled_texts.append(body)
+
+        async def handle_file(self, *_a, **_kw):
+            await asyncio.sleep(0.25)
+
+        async def handle_voice(self, *_a, **_kw):
+            await asyncio.sleep(0.25)
+
+    async def _wa_http(_method, url, _body):
+        if url.endswith("media-1"):
+            return 200, {"url": "https://cdn.example/f", "file_size": 4}
+        return 200, b"data"
+
+    wa = WhatsApp(
+        _FakeConvForWa(), j, _wa_http, phone_id="1065", owner_number="919800000001",
+        app_secret="sec", verify_token="v", owner_id=1,
+    )
+    payload = json.dumps({
+        "entry": [{"changes": [{"value": {
+            "metadata": {"phone_number_id": "1065"},
+            "messages": [
+                {"from": "919800000001", "id": "m_doc", "type": "document", "document": {"id": "media-1", "filename": "a.pdf"}},
+                {"from": "919800000001", "id": "m_txt", "type": "text", "text": {"body": "Important follow-up"}},
+            ],
+        }}]}]
+    }).encode()
+    sig = "sha256=" + hmac.new(b"sec", payload, hashlib.sha256).hexdigest()
+    assert wa.receive(payload, sig) == 200
+    await wa.wait()
+    assert handled_texts == ["Important follow-up"]
+
+    # 3. Real follow-up text arriving during a pending Gate approval is queued instead of dropped, while "yes" is rejected
+    gate = Gate(j)
+    gate.rule("mcp__odysseus__custom_act", "ask", lambda _a: "Run outbound action?", floor=True)
+    gate_released = asyncio.Event()
+
+    class _GateRunner:
+        session_id = "s_g"
+        context_tokens = 10
+        compacted = False
+        stuck_why = ""
+        day_room = None
+        resumed = False
+        estimate = 0.0
+        prompts: list[str] = []
+
+        def within(self, _l, _w) -> None:
+            return None
+
+        async def forget_session(self) -> None:
+            return None
+
+        async def run(self, prompt: str, _on_text, _pre=None, **_kw):
+            self.prompts.append(prompt)
+            if len(self.prompts) == 1:
+                t_perm = asyncio.create_task(gate.permission("mcp__odysseus__custom_act", {"target": "x"}))
+                await gate_released.wait()
+                await t_perm
+                return Outcome("done", text="First done.")
+            return Outcome("done", text="Second done.")
+
+    grunner = _GateRunner()
+    conv_q = Conversation(_settings(tmp_path), j, Ledger(j), grunner, MemoryStore(tmp_path / "m3"), gate=gate)
+    qchat = _WaProgressChat()
+    await conv_q.handle(1, "Send email to partner", qchat)
+    for _ in range(50):
+        if qchat.asks:
+            break
+        await asyncio.sleep(0.01)
+    assert qchat.asks, "expected Gate approval to become pending"
+
+    # Typed "yes" is rejected safely (not queued)
+    await conv_q.handle(1, "yes", qchat)
+    assert "Typing does not answer it" in qchat.sent[-1]
+    assert len(conv_q._waiting) == 0
+
+    # Real message while approval pending IS queued cleanly and runs next!
+    await conv_q.handle(1, "Also summarize Q4 metrics for Acme", qchat)
+    assert "Queued for right after this task." in qchat.sent[-1]
+    assert len(conv_q._waiting) == 1
+
+    gate.resolve(qchat.asks[0][1], True)
+    gate_released.set()
+    await conv_q.wait()
+    assert len(grunner.prompts) == 2 and "Also summarize Q4 metrics for Acme" in grunner.prompts[1]
+    assert any("First done." in s for s in qchat.sent) and any("Second done." in s for s in qchat.sent)

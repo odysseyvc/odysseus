@@ -245,13 +245,14 @@ async def run_turn_leased(
     shown = {"words": False, "step": "", "text": ""}
     waiting: dict[str, Any] = {"n": 0, "line": "", "tool": "", "seen": False, "sent": 0, "timer": None}
     by_message = hasattr(chat, "status")
+    silent_progress = (getattr(chat, "channel", "") == "whatsapp" and not getattr(conv._s, "whatsapp_progress", False))
 
     def record(kind: str) -> None:
         conv._journal.write("progress", line_kind=kind, tool=waiting["tool"], seconds=round(time.monotonic() - started, 1),
                             sent="message" if by_message else "draft")
 
     async def say_long(line: str, kind: str) -> None:
-        if waiting["sent"] >= _conv_const("LONG_LINES_MOST", LONG_LINES_MOST) or (hasattr(conv._gate, "pending") and conv._gate.pending()):
+        if silent_progress or waiting["sent"] >= _conv_const("LONG_LINES_MOST", LONG_LINES_MOST) or (hasattr(conv._gate, "pending") and conv._gate.pending()):
             return
         try:
             if by_message:
@@ -284,9 +285,9 @@ async def run_turn_leased(
             stop_timer()
 
     async def on_step(name: str, inputs: dict) -> None:
-        line = progress_line(name, inputs)
-        if bg:
+        if bg or silent_progress:
             return
+        line = progress_line(name, inputs)
         waiting["n"] += 1
         waiting.update(line=line, tool=str(name).rsplit("__", 1)[-1][:40], seen=False)
         if waiting["n"] == 1 and timed:

@@ -49,7 +49,7 @@ from .conversation import STOP_WORDS, Conversation, split_message
 from . import fmt
 from .journal import Journal
 from .storage import atomic_write_json
-from .lease import SessionTurnLeaseRegistry
+from .lease import SessionTurnLeaseRegistry, TurnLeaseTimeoutError
 from .ocr import MAX_BYTES
 
 GRAPH = "https://graph.facebook.com/v27.0"
@@ -441,11 +441,16 @@ class WhatsApp:
                 if body_txt.strip().lower() in STOP_WORDS:
                     await conv.handle(who, body_txt, chat)
                 else:
-                    tok = await self._ingress_leases.acquire(f"wa:{number}", timeout_s=15.0)
+                    tok = None
+                    try:
+                        tok = await self._ingress_leases.acquire(f"wa:{number}", timeout_s=120.0)
+                    except TurnLeaseTimeoutError:
+                        self._journal.write("whatsapp", notice="ingress_lease_bypass", kind="text")
                     try:
                         await conv.handle(who, body_txt, chat)
                     finally:
-                        self._ingress_leases.release(tok)
+                        if tok is not None:
+                            self._ingress_leases.release(tok)
             elif kind == "interactive":
                 inter = m.get("interactive") or {}
                 btn = inter.get("button_reply") or {}
@@ -461,28 +466,25 @@ class WhatsApp:
                 elif reply.startswith("opt:"):
                     chosen = reply_title or reply[4:]
                     if chosen:
-                        tok = await self._ingress_leases.acquire(f"wa:{number}", timeout_s=15.0)
+                        tok = None
+                        try:
+                            tok = await self._ingress_leases.acquire(f"wa:{number}", timeout_s=120.0)
+                        except TurnLeaseTimeoutError:
+                            self._journal.write("whatsapp", notice="ingress_lease_bypass", kind="interactive")
                         try:
                             await conv.handle(who, chosen, chat)
                         finally:
-                            self._ingress_leases.release(tok)
+                            if tok is not None:
+                                self._ingress_leases.release(tok)
             elif kind in ("image", "document"):
                 item = m.get(kind) or {}
                 name = item.get("filename") or ("photo.jpg" if kind == "image" else "file")
                 data, size = await self._download(item.get("id", ""))
-                tok = await self._ingress_leases.acquire(f"wa:{number}", timeout_s=15.0)
-                try:
-                    await conv.handle_file(who, data, name, item.get("mime_type"), size, item.get("caption") or "", chat)
-                finally:
-                    self._ingress_leases.release(tok)
+                await conv.handle_file(who, data, name, item.get("mime_type"), size, item.get("caption") or "", chat)
             elif kind == "audio":
                 data, size = await self._download((m.get("audio") or {}).get("id", ""))
                 # WhatsApp does not say how long a recording is, so only its size is checked here.
-                tok = await self._ingress_leases.acquire(f"wa:{number}", timeout_s=15.0)
-                try:
-                    await conv.handle_voice(who, data, "voice.ogg", size, 0, chat)
-                finally:
-                    self._ingress_leases.release(tok)
+                await conv.handle_voice(who, data, "voice.ogg", size, 0, chat)
             elif kind == "system":
                 # Meta's own notice (the person changed their number or their id), not something the owner wrote.
                 self._journal.write("whatsapp", notice=str((m.get("system") or {}).get("type", ""))[:40])

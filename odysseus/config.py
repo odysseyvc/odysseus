@@ -257,6 +257,7 @@ class Settings:
     browserbase_api_key: str = ""
     google_push_topic: str = ""
     attio_api_key: str = ""
+    whatsapp_progress: bool = False
 
     @property
     def runtime_config(self) -> RuntimeConfig:
@@ -537,4 +538,5 @@ def load(env: Mapping[str, str] | None = None, env_file: Path = Path(".env")) ->
         browserbase_api_key=merged.get("BROWSERBASE_API_KEY", "").strip(),
         google_push_topic=merged.get("GOOGLE_PUSH_TOPIC", "").strip(),
         attio_api_key=merged.get("ATTIO_API_KEY", "").strip(),
+        whatsapp_progress=merged.get("ODYSSEUS_WHATSAPP_PROGRESS", "off").strip().lower() in ("1", "true", "yes", "on"),
     )
