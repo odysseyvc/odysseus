@@ -118,8 +118,8 @@ DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
         re.compile(r"\b(app|apps|sheet|sheets|doc|docs|notion|slack|linear|jira|hubspot|airtable|spreadsheet|integration|connected)\b", re.I),
     ),
     "crm": (
-        ("attio_", "portfolio_", "round_maths", "vc_", "deal_", "pipeline_", "sourcing_", "scout_"),
-        re.compile(r"\b(attio|crm|deal|pipeline|founder|portfolio|investor|round|valuation|cap\s+table|dilution|memo|term\s+sheet|data\s+room|sourcing|startups?|outreach|cohort|yc|combinator|surge|emergent|antler|fellowship|harmonic|scout|github|arxiv|huggingface|show\s+hn|form\s+d|stealth|breakout|thesis|market\s+map|dossier|builder|enrich|waterfall|liquidation|preference|saas|nrr|grr|churn|burn\s+multiple|magic\s+number|rule\s+of\s+40|ltv|cac|payback|arr|moic|irr|tvpi|dpi|rvpi|fund\s+return|lp\s+update)\b", re.I),
+        ("attio_", "portfolio_", "round_maths", "vc_", "deal_", "pipeline_", "sourcing_", "scout_", "founder_"),
+        re.compile(r"\b(attio|crm|deal|pipeline|founder|founders|portfolio|investor|round|valuation|cap\s+table|dilution|memo|term\s+sheet|data\s+room|sourcing|startups?|outreach|cohort|yc|combinator|surge|emergent|antler|fellowship|harmonic|scout|github|arxiv|huggingface|show\s+hn|form\s+d|stealth|breakout|thesis|market\s+map|dossier|builder|enrich|waterfall|liquidation|preference|saas|nrr|grr|churn|burn\s+multiple|magic\s+number|rule\s+of\s+40|ltv|cac|payback|arr|moic|irr|tvpi|dpi|rvpi|fund\s+return|lp\s+update|revisit|friday\s+review)\b", re.I),
     ),
     "places": (
         ("places_",),

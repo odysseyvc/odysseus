@@ -31,6 +31,7 @@ def build_sota_registry(
     a2a: Any = None,
     places: Any = None,
     sourcing: Any = None,
+    founder_graph: Any = None,
     reflexion: Any = None,
     clarify_broker: Any = None,
     workspace: Any = None,
@@ -251,6 +252,9 @@ def build_sota_registry(
 
     if sourcing is not None:
         sourcing.register_into(reg, tainted_fn=tainted_fn)
+
+    if founder_graph is not None:
+        founder_graph.register_into(reg, tainted_fn=tainted_fn)
 
     if reflexion is not None:
         reflexion.register_into(reg)

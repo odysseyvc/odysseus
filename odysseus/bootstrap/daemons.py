@@ -216,6 +216,8 @@ async def start_daemons(
         conversation.sourcing = eng.sourcing_engine
         if re.fullmatch(r"\d\d:\d\d", settings.sourcing_at):
             me.tasks.append(asyncio.create_task(eng.sourcing_engine.run_forever(notify)))
+    if getattr(eng, "founder_graph", None) is not None:
+        me.tasks.append(asyncio.create_task(eng.founder_graph.run_forever(notify)))
     if briefer is not None:
         me.tasks.append(asyncio.create_task(briefer.run_forever()))
     if conn.reading_on and host and settings.reading_repo and settings.reading_token and re.fullmatch(r"\d\d:\d\d", settings.review_at):

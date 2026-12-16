@@ -34,6 +34,7 @@ class EnginesBundle:
     a2a_hub: Any = None
     places_engine: Any = None
     sourcing_engine: Any = None
+    founder_graph: Any = None
     clarify_broker: Any = None
     unified_db: Any = None
     memory_consolidator: Any = None
@@ -361,6 +362,18 @@ def build_engines(
         me.closers.append(eng.sourcing_engine.close)
         eng.instructions_extra += "\n\n" + sourcing_mod.PROMPT
 
+        from .. import founder_graph as founder_graph_mod
+
+        eng.founder_graph = founder_graph_mod.FounderIntelligenceGraph(
+            unified_db, str(settings.owner_id), journal,
+            knowledge=eng.knowledge_graph,
+            exa=getattr(shared, "exa", None),
+            attio=conn.attio,
+            second_call=shared.second_call,
+            now=now,
+        )
+        eng.instructions_extra += "\n\n" + founder_graph_mod.PROMPT
+
     from ..kernel.clarify import ClarifyBroker
     from ..kernel.code_mode import CodeModeBridge
     from ..kernel.core_capabilities import build_sota_registry
@@ -390,7 +403,7 @@ def build_engines(
         me.closers.append(eng.event_bus.attach(shared.door))
     eng.prefetcher = SpeculativePrefetcher(
         unified_db, str(settings.owner_id),
-        people_graph=eng.people_graph, goals=eng.goals,
+        people_graph=eng.people_graph, goals=eng.goals, founder_graph=eng.founder_graph,
     )
     eng.clarify_broker = ClarifyBroker()
     from ..artifacts import ArtifactStudio
@@ -405,9 +418,9 @@ def build_engines(
         native_browser=eng.native_browser, swarm=eng.subagent_swarm, knowledge=eng.knowledge_graph,
         canvas_sink=(lambda title, html: web_app_box["web"].chat().canvas(title, html)) if (host and settings.web_token) else None,
         bundles=eng.action_bundles, anticipation=eng.anticipation_engine, evolution=eng.evolution_engine,
-        a2a=eng.a2a_hub, places=eng.places_engine, sourcing=eng.sourcing_engine, reflexion=eng.reflexion_store,
-        clarify_broker=eng.clarify_broker, workspace=eng.workspace, artifacts=eng.artifact_studio,
-        tainted_fn=lambda text: _after_reading(conn.gate.taint, text),
+        a2a=eng.a2a_hub, places=eng.places_engine, sourcing=eng.sourcing_engine, founder_graph=eng.founder_graph,
+        reflexion=eng.reflexion_store, clarify_broker=eng.clarify_broker, workspace=eng.workspace,
+        artifacts=eng.artifact_studio, tainted_fn=lambda text: _after_reading(conn.gate.taint, text),
     )
     reg_handlers = {spec.name: spec.handler for spec in sota_registry.all()}
 

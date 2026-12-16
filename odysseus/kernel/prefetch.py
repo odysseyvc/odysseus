@@ -49,12 +49,14 @@ class SpeculativePrefetcher:
         *,
         people_graph: Any = None,
         goals: Any = None,
+        founder_graph: Any = None,
         max_chars: int = 1200,
     ):
         self._db = db
         self._tid = str(tenant_id)
         self._people = people_graph
         self._goals = goals
+        self._founder_graph = founder_graph
         self._max_chars = max(300, int(max_chars))
 
     @staticmethod
@@ -130,20 +132,27 @@ class SpeculativePrefetcher:
                     out.append(f"- [{g.get('id', '')}] {title} ({st})")
             return out
 
+        async def _load_founders() -> list[str]:
+            if self._founder_graph is None or not hasattr(self._founder_graph, "prefetch_matches") or not names:
+                return []
+            return await asyncio.to_thread(self._founder_graph.prefetch_matches, names, limit=3)
+
         timed_out = False
         brief = ""
         mem_rows: list[dict[str, Any]] = []
         people_notes: list[str] = []
         goal_lines: list[str] = []
+        founder_notes: list[str] = []
 
         tasks = [
             asyncio.create_task(_load_brief()),
             asyncio.create_task(_load_memories()),
             asyncio.create_task(_load_people()),
             asyncio.create_task(_load_goals()),
+            asyncio.create_task(_load_founders()),
         ]
         try:
-            brief, mem_rows, people_notes, goal_lines = await asyncio.wait_for(
+            brief, mem_rows, people_notes, goal_lines, founder_notes = await asyncio.wait_for(
                 asyncio.gather(*tasks),
                 timeout=max(0.01, float(timeout_ms) / 1000.0),
             )
@@ -159,6 +168,9 @@ class SpeculativePrefetcher:
         if brief:
             sections.append("LIVE BRIEF:\n" + brief[:520])
             sources.append("brief")
+        if founder_notes:
+            sections.append("FOUNDERS MENTIONED:\n" + "\n".join(f"- {fn}" for fn in founder_notes))
+            sources.append("founders")
         if mem_rows:
             lines = [f"- ({m.get('kind', 'fact')}) {str(m.get('text', ''))[:160]}" for m in mem_rows]
             sections.append("RELEVANT MEMORIES:\n" + "\n".join(lines))
