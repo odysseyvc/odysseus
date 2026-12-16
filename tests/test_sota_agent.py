@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -124,7 +125,8 @@ async def test_memory_consolidator_and_speculative_prefetch(tmp_path: Path):
 async def test_event_bus_noise_filter_webhook_and_proactive(tmp_path: Path):
     db = UnifiedDB(tmp_path / "eb.db")
     j = Journal(tmp_path / "je.jsonl")
-    ant = AnticipationEngine(db, "1", j)
+    fixed_now = lambda: datetime(2026, 12, 16, 14, 0, 0)
+    ant = AnticipationEngine(db, "1", j, now=fixed_now)
     pd = ProactiveDaemon(db, "1", ant, j)
     bus = EventBus(db, "1", j, secret_token="push-secret-123")
 
