@@ -622,7 +622,7 @@ def test_watcher_and_mailbox_hooks_wake_waiting_goals(tmp_path: Path):
 def test_concierge_playbooks_valid_and_loaded_alongside_vc_playbooks(tmp_path: Path):
     from odysseus.skills import CONCIERGE_PLAYBOOKS, PLAYBOOKS, SkillStore, check, parse
 
-    expected = {"bill-negotiation", "restaurant-booking", "subscription-audit", "travel-planner"}
+    expected = {"artifact-studio", "bill-negotiation", "restaurant-booking", "subscription-audit", "travel-planner"}
     found = set()
     for folder in sorted(CONCIERGE_PLAYBOOKS.iterdir()):
         if not folder.is_dir():

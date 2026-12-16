@@ -44,6 +44,7 @@ class EnginesBundle:
     code_mode_bridge: Any = None
     verifier: Any = None
     vault: Any = None
+    artifact_studio: Any = None
     instructions_extra: str = ""
 
 
@@ -392,6 +393,12 @@ def build_engines(
         people_graph=eng.people_graph, goals=eng.goals,
     )
     eng.clarify_broker = ClarifyBroker()
+    from ..artifacts import ArtifactStudio
+    eng.artifact_studio = ArtifactStudio(
+        shelf=conn.shelf,
+        send_file=lambda entry: deliver(conn.shelf, entry, conn.files_go_to()),
+        journal=journal,
+    )
     sota_registry = build_sota_registry(
         goals=eng.goals, toolsmith=eng.toolsmith, models=eng.model_router, imagine=eng.studio,
         phone=eng.phone_concierge, finance=eng.finance_desk, companion=eng.companion_bridge,
@@ -399,7 +406,7 @@ def build_engines(
         canvas_sink=(lambda title, html: web_app_box["web"].chat().canvas(title, html)) if (host and settings.web_token) else None,
         bundles=eng.action_bundles, anticipation=eng.anticipation_engine, evolution=eng.evolution_engine,
         a2a=eng.a2a_hub, places=eng.places_engine, sourcing=eng.sourcing_engine, reflexion=eng.reflexion_store,
-        clarify_broker=eng.clarify_broker, workspace=eng.workspace,
+        clarify_broker=eng.clarify_broker, workspace=eng.workspace, artifacts=eng.artifact_studio,
         tainted_fn=lambda text: _after_reading(conn.gate.taint, text),
     )
     reg_handlers = {spec.name: spec.handler for spec in sota_registry.all()}

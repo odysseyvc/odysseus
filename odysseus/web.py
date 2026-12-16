@@ -188,11 +188,13 @@ def searches(args: dict[str, Any]) -> list[tuple[str, str]]:
 
 
 class Web:
-    def __init__(self, exa: Any, journal: Journal, taint: Any = None, research_usd: float = RESEARCH_USD, room: Any = None):
+    def __init__(self, exa: Any, journal: Journal, taint: Any = None, research_usd: float = RESEARCH_USD, room: Any = None,
+                 api_health: Any = None):
         """`room` gives the dollars left of the day when called, for an owner who has set a figure for a day; without
         it, and with no such figure, no run is refused for money."""
         self._exa, self._journal, self._taint, self._usd = exa, journal, taint, max(1.0, float(research_usd))
         self._room = room
+        self.api_health = api_health
         self._pool: Any = None      # threads for many searches at once, made when first needed
         self._per_s = MANY_PER_S
         self._memo = SearchMemo()
@@ -256,7 +258,12 @@ class Web:
                     # Stored copies of pages are a paid part of the service, and whether to pay is the owner's decision.
                     return _err("Reading a page as it was at a past date is not switched on for this assistant. Read the page as it is "
                                 "now (leave out `as_of`), and tell the owner that the past version is not available.")
+                notice = self.api_health.report_error("exa", e) if self.api_health is not None else None
+                if notice:
+                    return _err(notice)
                 return _err(f"The pages could not be fetched ({type(e).__name__}). Nothing was read.")
+            if self.api_health is not None:
+                self.api_health.report_ok("exa")
             pages = {str(getattr(r, "url", "")): r for r in getattr(got, "results", None) or []}
             states = {str(getattr(s, "id", "") or (s.get("id") if isinstance(s, dict) else "")):
                       str(getattr(s, "status", "") or (s.get("status") if isinstance(s, dict) else "")) for s in getattr(got, "statuses", None) or []}
@@ -312,6 +319,10 @@ class Web:
                 except asyncio.TimeoutError:
                     return None, "no answer in time"
                 except Exception as e:
+                    if self.api_health is not None:
+                        notice = self.api_health.report_error("exa", e)
+                        if notice:
+                            return None, notice
                     why = "too many at once" if "429" in str(e) else type(e).__name__
                     if "429" not in str(e):
                         return None, why
@@ -391,7 +402,12 @@ class Web:
                     pass
             self._journal.write("tool", name="research", ok=False, error=type(e).__name__, depth=depth, seconds=round(time.monotonic() - began, 1),
                                 **({"cost_usd": round(cost, 5)} if cost else {}))
+            notice = self.api_health.report_error("exa", e) if self.api_health is not None else None
+            if notice:
+                return _err(notice)
             return _err(f"The research did not finish ({type(e).__name__}). Nothing came back; say so, or do it with searches.")
+        if self.api_health is not None:
+            self.api_health.report_ok("exa")
         cost = float(getattr(getattr(done, "cost_dollars", None), "total", 0.0) or 0.0)
         status = str(getattr(done, "status", ""))
         self._journal.write("tool", name="research", ok=status == "completed", status=status, stop=str(getattr(done, "stop_reason", "") or ""),

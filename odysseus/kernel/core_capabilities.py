@@ -34,6 +34,7 @@ def build_sota_registry(
     reflexion: Any = None,
     clarify_broker: Any = None,
     workspace: Any = None,
+    artifacts: Any = None,
     group_firewall: tuple[Any, int] | None = None,
     tainted_fn: Any = None,
 ) -> CapabilityRegistry:
@@ -263,6 +264,29 @@ def build_sota_registry(
 
     if workspace is not None:
         workspace.register_capabilities(reg)
+
+    if artifacts is not None:
+        ah = artifacts.handlers()
+        reg.register(CapabilitySpec(
+            name="render_pdf", description=artifacts.SCHEMAS["render_pdf"][0],
+            schema=artifacts.SCHEMAS["render_pdf"][1], handler=ah["render_pdf"],
+            risk=CHANGE, decide=ALLOW,
+        ))
+        reg.register(CapabilitySpec(
+            name="build_deck", description=artifacts.SCHEMAS["build_deck"][0],
+            schema=artifacts.SCHEMAS["build_deck"][1], handler=ah["build_deck"],
+            risk=CHANGE, decide=ALLOW,
+        ))
+        reg.register(CapabilitySpec(
+            name="edit_artifact", description=artifacts.SCHEMAS["edit_artifact"][0],
+            schema=artifacts.SCHEMAS["edit_artifact"][1], handler=ah["edit_artifact"],
+            risk=CHANGE, decide=ALLOW,
+        ))
+        reg.register(CapabilitySpec(
+            name="inspect_artifact", description=artifacts.SCHEMAS["inspect_artifact"][0],
+            schema=artifacts.SCHEMAS["inspect_artifact"][1], handler=ah["inspect_artifact"],
+            risk=READ,
+        ))
 
     reg.audit()
     return reg

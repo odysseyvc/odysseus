@@ -85,7 +85,8 @@ class Shelf:
 
     # --- keeping -------------------------------------------------------------------------------------------------
     def add(self, data: bytes | None, name: str, mime: str | None, size: int = 0, said: str = "", text: str = "",
-            handle: str = "", kind: str = "document", source: str = "chat", origin: str = "") -> dict[str, Any] | None:
+            handle: str = "", kind: str = "document", source: str = "chat", origin: str = "",
+            *, parent_id: str = "", version: int = 0) -> dict[str, Any] | None:
         """Keep a file that has just arrived. Returns its entry, or None if there is nothing to keep (no bytes and no handle)."""
         if not data and not handle:
             return None
@@ -99,9 +100,13 @@ class Shelf:
             old["origin"] = origin[:300] or old.get("origin", "")
             self._write(entries)
             return old
+        if parent_id and not version:
+            parent = next((e for e in entries if e["id"] == parent_id), None)
+            version = (int(parent.get("version") or 1) + 1) if parent is not None else 2
         entry = {"id": secrets.token_hex(3), "name": (name or "file")[:120], "mime": mime or "", "size": len(data) if data else int(size or 0),
                  "at": self._now().isoformat(timespec="seconds"), "said": (said or "").strip()[:500], "text": " ".join((text or "").split())[:TEXT_KEPT],
-                 "handle": handle, "kind": kind, "source": source, "origin": " ".join((origin or "").split())[:300], "sha256": digest, "kept": False}
+                 "handle": handle, "kind": kind, "source": source, "origin": " ".join((origin or "").split())[:300], "sha256": digest, "kept": False,
+                 **({"parent_id": parent_id} if parent_id else {}), **({"version": int(version)} if version else {})}
         while any(e["id"] == entry["id"] for e in entries):
             entry["id"] = secrets.token_hex(3)
         if data and sum(int(e.get("size") or 0) for e in entries if e.get("kept")) + len(data) <= self._max:
@@ -194,7 +199,8 @@ class Shelf:
     def line(e: dict[str, Any], opening: bool = False) -> str:
         size = int(e.get("size") or 0)
         human = f"{size / 1048576:.1f} MB" if size >= 1048576 else f"{max(1, size // 1024)} KB"
-        out = f"[{e['id']}] {e.get('name', 'file')}, {human}, sent {str(e.get('at', ''))[:16].replace('T', ' ')}"
+        ver = f" v{e['version']}" if e.get("version") else ""
+        out = f"[{e['id']}] {e.get('name', 'file')}{ver}, {human}, sent {str(e.get('at', ''))[:16].replace('T', ' ')}"
         if e.get("template"):
             out += f", the template for {'decks' if e['template'] == 'deck' else 'documents'}"
         if e.get("said"):
@@ -232,6 +238,11 @@ async def deliver(shelf: Shelf, entry: dict[str, Any], chat: Any) -> str:
     data = shelf.data(entry)
     if data is None:
         return f"I have the record of {entry.get('name', 'that file')} but not the file itself any more."
+    try:
+        from .artifacts import optimize_for_delivery
+        data, _ = optimize_for_delivery(entry.get("name", "file"), data)
+    except Exception:
+        pass
     try:
         await chat.send_file(entry.get("name", "file"), data=data, kind="document", caption=caption)
     except Exception as e:

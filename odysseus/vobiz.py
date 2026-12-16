@@ -55,9 +55,10 @@ class VobizChat:
     """The owner's WhatsApp thread on the Vobiz number, as conversation.py sees it."""
 
     def __init__(self, http: Http, url: str, channel_id: str, to: str, journal: Journal, typed: TypedAnswers,
-                 *, meta_http: Http | None = None, line_id: str = ""):
+                 *, meta_http: Http | None = None, line_id: str = "", api_health: Any = None):
         self._http, self._url, self._channel, self._to, self._journal, self._typed = http, url, channel_id, to, journal, typed
         self._meta_http, self._line_id = meta_http, line_id
+        self.api_health = api_health
         self.heard_id = ""
         self.who = ""       # the sender's name as WhatsApp gives it; used only when someone joins (people.py)
         self.channel = "whatsapp"
@@ -105,19 +106,27 @@ class VobizChat:
             },
         )
         if status < 300:
+            if self.api_health is not None:
+                self.api_health.report_ok("meta_whatsapp")
             self._journal.write("wa_out", route=self.route, type="reaction", chars=len(emoji), id=sent_id(data))
             return True
         detail = json.dumps(data)[:300] if not isinstance(data, (bytes, str)) else str(data)[:300]
+        if self.api_health is not None:
+            self.api_health.report_error("meta_whatsapp", detail, status_code=status)
         self._journal.write("error", where="vobiz.react", status=status, message=detail)
         return False
 
     async def _post(self, body: dict[str, Any], again: bool = True) -> None:
         status, data = await self._http("POST", self._url, {"channel_id": self._channel, "to": "+" + self._to, **body})
         if status < 300:
+            if self.api_health is not None:
+                self.api_health.report_ok("vobiz")
             self._journal.write("wa_out", route=self.route, type=str(body.get("type", ""))[:20], chars=size_of(body), id=sent_id(data))
             return
         error = data.get("error") if isinstance(data, dict) else data
         said = json.dumps(error) if isinstance(error, dict) else str(error)
+        if self.api_health is not None:
+            self.api_health.report_error("vobiz", said, status_code=status)
         # WhatsApp lets a business write freely only for a day after the person last wrote. After that, the one thing
         # that may be sent is a message approved in advance (a template), and sending one opens the day again. So a
         # reminder to someone who has been silent is sent as the approved line, carrying the first words of what is to
@@ -179,11 +188,12 @@ class Vobiz(WhatsApp):
     route = "vobiz"
 
     def __init__(self, conversation: Conversation, journal: Journal, http: Http, *, auth_id: str, channel_id: str, number: str,
-                 owner_number: str, secret: str, owner_id: int, meta_http: Http | None = None, **more: Any):
+                 owner_number: str, secret: str, owner_id: int, meta_http: Http | None = None, api_health: Any = None, **more: Any):
         super().__init__(conversation, journal, http, phone_id="", owner_number=owner_number, app_secret=secret, verify_token="",
                          owner_id=owner_id, **more)
         self._base, self._channel, self._number = base(auth_id), channel_id, digits(number)
         self._meta_http = meta_http
+        self.api_health = api_health
         self._wait_s = float(getattr(getattr(conversation, "_gate", None), "_timeout_s", WAIT_S) or WAIT_S)
         self._typed = TypedAnswers(self._clock, wait_s=self._wait_s)
         self.template, self.template_lang = "", "en"     # set by the program from the owner's settings (ODYSSEUS_WA_TEMPLATE)
@@ -204,6 +214,7 @@ class Vobiz(WhatsApp):
             self._typed_by[to],
             meta_http=self._meta_http,
             line_id=self._line_id,
+            api_health=self.api_health,
         )
         chat.template, chat.template_lang = self.template, self.template_lang
         return chat

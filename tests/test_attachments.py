@@ -103,8 +103,11 @@ async def test_a_file_that_cannot_be_fetched_or_is_not_a_kind_we_read_is_said_pl
     x = rig(tmp_path, fail="the file is larger than 20 MB")
     out = await x.run({"message_id": "m9", "name": "Corvid Freight deck.pdf"})
     assert out["is_error"] and "could not be read: the file is larger than 20 MB" in out["content"][0]["text"]
-    sheet = await rig(tmp_path / "s").run({"message_id": "m9", "name": "Cap table.xlsx"})
-    assert sheet["is_error"] and "can't read this kind of file" in sheet["content"][0]["text"]
+    xlsx = await rig(tmp_path / "s").run({"message_id": "m9", "name": "Cap table.xlsx"})
+    assert not xlsx.get("is_error"), "spreadsheets are now read cleanly"
+    zip_msg = {**WITH_DECK, "attachmentList": [{"attachmentId": "att-3", "filename": "archive.zip", "mimeType": "application/zip"}]}
+    zipped = await rig(tmp_path / "z", message=zip_msg).run({"message_id": "m9", "name": "archive.zip"})
+    assert zipped["is_error"] and "can't read this kind of file" in zipped["content"][0]["text"]
     unhanded = await rig(tmp_path / "u", handed=False).run({"message_id": "m9", "name": "Corvid Freight deck.pdf"})
     assert "did not hand the attachment over" in unhanded["content"][0]["text"]
     bare = Apps(Backend(), Journal(tmp_path / "b.jsonl"), lambda: NOW)

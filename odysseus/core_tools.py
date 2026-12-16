@@ -226,11 +226,12 @@ def build_memory_and_search(
     vouch: Any,
     tool_fn: Any = None,
     fast_search: Any = None,
+    api_health: Any = None,
 ) -> tuple[Any, Any, list[Any]]:
     """Build web_search, recall, and interactive memory tools."""
     t = tool_fn or tool
     m = make_memory_handlers(memory, journal, None if read_only else history, getattr(gate, "taint", None))
-    search_handler = make_search_handler(spec, journal, fast_search=fast_search)
+    search_handler = make_search_handler(spec, journal, fast_search=fast_search, api_health=api_health)
     if gate is not None:
         taint = getattr(gate, "taint", None)
         if taint is not None:

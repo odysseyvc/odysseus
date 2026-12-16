@@ -233,6 +233,7 @@ class Conversation:
         self.onboarding: Any = None     # Life Sweep, Trust Ladder & /meet/<handle> (onboarding.py); set by the program
         self.morning: Any = None        # 8am WhatsApp Morning Brief engine (morning.py); set by the program
         self.proactive: Any = None      # Live Proactive Chief-of-Staff daemon (proactive.py); set by the program
+        self.api_health: Any = None     # Unified API key & credit watchdog (api_health.py); set by the program
         self.sourcing: Any = None       # daily startup sourcing engine (sourcing.py); set by the program
         self.people_graph: Any = None   # Auto People Graph indexer (people_graph.py); set by the program
         self.reflexion: Any = None      # Episodic Reflexion loop (kernel/reflexion.py); set by the program

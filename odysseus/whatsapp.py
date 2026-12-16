@@ -113,8 +113,10 @@ def signature_ok(app_secret: str, raw: bytes, header: str) -> bool:
 class WhatsAppChat:
     """The owner's WhatsApp thread, as conversation.py sees it."""
 
-    def __init__(self, http: Http, phone_id: str, to: str, journal: Journal, *, template: str = "", template_lang: str = "en"):
+    def __init__(self, http: Http, phone_id: str, to: str, journal: Journal, *, template: str = "", template_lang: str = "en",
+                 api_health: Any = None):
         self._http, self._url, self._to, self._journal = http, f"{GRAPH}/{phone_id}/messages", to, journal
+        self.api_health = api_health
         self.who = ""       # the sender's name as WhatsApp gives it; used only when someone joins (people.py)
         self.channel = "whatsapp"
         self.route = "whatsapp"     # which of the two ways to WhatsApp this is, for the record of what came and went
@@ -151,9 +153,13 @@ class WhatsAppChat:
     async def _post(self, body: dict[str, Any], again: bool = True) -> None:
         status, data = await self._http("POST", self._url, {"messaging_product": "whatsapp", "recipient_type": "individual", "to": self._to, **body})
         if status < 300:
+            if self.api_health is not None:
+                self.api_health.report_ok("meta_whatsapp")
             self._journal.write("wa_out", route=self.route, type=str(body.get("type", ""))[:20], chars=size_of(body), id=sent_id(data))
             return
         detail = json.dumps(data)[:300] if not isinstance(data, (bytes, str)) else str(data)[:300]
+        if self.api_health is not None:
+            self.api_health.report_error("meta_whatsapp", detail, status_code=status)
         low = detail.lower()
         window_closed = any(tok in low for tok in ("131047", "re-engagement", "24 hour", "outside the allowed window"))
         if again and self.template and body.get("type") != "template" and window_closed:
@@ -277,8 +283,10 @@ class WhatsApp:
 
     def __init__(self, conversation: Conversation, journal: Journal, http: Http, *, phone_id: str, owner_number: str,
                  app_secret: str, verify_token: str, owner_id: int, clock: Callable[[], float] = time.time,
-                 ids_file: Any = None, groups: Callable[[], Any] | None = None, people: Callable[[], Any] | None = None):
+                 ids_file: Any = None, groups: Callable[[], Any] | None = None, people: Callable[[], Any] | None = None,
+                 api_health: Any = None):
         self._conv, self._journal, self._http = conversation, journal, http
+        self.api_health = api_health
         # Everyone who has an assistant here (people.py), once that exists; asked for at each delivery. With it, a person
         # the host invited is heard on this number too, each by their own assistant. Without it, only the owner is.
         self._people = people
@@ -319,6 +327,7 @@ class WhatsApp:
         return WhatsAppChat(
             self._http, self._phone_id, to or self._owner, self._journal,
             template=self.template, template_lang=self.template_lang,
+            api_health=self.api_health,
         )
 
     def _person(self, m: dict[str, Any]) -> tuple[int, str, Any] | None:

@@ -309,7 +309,7 @@ async def main() -> int:
                                settings.stripe_issuing_key, settings.privacy_api_key, settings.plaid_secret, settings.plaid_access_token,
                                settings.companion_token, settings.web_token, settings.github_token,
                                settings.serper_api_key, settings.brave_api_key, settings.deepgram_api_key, settings.groq_api_key,
-                               settings.steel_api_key, settings.browserbase_api_key),
+                               settings.steel_api_key, settings.browserbase_api_key, settings.reducto_api_key),
                       full_content=settings.langfuse_full_content)
     marks["tracing"] = round(time.monotonic() - _BEGAN, 1)
     second_call = anthropic_call(settings.anthropic_api_key)

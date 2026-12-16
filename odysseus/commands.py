@@ -346,9 +346,20 @@ async def dispatch_command(conv: Any, text: str, command: str, chat: Any) -> boo
         today = conv._now().date()
         spared = sum(1 for r in conv._journal.read() if r.get("kind") == "gate" and r.get("verdict") == "authorised"
                      and datetime.fromtimestamp(r.get("ts") or 0).date() == today)
-        await chat.send(f"{state.capitalize()}."
-                        + (f" Today I did {spared} thing{'s' if spared != 1 else ''} without asking first, because you had named "
-                           f"{'them' if spared != 1 else 'it'} or have a rule for {'them' if spared != 1 else 'it'}." if spared else ""))
+        health_note = conv.api_health.format_status() if getattr(conv, "api_health", None) is not None else ""
+        await chat.send(
+            f"{state.capitalize()}."
+            + (f" Today I did {spared} thing{'s' if spared != 1 else ''} without asking first, because you had named "
+               f"{'them' if spared != 1 else 'it'} or have a rule for {'them' if spared != 1 else 'it'}." if spared else "")
+            + (f"\n\nAPI health:\n{health_note}" if health_note else "")
+        )
+        return True
+    if command == "/health":
+        conv._journal.write("command", name="/health")
+        if getattr(conv, "api_health", None) is None:
+            await chat.send("API health monitoring is not active here.")
+        else:
+            await chat.send(conv.api_health.format_status(include_healthy=True))
         return True
     if command == "/sweep":
         if conv.onboarding is None:

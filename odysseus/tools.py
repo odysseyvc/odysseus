@@ -134,6 +134,8 @@ class ToolServerConfig:
     workspace: Any = None
     group_firewall: tuple[Any, int] | None = None
     fast_search: Any = None
+    artifacts: Any = None
+    api_health: Any = None
     pack_bundles: tuple[Any, ...] = ()
     include_round_maths: bool = True
     include_vc_metrics: bool = False
@@ -401,7 +403,7 @@ def make_tool_server(spec: SearchSpec | None = None, journal: Journal | None = N
                      canvas_sink: Any = None, bundles: Any = None, anticipation: Any = None, evolution: Any = None,
                      a2a: Any = None, places: Any = None, sourcing: Any = None, reflexion: Any = None,
                      clarify_broker: Any = None, workspace: Any = None, group_firewall: tuple[Any, int] | None = None,
-                     fast_search: Any = None,
+                     fast_search: Any = None, artifacts: Any = None, api_health: Any = None,
                      pack_bundles: tuple[Any, ...] = (), include_round_maths: bool = True, include_vc_metrics: bool = False,
                      *, config: ToolServerConfig | None = None):
     """Build the full interactive MCP server or (`read_only`) the small unattended routine server."""
@@ -411,7 +413,8 @@ def make_tool_server(spec: SearchSpec | None = None, journal: Journal | None = N
 
     taint_readers = [r for r in (apps, attio, *services, own_files) if r is not None]
     search, recall, tools = build_memory_and_search(
-        spec, journal, memory, gate, history, read_only, taint_readers, vouch, tool_fn=tool, fast_search=fast_search,
+        spec, journal, memory, gate, history, read_only, taint_readers, vouch, tool_fn=tool,
+        fast_search=fast_search, api_health=api_health,
     )
 
     app_tools: dict[str, Any] = {}
@@ -567,7 +570,7 @@ def make_tool_server(spec: SearchSpec | None = None, journal: Journal | None = N
         tools += [tool("web_read", web_mod.SCHEMAS["web_read"][0], web_mod.SCHEMAS["web_read"][1])(read),
                   tool("web_search_many", web_mod.SCHEMAS["web_search_many"][0], web_mod.SCHEMAS["web_search_many"][1])(many),
                   tool("research", web_mod.SCHEMAS["research"][0], web_mod.SCHEMAS["research"][1])(research)]
-    if any(x is not None for x in (goals, toolsmith, models, imagine, phone, finance, companion, native_browser, swarm, knowledge, canvas_sink, bundles, anticipation, evolution, a2a, places, sourcing, reflexion, clarify_broker, workspace, group_firewall)):
+    if any(x is not None for x in (goals, toolsmith, models, imagine, phone, finance, companion, native_browser, swarm, knowledge, canvas_sink, bundles, anticipation, evolution, a2a, places, sourcing, reflexion, clarify_broker, workspace, artifacts, group_firewall)):
         from .kernel.core_capabilities import build_sota_registry
         taint_ref = getattr(gate, "taint", None) if gate is not None else None
         sota_reg = build_sota_registry(
@@ -576,7 +579,7 @@ def make_tool_server(spec: SearchSpec | None = None, journal: Journal | None = N
             native_browser=native_browser, swarm=swarm, knowledge=knowledge, canvas_sink=canvas_sink,
             bundles=bundles, anticipation=anticipation, evolution=evolution, a2a=a2a, places=places,
             sourcing=sourcing, reflexion=reflexion, clarify_broker=clarify_broker, workspace=workspace,
-            group_firewall=group_firewall,
+            artifacts=artifacts, group_firewall=group_firewall,
             tainted_fn=(lambda txt: _after_reading(taint_ref, txt)) if taint_ref is not None else None,
         )
         tools += sota_reg.bind(gate, register_rules=False)

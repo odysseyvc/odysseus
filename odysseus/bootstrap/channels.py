@@ -142,7 +142,7 @@ def build_channels(
             conversation, journal, http, phone_id=settings.whatsapp_phone_id, owner_number=settings.owner_whatsapp,
             app_secret=settings.whatsapp_app_secret, verify_token=settings.whatsapp_verify_token, owner_id=settings.owner_id,
             ids_file=settings.data_dir / "whatsapp.json", groups=lambda: getattr(shared, "groups", None),
-            people=lambda: getattr(shared, "house", None),
+            people=lambda: getattr(shared, "house", None), api_health=conn.api_health,
         )
         whatsapp.template, whatsapp.template_lang = settings.wa_template, settings.wa_template_lang
         me.closers.append(close_http)
@@ -165,7 +165,7 @@ def build_channels(
             conversation, journal, via, auth_id=settings.vobiz_auth_id, channel_id=settings.vobiz_channel_id,
             number=settings.vobiz_number, owner_number=settings.owner_whatsapp, secret=settings.vobiz_secret,
             owner_id=settings.owner_id, ids_file=settings.data_dir / "whatsapp.json",
-            people=lambda: getattr(shared, "house", None), meta_http=meta_http,
+            people=lambda: getattr(shared, "house", None), meta_http=meta_http, api_health=conn.api_health,
         )
         vobiz.template, vobiz.template_lang = settings.wa_template, settings.wa_template_lang
         me.closers += [attach_vobiz(vobiz, shared.door), close_via]

@@ -19,9 +19,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 NAME = "odysseus-documents"
 BASE = "code-interpreter-v1"            # the image sandbox.py used before; everything it had is still there
-APT = ["libreoffice-impress", "libreoffice-writer", "libreoffice-calc", "poppler-utils", "git", "fontconfig", "chromium",
+APT = ["libreoffice-impress", "libreoffice-writer", "libreoffice-calc", "poppler-utils", "ghostscript", "git", "fontconfig", "chromium",
        "fonts-liberation2", "fonts-crosextra-carlito", "fonts-crosextra-caladea", "fonts-inter", "fonts-noto-core"]
-PIP = ["python-pptx", "reportlab", "pypdf", "XlsxWriter", "markdown"]
+PIP = ["python-pptx", "python-docx", "openpyxl", "pdfplumber", "pymupdf", "reportlab", "pypdf", "XlsxWriter",
+       "matplotlib", "seaborn", "markdown", "weasyprint", "typst"]
 # Open-licensed typefaces that firms' decks and memos are often set in, from Google's public collection. A template that
 # names one of these is then drawn in it when the pages are looked at, and not in a stand-in. A list, to be added to.
 FONTS = ["archivo", "bebasneue", "bitter", "bricolagegrotesque", "cormorantgaramond", "crimsonpro", "dmsans", "dmserifdisplay", "dmseriftext",

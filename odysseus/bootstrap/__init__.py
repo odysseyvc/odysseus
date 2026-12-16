@@ -72,6 +72,7 @@ async def assemble_assistant(
         return Web(
             shared.exa, journal, conn.gate.taint,
             room=lambda: (conn.late["c"].day_wall() if "c" in conn.late else settings.daily_usd) - conn.ledger.spent_today(),
+            api_health=conn.api_health,
         )
 
     def tools_for_a_conversation(who: dict) -> Any:
@@ -91,9 +92,9 @@ async def assemble_assistant(
             canvas_sink=(lambda title, html: web_app_box["web"].chat().canvas(title, html)) if (host and settings.web_token) else None,
             bundles=eng.action_bundles, anticipation=eng.anticipation_engine, evolution=eng.evolution_engine,
             a2a=eng.a2a_hub, places=eng.places_engine, sourcing=eng.sourcing_engine, reflexion=eng.reflexion_store,
-            clarify_broker=eng.clarify_broker, workspace=eng.workspace,
+            clarify_broker=eng.clarify_broker, workspace=eng.workspace, artifacts=eng.artifact_studio,
             group_firewall=(group_firewall, settings.owner_id) if (firm and group_firewall is not None) else None,
-            fast_search=fast_search,
+            fast_search=fast_search, api_health=conn.api_health,
             pack_bundles=conn.pack_bundles,
             include_round_maths=conn.vc_on, include_vc_metrics=conn.vc_on,
         )
@@ -126,7 +127,7 @@ async def assemble_assistant(
                 system_prompt=sys_prompt, db=shared_db, tenant_id=str(settings.owner_id),
                 saas=eng.saas_control, tracing=shared.tracing, reflexion=eng.reflexion_store,
                 prefetcher=eng.prefetcher, slim_prompt=use_slim, durable=eng.durable_journal,
-                verifier=eng.verifier, **more,
+                verifier=eng.verifier, api_health=conn.api_health, **more,
             )
         else:
             who["agent"] = AgentRunner(settings, journal, tools_for_a_conversation(who), gate=conn.gate, system_prompt=instructions, **more)
@@ -190,6 +191,7 @@ async def assemble_assistant(
     conversation.workspace = eng.workspace
     conversation.group_firewall = eng.group_firewall_bridge
     conversation.rules = conn.rules
+    conversation.api_health = conn.api_health
 
     small_model = settings.fast_model or "claude-haiku-5-5"
 

@@ -211,6 +211,7 @@ class StatelessAgentRunner:
         slim_prompt: bool = False,
         durable: Any = None,
         verifier: Any = None,
+        api_health: Any = None,
         **_ignored: Any,
     ):
         self._s = settings
@@ -233,6 +234,7 @@ class StatelessAgentRunner:
         self._slim_prompt = bool(slim_prompt)
         self._durable = durable
         self._verifier = verifier
+        self.api_health = api_health
         self._run_lock = asyncio.Lock()
 
         # AgentRunner-compatible public attributes
@@ -881,6 +883,8 @@ class StatelessAgentRunner:
                     ))
                     try:
                         resp = await self._call_task
+                        if self.api_health is not None:
+                            self.api_health.report_ok("anthropic")
                     except asyncio.CancelledError as e:
                         gen.finish(level="ERROR", status_message=f"CancelledError: {str(e)[:200]}")
                         if self._stopped:
@@ -1135,6 +1139,8 @@ class StatelessAgentRunner:
             spent = round(sum(self._calls.values()), 5)
             self._journal.write("error", where="stateless.run", error=type(e).__name__, message=str(e)[:400])
             cls = classify_llm_error(0, str(e))
+            if self.api_health is not None and cls.reason in (FailoverReason.BILLING, FailoverReason.AUTH):
+                self.api_health.report_error("anthropic", str(e))
             err_detail = (
                 cls.reason.value
                 if cls.reason in (FailoverReason.BILLING, FailoverReason.AUTH, FailoverReason.RATE_LIMIT, FailoverReason.OVERLOADED)

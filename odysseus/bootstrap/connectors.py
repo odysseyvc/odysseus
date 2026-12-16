@@ -21,7 +21,7 @@ from ..mailbox import AgentMail, Mailbox
 from ..mailbox import MATERIAL as INBOX_MATERIAL
 from ..mcpapp import connected as connected_services
 from ..memory import MemoryStore
-from ..ocr import LocalFirstOcr, MistralOcr
+from ..ocr import LocalFirstOcr, MistralOcr, ReductoOcr
 from ..packs.reading import reading_enabled
 from ..packs.vc import vc_enabled
 from ..review import OUTGOING, make_escalator, make_judge, make_second_reader
@@ -84,6 +84,7 @@ class ConnectorsBundle:
     instructions: str
     vc_on: bool
     reading_on: bool
+    api_health: Any = None
     pack_bundles: tuple[Any, ...] = field(default_factory=tuple)
 
 
@@ -172,7 +173,8 @@ async def build_connectors(
         )
         if settings.browser_use_api_key else None
     )
-    cloud_ocr = MistralOcr(settings.mistral_api_key) if settings.mistral_api_key else None
+    mistral_ocr = MistralOcr(settings.mistral_api_key) if settings.mistral_api_key else None
+    cloud_ocr = ReductoOcr(settings.reducto_api_key, fallback=mistral_ocr) if settings.reducto_api_key else mistral_ocr
     ocr = LocalFirstOcr(cloud_ocr) if settings.local_ocr else cloud_ocr
     mistral_voice = MistralVoice(settings.mistral_api_key, settings.voice_model) if settings.mistral_api_key else None
     if settings.deepgram_api_key or settings.groq_api_key:
@@ -227,6 +229,35 @@ async def build_connectors(
     from ..people import wa_number
     on_wa = wa_number(settings.owner_id) if getattr(shared, "wa", None) is not None else ""
     own_chat = shared.wa.chat(on_wa) if on_wa else TelegramChat(bot, settings.owner_id)
+
+    api_health = getattr(shared, "api_health", None)
+    if api_health is None and host:
+        from ..kernel.api_health import ApiHealthMonitor
+
+        async def _health_send(text: str) -> None:
+            target = getattr(me, "notify", None) or own_chat
+            await target.send(text)
+
+        api_health = ApiHealthMonitor(
+            settings.data_dir / "api_health.json",
+            journal,
+            _health_send,
+            fallback_send=TelegramChat(bot, settings.owner_id).send,
+        )
+        shared.api_health = api_health
+    if api_health is not None:
+        if hasattr(second_call, "api_health"):
+            second_call.api_health = api_health
+        if browser is not None:
+            browser.api_health = api_health
+        if cloud_ocr is not None:
+            cloud_ocr.api_health = api_health
+        if mistral_ocr is not None:
+            mistral_ocr.api_health = api_health
+        if mistral_voice is not None:
+            mistral_voice.api_health = api_health
+        if voice is not None:
+            voice.api_health = api_health
 
     from ..lapsed import Direct
     sign_ins = Direct(settings.data_dir / "lapsed_direct.json", journal, own_chat.send)
@@ -323,7 +354,7 @@ async def build_connectors(
         from ..sandbox import CodeRunner
         code_runner = CodeRunner(
             machine, journal, ledger, lambda: late["c"].day_wall() if "c" in late else settings.daily_usd,
-            gate.taint, offline_backend=offline_machine,
+            gate.taint, offline_backend=offline_machine, api_health=api_health,
         )
 
         def look_in_on(job_id: str, minutes: int) -> None:
@@ -511,6 +542,6 @@ async def build_connectors(
         peer_tools=peer_tools, drafter=drafter, reviewer=reviewer,
         batches=batches, batch_rows=batch_rows, item_readers=item_readers,
         drive=drive, published=published, owed=owed, schedule=schedule,
-        instructions=instructions, vc_on=vc_on, reading_on=reading_on,
+        instructions=instructions, vc_on=vc_on, reading_on=reading_on, api_health=api_health,
         pack_bundles=tuple(pack_bundles),
     )

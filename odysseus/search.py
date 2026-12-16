@@ -38,7 +38,7 @@ class SearchSpec(Protocol):
     def format(self, result: Any) -> str: ...
 
 
-def make_search_handler(spec: SearchSpec, journal: Journal, *, fast_search: Any = None):
+def make_search_handler(spec: SearchSpec, journal: Journal, *, fast_search: Any = None, api_health: Any = None):
     async def web_search(args: dict[str, Any]) -> dict[str, Any]:
         query = str(args.get("query", "")).strip()
         objective = str(args.get("objective", "")).strip()
@@ -62,7 +62,12 @@ def make_search_handler(spec: SearchSpec, journal: Journal, *, fast_search: Any 
             text = spec.format(response)
         except (Exception, asyncio.TimeoutError) as e:  # bad arguments, network, quota, no answer: all go back to the model as a failed call
             journal.write("tool", name="web_search", query=query, ok=False, error=type(e).__name__)
+            notice = api_health.report_error("exa", e) if api_health is not None else None
+            if notice:
+                return {"content": [{"type": "text", "text": notice}], "is_error": True}
             return {"content": [{"type": "text", "text": f"Search failed: {type(e).__name__}"}], "is_error": True}
+        if api_health is not None:
+            api_health.report_ok("exa")
         count = len(getattr(response, "results", None) or [])
         # The search service states what each call cost. It is recorded, and the ledger counts it (journal.py).
         price = getattr(getattr(response, "cost_dollars", None), "total", None)

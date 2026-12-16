@@ -153,9 +153,10 @@ def file_text(view: View) -> str:
 class DeckViewer:
     def __init__(self, backend: Any, mail: Callable[[str], Awaitable[list[dict[str, Any]]]], address: Callable[[], Awaitable[str]],
                  journal: Journal, max_usd: float, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-                 clock: Callable[[], float] = time.time, mail_wait_s: float = MAIL_WAIT_S):
+                 clock: Callable[[], float] = time.time, mail_wait_s: float = MAIL_WAIT_S, api_health: Any = None):
         self._b, self._mail, self._address, self._journal, self._max = backend, mail, address, journal, max_usd
         self._sleep, self._clock, self._mail_wait = sleep, clock, mail_wait_s
+        self.api_health = api_health
 
     @staticmethod
     def _mark(text: str) -> tuple[str, str]:
@@ -216,6 +217,9 @@ class DeckViewer:
                 mark, body = self._mark(result.text)
         except Exception as e:
             self._journal.write("error", where="deckview.run", error=type(e).__name__, message=str(e)[:200])
+            notice = self.api_health.report_error("browser_use", e) if self.api_health is not None else None
+            if notice:
+                return done(View(False, notice), "api_health")
             broke = "402" in str(e) or "balance" in str(e).lower() or "credit" in str(e).lower()
             return done(View(False, "the browser service has no credit left, so nothing can be opened until credit is added to it" if broke
                              else f"the browser could not be run ({type(e).__name__})"), "no credit" if broke else "error")

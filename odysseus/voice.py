@@ -46,15 +46,24 @@ class VoiceBackend(Protocol):
 
 
 class MistralVoice:
-    def __init__(self, api_key: str, model: str = "voxtral-small-transcribe-3"):
+    def __init__(self, api_key: str, model: str = "voxtral-small-transcribe-3", *, api_health: Any = None):
         self._api_key, self._model, self._client = api_key, model, None
+        self.api_health = api_health
 
     def hear(self, data: bytes, filename: str, vocabulary: list[str]) -> str:
         if self._client is None:
             from mistralai.client import Mistral
             self._client = Mistral(api_key=self._api_key)
         extra = {"context_bias": vocabulary[:MAX_VOCABULARY]} if vocabulary else {}
-        result = self._client.audio.transcriptions.complete(model=self._model, file={"file_name": filename, "content": data}, **extra)
+        try:
+            result = self._client.audio.transcriptions.complete(model=self._model, file={"file_name": filename, "content": data}, **extra)
+        except Exception as e:
+            notice = self.api_health.report_error("mistral", e) if self.api_health is not None else None
+            if notice:
+                raise VoiceError(notice) from None
+            raise
+        if self.api_health is not None:
+            self.api_health.report_ok("mistral")
         return " ".join(str(getattr(result, "text", "") or "").split())
 
     speech_model, speech_voice = "voxtral-mini-tts-3-0", "gb_jane_neutral"
@@ -66,7 +75,11 @@ class MistralVoice:
         r = httpx.post(SPEECH_URL, headers={"Authorization": f"Bearer {self._api_key}"}, timeout=60,
                        json={"model": self.speech_model, "input": text, "voice_id": self.speech_voice, "response_format": "opus"})
         if r.status_code >= 400:
+            if self.api_health is not None:
+                self.api_health.report_error("mistral", r.text[:300], status_code=r.status_code)
             raise VoiceError(f"the speech service answered {r.status_code}")
+        if self.api_health is not None:
+            self.api_health.report_ok("mistral")
         return base64.b64decode(r.json().get("audio_data") or "")
 
 
@@ -85,12 +98,14 @@ class FastVoiceSTT:
         fallback: Any = None,
         http_client: Any = None,
         timeout_s: float = 20.0,
+        api_health: Any = None,
     ):
         self._deepgram_key = (deepgram_api_key or "").strip()
         self._groq_key = (groq_api_key or "").strip()
         self._fallback = fallback
         self._client = http_client
         self._timeout_s = max(1.0, float(timeout_s))
+        self.api_health = api_health
 
     def _http(self) -> Any:
         if self._client is None:
@@ -117,11 +132,15 @@ class FastVoiceSTT:
                     content=data,
                 )
                 if getattr(r, "status_code", 500) < 400:
+                    if self.api_health is not None:
+                        self.api_health.report_ok("deepgram")
                     channels = ((r.json() or {}).get("results") or {}).get("channels") or []
                     alts = (channels[0] or {}).get("alternatives") or [] if channels else []
                     txt = " ".join(str((alts[0] or {}).get("transcript") or "").split()) if alts else ""
                     if txt:
                         return txt
+                elif self.api_health is not None:
+                    self.api_health.report_error("deepgram", getattr(r, "text", "")[:300], status_code=getattr(r, "status_code", None))
             except Exception as exc:
                 last_err = exc
 
@@ -134,9 +153,13 @@ class FastVoiceSTT:
                     data={"model": "whisper-large-v3-turbo"},
                 )
                 if getattr(r, "status_code", 500) < 400:
+                    if self.api_health is not None:
+                        self.api_health.report_ok("groq")
                     txt = " ".join(str((r.json() or {}).get("text") or "").split())
                     if txt:
                         return txt
+                elif self.api_health is not None:
+                    self.api_health.report_error("groq", getattr(r, "text", "")[:300], status_code=getattr(r, "status_code", None))
             except Exception as exc:
                 last_err = exc
 

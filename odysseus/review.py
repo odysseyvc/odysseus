@@ -291,14 +291,22 @@ def anthropic_call(api_key: str) -> Call:
             await asyncio.to_thread(client)
         # These models think before they answer, and the thinking is counted against max_tokens: a limit sized for the
         # dozen tokens of the answer leaves none for it, and the reply comes back empty. Low effort keeps the thinking short.
-        msg = await client().messages.create(model=model, max_tokens=max_tokens, output_config={"effort": "low"}, system=system,
-                                           messages=[{"role": "user", "content": user}])
+        try:
+            msg = await client().messages.create(model=model, max_tokens=max_tokens, output_config={"effort": "low"}, system=system,
+                                               messages=[{"role": "user", "content": user}])
+        except Exception as e:
+            if getattr(call, "api_health", None) is not None:
+                call.api_health.report_error("anthropic", e)
+            raise
+        if getattr(call, "api_health", None) is not None:
+            call.api_health.report_ok("anthropic")
         if getattr(msg, "stop_reason", None) == "refusal":
             raise Refused()
         text = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
         u = msg.usage
         return text, {k: getattr(u, k, 0) or 0 for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")}
     call.warm = client
+    call.api_health = None
     return call
 
 

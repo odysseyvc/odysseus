@@ -13,16 +13,19 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from .artifacts import convert_to_pdf_local
 from .journal import Journal, Ledger
-from .ocr import (MAX_BYTES, MAX_CHARS, MAX_SEEN_BYTES, OcrBackend, OcrError, file_block, pages_text, part_note, pick_pages, resolve_type,
-                  shown_in_part, shown_whole)
+from .ocr import (DOCX_MIME, MAX_BYTES, MAX_CHARS, MAX_SEEN_BYTES, OcrBackend, OcrError, PDF, PPTX_MIME, file_block, pages_text,
+                  part_note, pick_pages, resolve_type, shown_in_part, shown_whole)
 
 FILE_TIMEOUT_S = 180     # how long the text-recognition service gets before the owner is told it failed
 
 
 class Reader:
-    def __init__(self, ocr: OcrBackend | None, pages: Any, journal: Journal, ledger: Ledger, daily_usd: float):
+    def __init__(self, ocr: OcrBackend | None, pages: Any, journal: Journal, ledger: Ledger, daily_usd: float,
+                 *, to_pdf: Any = None):
         self._ocr, self._pages, self._journal, self._ledger, self._daily_usd = ocr, pages, journal, ledger, daily_usd
+        self._to_pdf = to_pdf
 
     @property
     def ready(self) -> bool:
@@ -42,18 +45,22 @@ class Reader:
         except (Exception, asyncio.TimeoutError) as e:
             self._journal.write("file", name=name, ok=False, source=source, error=f"{type(e).__name__}: {str(e)[:200]}")
             raise OcrError("I could not read that file. The details are in the log.") from None
-        # The pages of a short PDF are looked at in a run of their own, and what they show comes back as text (pages.py).
-        # The file itself is never put into the conversation, where it would be carried forward with every later message.
+        # The pages of a short PDF (or converted PPTX/DOCX) are looked at in a run of their own, and what they show comes back as text.
         sights, chosen = None, ()
         if self._pages is not None:
             try:
-                if shown_whole(kind, len(data), result.pages):
-                    sights, _ = await self._pages(data, result.text[:MAX_CHARS])
+                visual_data, visual_kind = data, kind
+                if kind in (PPTX_MIME, DOCX_MIME):
+                    converted = await self._to_pdf(data, name) if self._to_pdf is not None else await asyncio.to_thread(convert_to_pdf_local, data, name)
+                    if converted:
+                        visual_data, visual_kind = converted, PDF
+                if shown_whole(visual_kind, len(visual_data), result.pages):
+                    sights, _ = await self._pages(visual_data, result.text[:MAX_CHARS])
                 else:
                     # A longer PDF: only the pages with pictures are looked at, picked by code from what text recognition
                     # returned. Looking at sixty pages to find the six with a chart would cost ten times as much.
-                    chosen = shown_in_part(kind, len(data), result)
-                    part = await asyncio.to_thread(pick_pages, data, chosen) if chosen else b""
+                    chosen = shown_in_part(visual_kind, len(visual_data), result)
+                    part = await asyncio.to_thread(pick_pages, visual_data, chosen) if chosen else b""
                     if part and len(part) <= MAX_SEEN_BYTES:
                         notes, _ = await self._pages(part, pages_text(result.text, chosen), numbers=chosen)
                         sights = part_note(chosen, result) + "\n" + (notes or "(Nothing beyond the text on the pages looked at.)")

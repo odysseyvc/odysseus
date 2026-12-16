@@ -541,8 +541,10 @@ def _day(ts: Any) -> str:
 class Browser:
     def __init__(self, backend: BrowserBackend, journal: Journal, task_usd: float, sites_file: Path | None = None, site_acts: Any = (),
                  rules: dict[str, dict[str, Any]] | None = None, wait_s: float = HANDOVER_WAIT_S, probe_every_s: float = PROBE_EVERY_S,
-                 clock: Callable[[], float] = time.time, sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep):
+                 clock: Callable[[], float] = time.time, sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+                 api_health: Any = None):
         self._b, self._journal, self._task_usd = backend, journal, task_usd
+        self.api_health = api_health
         self._pending: list[str] = []
         self._cost = 0.0
         self.taint = None      # set by add_rules; what a run reports is remembered there
@@ -848,10 +850,15 @@ class Browser:
                 said = result.text
         except Exception as e:
             self._journal.write("tool", name="browse", ok=False, signed_in=signed_in, error=f"{type(e).__name__}: {str(e)[:200]}")
+            notice = self.api_health.report_error("browser_use", e) if self.api_health is not None else None
+            if notice:
+                return {"content": [{"type": "text", "text": notice + " Tell the owner; do not retry."}], "is_error": True}
             if "402" in str(e) or "balance" in str(e).lower():
                 return {"content": [{"type": "text", "text": "The browser service has no credit left, so no browser run can start until the owner "
                                      "adds credit to it. Tell the owner exactly that; do not retry."}], "is_error": True}
             return {"content": [{"type": "text", "text": f"The browser run could not be started: {type(e).__name__}"}], "is_error": True}
+        if self.api_health is not None:
+            self.api_health.report_ok("browser_use")
         if not signed_in:
             self._cost += result.cost_usd
             self._journal.write("tool", name="browse", ok=result.status == "done", signed_in=False, status=result.status,

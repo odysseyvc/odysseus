@@ -178,6 +178,8 @@ async def start_daemons(
     if conn.connector is not None:
         from ..lapsed import Lapsed
         me.tasks.append(asyncio.create_task(Lapsed(conn.connector.expired, conn.connector.accounts, settings.data_dir / "lapsed.json", journal, conn.own_chat.send).run_forever()))
+    if host and getattr(conn, "api_health", None) is not None:
+        me.tasks.append(asyncio.create_task(conn.api_health.run_forever(settings)))
 
     if eng.code_mode_bridge is not None and eng.workspace is not None:
         try:

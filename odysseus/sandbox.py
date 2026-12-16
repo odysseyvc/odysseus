@@ -67,27 +67,91 @@ NOTE = ("(What follows was printed by code you wrote, run on a machine of your o
 MATERIAL = "the output of code run on a kept file"
 LOOK_S = 150                   # how long turning the made files into pictures may take, on top of the run
 LOOK_PAGES = 12                # pages of one file that are shown
-LOOK_BYTES = 900_000           # the largest picture that goes back to the model
+LOOK_BYTES = 1_600_000           # the largest picture that goes back to the model
 # Run on the machine after the model's code, in a trial. Fixed: the model does not write or see it. For each made file it
-# makes a PDF if the file is not one (LibreOffice), counts the pages, and lays the first pages out as one numbered picture.
+# recalculates spreadsheets (LibreOffice), runs deterministic layout/formula lints, makes a PDF if needed, counts pages,
+# and renders the first pages at 150 DPI as one numbered contact sheet.
 LOOK_CODE = r"""
 import json, os, shutil, subprocess
 from PIL import Image, ImageDraw
 OUT, TMP, MOST = %r, "/tmp/look", %d
-shutil.rmtree(TMP, ignore_errors=True); os.makedirs(TMP + "/pdf"); os.makedirs(TMP + "/png")
+shutil.rmtree(TMP, ignore_errors=True); os.makedirs(TMP + "/pdf"); os.makedirs(TMP + "/png"); os.makedirs(TMP + "/recalc")
 report = []
 for index, name in enumerate(sorted(n for n in os.listdir(OUT) if os.path.isfile(os.path.join(OUT, n)))[:%d]):
     path, ext = os.path.join(OUT, name), (name.rsplit(".", 1)[-1].lower() if "." in name else "")
-    item = {"name": name, "pages": 0, "sheet": "", "problem": "", "text": ""}
+    item = {"name": name, "pages": 0, "sheet": "", "problem": "", "text": "", "lint": []}
     report.append(item)
     try:
         shots = []
         if ext in ("png", "jpg", "jpeg", "gif", "webp"):
             shots, item["pages"] = [path], 1
         else:
-            pdf = path
+            src_path = path
+            if ext == "pptx":
+                try:
+                    from pptx import Presentation
+                    prs = Presentation(path)
+                    sw, sh = int(prs.slide_width or 12192000), int(prs.slide_height or 6858000)
+                    tol = 91440
+                    if not len(prs.slides):
+                        item["lint"].append("Presentation has 0 slides.")
+                    for si, sl in enumerate(prs.slides, 1):
+                        tboxes, has_vis = [], False
+                        for shp in sl.shapes:
+                            st = int(getattr(shp, "shape_type", 0) or 0)
+                            if st == 13 or getattr(shp, "has_table", False) or getattr(shp, "has_chart", False):
+                                has_vis = True
+                            bx = (int(getattr(shp, "left", 0) or 0), int(getattr(shp, "top", 0) or 0),
+                                  int(getattr(shp, "width", 0) or 0), int(getattr(shp, "height", 0) or 0))
+                            if bx[2] > 0 and bx[3] > 0 and (bx[2] * bx[3]) < (0.9 * sw * sh):
+                                if bx[0] < -tol or bx[1] < -tol or (bx[0] + bx[2]) > (sw + tol) or (bx[1] + bx[3]) > (sh + tol):
+                                    item["lint"].append(f"Slide {si}: shape overflows slide edge.")
+                            if getattr(shp, "has_text_frame", False):
+                                txt = " ".join((shp.text_frame.text or "").split())
+                                if txt:
+                                    low = txt.lower()
+                                    if any(ph in low for ph in ("click to add", "[tbd]", "lorem ipsum", "{{")):
+                                        item["lint"].append(f"Slide {si}: placeholder text remains.")
+                                    if (bx[2] * bx[3]) < (0.75 * sw * sh):
+                                        tboxes.append(bx)
+                                    if len(txt) > 20 and any(r.font.size is not None and r.font.size.pt < 10.0 for p in shp.text_frame.paragraphs for r in p.runs):
+                                        item["lint"].append(f"Slide {si}: body text smaller than 10pt.")
+                        if not tboxes and not has_vis:
+                            item["lint"].append(f"Slide {si}: slide appears empty.")
+                        for a in range(len(tboxes)):
+                            for b in range(a + 1, len(tboxes)):
+                                ax, ay, aw, ah = tboxes[a]; bx, by, bw, bh = tboxes[b]
+                                ix = max(0, min(ax + aw, bx + bw) - max(ax, bx)); iy = max(0, min(ay + ah, by + bh) - max(ay, by))
+                                if ix * iy > 0 and (ix * iy) / float(max(1, min(aw * ah, bw * bh))) > 0.15:
+                                    item["lint"].append(f"Slide {si}: overlapping text boxes.")
+                                    break
+                except Exception:
+                    pass
+            elif ext == "xlsx":
+                try:
+                    rc = subprocess.run(["soffice", "--headless", "--convert-to", "xlsx", "--outdir", TMP + "/recalc", path], capture_output=True, text=True, timeout=100)
+                    recalc = os.path.join(TMP, "recalc", name)
+                    if rc.returncode == 0 and os.path.exists(recalc):
+                        shutil.copyfile(recalc, path)
+                        src_path = path
+                    import openpyxl
+                    wb = openpyxl.load_workbook(src_path, data_only=True, read_only=True)
+                    errs = {"#REF!", "#DIV/0!", "#VALUE!", "#NAME?", "#N/A", "#NUM!"}
+                    for sn in wb.sheetnames:
+                        ws = wb[sn]
+                        for ri, row in enumerate(ws.iter_rows(values_only=True), 1):
+                            for ci, v in enumerate(row, 1):
+                                if v is not None and str(v).strip() in errs:
+                                    item["lint"].append(f"Sheet {sn} R{ri}C{ci}: {str(v).strip()}")
+                                    if len(item["lint"]) >= 10:
+                                        break
+                    wb.close()
+                except Exception:
+                    pass
+            item["lint"] = list(dict.fromkeys(item["lint"]))[:12]
+            pdf = src_path
             if ext in ("pptx", "docx", "xlsx", "ppt", "doc", "xls", "odp", "odt", "ods"):
-                done = subprocess.run(["soffice", "--headless", "--convert-to", "pdf", "--outdir", TMP + "/pdf", path], capture_output=True, text=True, timeout=100)
+                done = subprocess.run(["soffice", "--headless", "--convert-to", "pdf", "--outdir", TMP + "/pdf", src_path], capture_output=True, text=True, timeout=100)
                 pdf = os.path.join(TMP, "pdf", name.rsplit(".", 1)[0] + ".pdf")
                 if not os.path.exists(pdf):
                     item["problem"] = "it could not be opened to make pictures of it: " + (done.stderr or done.stdout or "no reason given")[-200:]
@@ -96,32 +160,37 @@ for index, name in enumerate(sorted(n for n in os.listdir(OUT) if os.path.isfile
                 item["problem"] = "no picture can be made of this kind of file"
                 continue
             from pypdf import PdfReader
-            item["pages"] = len(PdfReader(pdf).pages)
-            try:        # the words on the pages, for the second reader (pagecheck.py): the pictures are too small to read
+            rdr = PdfReader(pdf)
+            item["pages"] = len(rdr.pages)
+            if ext == "pdf":
+                for pi, pg in enumerate(rdr.pages, 1):
+                    if not (pg.extract_text() or "").strip() and not list(getattr(pg, "images", None) or ()):
+                        item["lint"].append(f"Page {pi}: blank page.")
+            try:        # the words on the pages, for the second reader (pagecheck.py)
                 item["text"] = subprocess.run(["pdftotext", "-layout", "-l", str(MOST), pdf, "-"], capture_output=True, text=True, timeout=30).stdout[:14000]
             except Exception:
                 pass
             prefix = os.path.join(TMP, "png", str(index))
-            subprocess.run(["pdftoppm", "-png", "-r", "45", "-l", str(MOST), pdf, prefix], capture_output=True, timeout=60)
+            subprocess.run(["pdftoppm", "-png", "-r", "150", "-l", str(MOST), pdf, prefix], capture_output=True, timeout=90)
             shots = sorted(os.path.join(TMP, "png", f) for f in os.listdir(TMP + "/png") if f.startswith(str(index) + "-"))
         if not shots:
             item["problem"] = "no pages came out"
             continue
         pages = [Image.open(s).convert("RGB") for s in shots]
         wide = pages[0].width >= pages[0].height
-        columns = min(len(pages), 3 if wide else 4)
-        cell_w = 480 if wide else 340
+        columns = min(len(pages), 2 if wide else 3)
+        cell_w = 760 if wide else 480
         thumbs = [p.resize((cell_w, max(1, round(p.height * cell_w / p.width)))) for p in pages]
-        cell_h, gap = max(t.height for t in thumbs), 10
+        cell_h, gap = max(t.height for t in thumbs), 12
         rows = -(-len(thumbs) // columns)
-        sheet = Image.new("RGB", (columns * (cell_w + gap) + gap, rows * (cell_h + gap + 14) + gap), (90, 90, 90))
+        sheet = Image.new("RGB", (columns * (cell_w + gap) + gap, rows * (cell_h + gap + 18) + gap), (90, 90, 90))
         draw = ImageDraw.Draw(sheet)
         for i, t in enumerate(thumbs):
-            x, y = gap + (i %% columns) * (cell_w + gap), gap + (i // columns) * (cell_h + gap + 14)
+            x, y = gap + (i %% columns) * (cell_w + gap), gap + (i // columns) * (cell_h + gap + 18)
             draw.text((x, y), str(i + 1), fill=(255, 255, 255))
-            sheet.paste(t, (x, y + 14))
+            sheet.paste(t, (x, y + 18))
         item["sheet"] = os.path.join(TMP, str(index) + ".jpg")
-        sheet.save(item["sheet"], "JPEG", quality=72)
+        sheet.save(item["sheet"], "JPEG", quality=82)
     except Exception as e:
         item["problem"] = "no picture could be made: " + type(e).__name__ + ": " + str(e)[:160]
 print("LOOK" + json.dumps(report))
@@ -786,6 +855,7 @@ class CodeRunner:
         taint: Any = None,
         *,
         offline_backend: Backend | None = None,
+        api_health: Any = None,
     ):
         # `daily_usd` is a number, or something to call for it. For the owner's own requests it is the day's wall, which is
         # several times what a day is expected to cost and which the owner can raise in words (conversation.day_wall).
@@ -793,6 +863,7 @@ class CodeRunner:
         # a spreadsheet was refused for "today's budget" in a chat that had just said it was carrying on.
         self._backend, self._journal, self._ledger, self._day, self._taint = backend, journal, ledger, daily_usd, taint
         self._offline_backend = offline_backend
+        self.api_health = api_health
         self.documents = bool(getattr(backend, "documents", False))      # can it make decks and PDFs, and show their pages
         self.lasting = bool(getattr(backend, "lasting", False))          # is it the person's own computer, which stays
         self.on_job: Any = None      # told (id, minutes) when a job is started in the background, so that it can be looked in on
@@ -857,7 +928,12 @@ class CodeRunner:
                 ran = await asyncio.wait_for(target.run(code, files, run_s, **({"look": True} if look else {})), run_s + 90 + (LOOK_S if look else 0))
             except (Exception, asyncio.TimeoutError) as e:
                 self._journal.write("tool", name="run_code", ok=False, error=type(e).__name__, message=str(e)[:200], files_in=len(files))
+                notice = self.api_health.report_error("e2b", e) if (self.api_health is not None and not use_offline) else None
+                if notice:
+                    return _result(notice, failed=True)
                 return _result(f"The code could not be run: {type(e).__name__}. Nothing was changed anywhere.", failed=True)
+            if self.api_health is not None and not use_offline:
+                self.api_health.report_ok("e2b")
             cost = round((ran.seconds + getattr(ran, 'idle', 0.0)) * USD_PER_S, 5)
             sent, problems = [], []
             if look:
@@ -1091,6 +1167,9 @@ class CodeRunner:
                 line += "; picture below" + (f", first {LOOK_PAGES} pages" if pages > LOOK_PAGES else "")
             else:
                 line += "; its picture was too large to show"
+            lint_items = i.get("lint") or []
+            if lint_items:
+                line += "\n  LINT WARNINGS: " + "; ".join(str(x) for x in lint_items[:8])
             lines.append(line)
         if lines:
             parts.append("Made:\n" + "\n".join(lines))
