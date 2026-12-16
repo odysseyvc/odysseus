@@ -142,6 +142,13 @@ def build_pdf_html(
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }}
+  @media screen {{
+    body {{
+      padding: 46px 52px;
+      max-width: 794px;
+      margin: 0 auto;
+    }}
+  }}
   .doc-header {{
     border-bottom: 2px solid {t['accent']};
     padding-bottom: 10px;

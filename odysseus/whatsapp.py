@@ -60,10 +60,12 @@ PICTURES = ("image/jpeg", "image/png")
 
 
 def file_kind(name: str, kind: str = "document") -> tuple[str, str]:
-    """What a file is sent as (image or document) and its type, from its name. A picture goes as a picture only when
-    it was asked for as one and WhatsApp shows that type; everything else goes as a document, which keeps its name."""
+    """What a file is sent as (image, audio, or document) and its type, from its name. A picture goes as a picture only
+    when it was asked for as one and WhatsApp shows that type; voice notes go as audio; everything else goes as a document."""
     import mimetypes
     mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+    if kind == "audio":
+        return "audio", ("audio/ogg" if str(name).lower().endswith(".ogg") else mime)
     return ("image" if kind == "photo" and mime in PICTURES else "document"), mime
 STALE_AFTER_S = 600       # a message older than this when it arrives is reported, not acted on
 OTHER_NOTE = "I can only read text, photos and documents on WhatsApp for now."

@@ -202,3 +202,69 @@ async def test_inline_error_surfacing_across_search_ocr_reducto_voice_and_sandbo
     res_code = await runner.handlers(None)["run_code"]({"code": "print(1)"})
     assert res_code["is_error"] and "E2B Code Sandbox" in res_code["content"][0]["text"]
     await mon.wait()
+
+
+async def test_x_mcpapp_402_reports_to_api_health_and_vobiz_channel_probe(tmp_path):
+    from odysseus.mcpapp import McpApp
+
+    sent = []
+    journal = Journal(tmp_path / "j.jsonl")
+
+    async def send(msg: str) -> None:
+        sent.append(msg)
+
+    mon = ApiHealthMonitor(tmp_path / "api_health.json", journal, send)
+
+    class _X402Backend:
+        async def list_tools(self):
+            return [{"name": "search_posts_recent", "description": "search", "inputs": {"type": "object"}, "labels": {"read_only_hint": True}}]
+
+        async def call(self, name, arguments):
+            raise RuntimeError('{"status":402,"detail":"credits depleted","title":"Payment Required"}')
+
+    xapp = McpApp("x", _X402Backend(), journal)
+    xapp.api_health = mon
+    h = xapp.handlers()
+    await h["x_find"]({})
+    err_res = await h["x_run"]({"tool": "search_posts_recent", "arguments": {"query": "robotics"}})
+    await mon.wait()
+    assert err_res.get("is_error") and "web_search" in err_res["content"][0]["text"]
+    assert any(svc == "x" and info.get("status") == "credits_exhausted" for svc, info in mon.degraded())
+    assert any("X (Twitter) API credits are exhausted" in m for m in sent)
+
+    # Probe checks Template endpoint when vobiz_channel_id is configured
+    seen_urls = []
+
+    class _Resp:
+        def __init__(self, status_code: int, data=None):
+            self.status_code, self._data, self.text = status_code, data or {}, "ok"
+
+        def json(self):
+            return self._data
+
+    class _Http:
+        async def post(self, url, headers=None, json=None):
+            return _Resp(200)
+
+        async def get(self, url, headers=None):
+            seen_urls.append(url)
+            return _Resp(200, {"items": []})
+
+    s = Settings(telegram_token="t", owner_id=1, anthropic_api_key="", exa_api_key="", vobiz_auth_id="MA99", vobiz_auth_token="vt", vobiz_channel_id="chan-99", data_dir=tmp_path)
+    out = await mon.probe_all(s, http_client=_Http())
+    assert out["vobiz"] == "ok" and seen_urls == ["https://api.vobiz.ai/api/v1/Account/MA99/WhatsApp/Channel/chan-99/Template/"]
+
+    # Scorecard computes WhatsApp delivery rate & error buckets cleanly
+    from odysseus.kernel.scorecard import compute_journal_scorecard, format_journal_scorecard, generate_regression_stubs
+    now = 1_800_000_000.0
+    rep = compute_journal_scorecard([
+        {"ts": now - 10, "kind": "wa_out", "route": "vobiz"},
+        {"ts": now - 9, "kind": "wa_status", "status": "delivered"},
+        {"ts": now - 8, "kind": "wa_status", "status": "failed", "code": 131047, "why": "window expired"},
+        {"ts": now - 7, "kind": "api_health_alert", "service": "x"},
+        {"ts": now - 6, "kind": "error", "where": "vobiz.send", "status": 400, "message": "refused"},
+    ], now_ts=now)
+    assert rep["wa_delivered"] == 1 and rep["wa_failed"] == 1 and rep["wa_delivery_rate_pct"] == 50.0 and rep["api_health_alerts"] == 1
+    formatted = format_journal_scorecard(rep, days=7)
+    assert "WhatsApp & Health" in formatted and "Error buckets" in formatted
+    assert "test_regression_" in generate_regression_stubs(rep)

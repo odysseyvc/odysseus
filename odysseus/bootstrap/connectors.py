@@ -258,6 +258,8 @@ async def build_connectors(
             mistral_voice.api_health = api_health
         if voice is not None:
             voice.api_health = api_health
+        for svc in services:
+            svc.api_health = api_health
 
     from ..lapsed import Direct
     sign_ins = Direct(settings.data_dir / "lapsed_direct.json", journal, own_chat.send)

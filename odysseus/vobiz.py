@@ -55,10 +55,16 @@ class VobizChat:
     """The owner's WhatsApp thread on the Vobiz number, as conversation.py sees it."""
 
     def __init__(self, http: Http, url: str, channel_id: str, to: str, journal: Journal, typed: TypedAnswers,
-                 *, meta_http: Http | None = None, line_id: str = "", api_health: Any = None):
+                 *, meta_http: Http | None = None, line_id: str = "", api_health: Any = None,
+                 discover_template: Callable[[], Awaitable[str]] | None = None,
+                 react_allowed: Callable[[], bool] | None = None,
+                 on_react_denied: Callable[[], None] | None = None):
         self._http, self._url, self._channel, self._to, self._journal, self._typed = http, url, channel_id, to, journal, typed
         self._meta_http, self._line_id = meta_http, line_id
         self.api_health = api_health
+        self._discover_template = discover_template
+        self._react_allowed = react_allowed
+        self._on_react_denied = on_react_denied
         self.heard_id = ""
         self.who = ""       # the sender's name as WhatsApp gives it; used only when someone joins (people.py)
         self.channel = "whatsapp"
@@ -70,14 +76,15 @@ class VobizChat:
     @property
     def can_react(self) -> bool:
         """Whether this chat has Meta Graph API credentials and message/line IDs needed for native reactions and typing."""
-        return bool(self.heard_id and self._meta_http is not None and self._line_id)
+        allowed = self._react_allowed() if self._react_allowed is not None else True
+        return bool(allowed and self.heard_id and self._meta_http is not None and self._line_id)
 
     async def mark_typing(self) -> None:
         """Send Meta's native read receipt + typing indicator when direct Meta Graph access is available."""
         if not self.can_react:
             return
         try:
-            await self._meta_http(
+            status, data = await self._meta_http(
                 "POST",
                 f"{GRAPH}/{self._line_id}/messages",
                 {
@@ -87,8 +94,19 @@ class VobizChat:
                     "typing_indicator": {"type": "text"},
                 },
             )
+            if status in (400, 403) and self._is_react_permission_error(data):
+                if self._on_react_denied is not None:
+                    self._on_react_denied()
         except Exception:
             pass
+
+    @staticmethod
+    def _is_react_permission_error(data: Any) -> bool:
+        err = data.get("error") if isinstance(data, dict) else None
+        if isinstance(err, dict) and (err.get("code") == 10 or err.get("error_subcode") == 2593181):
+            return True
+        text = json.dumps(data).lower() if not isinstance(data, (bytes, str)) else str(data).lower()
+        return "does not have permission" in text or "2593181" in text
 
     async def react(self, emoji: str) -> bool:
         """Put a native WhatsApp reaction on the incoming message via Meta's Graph API (Vobiz has no reaction endpoint)."""
@@ -110,6 +128,11 @@ class VobizChat:
                 self.api_health.report_ok("meta_whatsapp")
             self._journal.write("wa_out", route=self.route, type="reaction", chars=len(emoji), id=sent_id(data))
             return True
+        if status in (400, 403) and self._is_react_permission_error(data):
+            if self._on_react_denied is not None:
+                self._on_react_denied()
+            self._journal.write("vobiz", notice="react_permission_needed", status=status)
+            return False
         detail = json.dumps(data)[:300] if not isinstance(data, (bytes, str)) else str(data)[:300]
         if self.api_health is not None:
             self.api_health.report_error("meta_whatsapp", detail, status_code=status)
@@ -125,23 +148,28 @@ class VobizChat:
             return
         error = data.get("error") if isinstance(data, dict) else data
         said = json.dumps(error) if isinstance(error, dict) else str(error)
-        if self.api_health is not None:
-            self.api_health.report_error("vobiz", said, status_code=status)
         # WhatsApp lets a business write freely only for a day after the person last wrote. After that, the one thing
         # that may be sent is a message approved in advance (a template), and sending one opens the day again. So a
         # reminder to someone who has been silent is sent as the approved line, carrying the first words of what is to
         # be said, and then the message itself. Without an approved template the refusal stands, as before.
-        if again and self.template and "open conversation required" in said.lower() and body.get("type") != "template":
-            first = " ".join(str((body.get("text") or {}).get("body") or (body.get("media") or {}).get("caption") or "a file for you").split())
-            first = first[:OPENING_MOST] + ("..." if len(first) > OPENING_MOST else "")
-            opened, back = await self._http("POST", self._url, {"channel_id": self._channel, "to": "+" + self._to, "type": "template", "template": {
-                "name": self.template, "language": {"code": self.template_lang}, "category": "utility",
-                "components": [{"type": "body", "parameters": [{"type": "text", "text": first or "an update"}]}]}})
-            self._journal.write("wa_out", route=self.route, type="template", ok=opened < 300, id=sent_id(back) if opened < 300 else "")
-            if opened < 300:
-                await self._post(body, again=False)
-                return
-            said = f"the approved opening line was refused too ({opened})"
+        if again and "open conversation required" in said.lower() and body.get("type") != "template":
+            if not self.template and self._discover_template is not None:
+                found = await self._discover_template()
+                if found:
+                    self.template = found
+            if self.template:
+                first = " ".join(str((body.get("text") or {}).get("body") or (body.get("media") or {}).get("caption") or "a file for you").split())
+                first = first[:OPENING_MOST] + ("..." if len(first) > OPENING_MOST else "")
+                opened, back = await self._http("POST", self._url, {"channel_id": self._channel, "to": "+" + self._to, "type": "template", "template": {
+                    "name": self.template, "language": {"code": self.template_lang}, "category": "utility",
+                    "components": [{"type": "body", "parameters": [{"type": "text", "text": first or "an update"}]}]}})
+                self._journal.write("wa_out", route=self.route, type="template", ok=opened < 300, id=sent_id(back) if opened < 300 else "")
+                if opened < 300:
+                    await self._post(body, again=False)
+                    return
+                said = f"the approved opening line was refused too ({opened})"
+        if self.api_health is not None:
+            self.api_health.report_error("vobiz", said, status_code=status)
         # Most often: no conversation is open, which is the 24-hour window. Raised so the reply is not counted as delivered.
         self._journal.write("error", where="vobiz.send", status=status, message=said[:300])
         raise RuntimeError(f"the WhatsApp line refused the message ({status})")
@@ -173,6 +201,10 @@ class VobizChat:
         await self._post({"type": sent_as, "media": {"id": media_id, **({"filename": name[:200]} if sent_as == "document" else {}),
                                                      **({"caption": about} if about else {})}})
 
+    async def send_voice(self, data: bytes) -> None:
+        """Send an OGG/Opus voice reply over Vobiz WhatsApp."""
+        await self.send_file("reply.ogg", data=data, kind="audio")
+
     async def status(self, line: str) -> None:
         """A few fixed words on what is being done, sent once when a task turns out to need a step (conversation.py)."""
         await self.send(line)
@@ -188,18 +220,53 @@ class Vobiz(WhatsApp):
     route = "vobiz"
 
     def __init__(self, conversation: Conversation, journal: Journal, http: Http, *, auth_id: str, channel_id: str, number: str,
-                 owner_number: str, secret: str, owner_id: int, meta_http: Http | None = None, api_health: Any = None, **more: Any):
+                 owner_number: str, secret: str, owner_id: int, meta_http: Http | None = None, api_health: Any = None,
+                 auto_template: bool = False, **more: Any):
         super().__init__(conversation, journal, http, phone_id="", owner_number=owner_number, app_secret=secret, verify_token="",
                          owner_id=owner_id, **more)
         self._base, self._channel, self._number = base(auth_id), channel_id, digits(number)
         self._meta_http = meta_http
         self.api_health = api_health
+        self.auto_template = bool(auto_template)
+        self._template_checked_at = 0.0
+        self._react_denied_until = 0.0
         self._wait_s = float(getattr(getattr(conversation, "_gate", None), "_timeout_s", WAIT_S) or WAIT_S)
         self._typed = TypedAnswers(self._clock, wait_s=self._wait_s)
         self.template, self.template_lang = "", "en"     # set by the program from the owner's settings (ODYSSEUS_WA_TEMPLATE)
         self._typed_by = {self._owner: self._typed}       # each person's own waiting questions: one person's word never answers another's
         self.number = self._number
         self._line_id = ""          # Meta's id for the number, as the last delivery gave it; needed to fetch a file
+
+    def _deny_react(self) -> None:
+        self._react_denied_until = self._clock() + 3600.0
+
+    async def _discover_template(self) -> str:
+        """Look up an approved ``assistant_update`` template on the Vobiz channel when none is configured."""
+        if self.template:
+            return self.template
+        if not self.auto_template:
+            return ""
+        now_t = self._clock()
+        if self._template_checked_at and (now_t - self._template_checked_at) < 21600.0:
+            return ""
+        self._template_checked_at = now_t
+        try:
+            url = f"{self._base}/Channel/{self._channel}/Template/"
+            await self._http("POST", url + "Sync/", None)
+            status, body = await self._http("GET", url, None)
+        except Exception:
+            return ""
+        if status >= 300 or not isinstance(body, dict):
+            return ""
+        for item in body.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            if item.get("name") == TEMPLATE_NAME and str(item.get("status") or "").lower() == "approved":
+                self.template = TEMPLATE_NAME
+                self.template_lang = str(item.get("language") or "en") or "en"
+                self._journal.write("vobiz", notice="template_auto_enabled", template=self.template, lang=self.template_lang)
+                return self.template
+        return ""
 
     def chat(self, to: str = "") -> VobizChat:
         to = to or self._owner
@@ -215,6 +282,9 @@ class Vobiz(WhatsApp):
             meta_http=self._meta_http,
             line_id=self._line_id,
             api_health=self.api_health,
+            discover_template=self._discover_template if self.auto_template and not self.template else None,
+            react_allowed=lambda: self._clock() >= self._react_denied_until,
+            on_react_denied=self._deny_react,
         )
         chat.template, chat.template_lang = self.template, self.template_lang
         return chat

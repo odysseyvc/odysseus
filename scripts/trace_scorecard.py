@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -19,23 +20,56 @@ from odysseus.kernel.scorecard import (
 )
 
 
+def _pull_vps_journal_tail(lines: int = 2000) -> list[dict]:
+    vps_file = ROOT / "var" / "live" / "vps.txt"
+    if not vps_file.exists():
+        raise FileNotFoundError("var/live/vps.txt is required for --vps")
+    cfg = {}
+    for row in vps_file.read_text(encoding="utf-8", errors="replace").splitlines():
+        if "=" in row:
+            k, v = row.split("=", 1)
+            cfg[k.strip()] = v.strip()
+    target = cfg.get("ODYSSEUS_VPS", "")
+    key = cfg.get("ODYSSEUS_VPS_KEY", "")
+    if not target:
+        raise RuntimeError("ODYSSEUS_VPS missing in var/live/vps.txt")
+    cmd = ["ssh"]
+    if key:
+        cmd.extend(["-i", str(Path(key).expanduser())])
+    cmd.extend(["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", target, f"sudo tail -n {int(lines)} /srv/odysseus/data/journal.jsonl"])
+    out = subprocess.check_output(cmd, text=True, encoding="utf-8", errors="replace")
+    records = []
+    for line in out.splitlines():
+        try:
+            rec = json.loads(line)
+            if isinstance(rec, dict):
+                records.append(rec)
+        except json.JSONDecodeError:
+            continue
+    return records
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Show live Langfuse or journal scorecard for Odysseus.")
     parser.add_argument("--days", type=int, default=7, help="Lookback window in days (default: 7)")
     parser.add_argument("--journal", type=Path, default=None, help="Optional JSONL journal path to summarize locally")
+    parser.add_argument("--vps", action="store_true", help="Pull tail of live VPS journal read-only via var/live/vps.txt")
     parser.add_argument("--emit-regressions", type=Path, default=None, help="Write pytest regression stubs from journal failures")
     args = parser.parse_args()
 
-    if args.journal is not None:
-        records = []
-        if args.journal.exists():
-            for line in args.journal.read_text(encoding="utf-8", errors="replace").splitlines():
-                try:
-                    rec = json.loads(line)
-                    if isinstance(rec, dict):
-                        records.append(rec)
-                except json.JSONDecodeError:
-                    continue
+    if args.vps or args.journal is not None:
+        if args.vps:
+            records = _pull_vps_journal_tail()
+        else:
+            records = []
+            if args.journal.exists():
+                for line in args.journal.read_text(encoding="utf-8", errors="replace").splitlines():
+                    try:
+                        rec = json.loads(line)
+                        if isinstance(rec, dict):
+                            records.append(rec)
+                    except json.JSONDecodeError:
+                        continue
         report = compute_journal_scorecard(records, days=args.days)
         print(format_journal_scorecard(report, days=args.days))
         if args.emit_regressions is not None:

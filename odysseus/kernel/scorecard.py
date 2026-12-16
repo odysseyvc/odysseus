@@ -181,6 +181,8 @@ def compute_journal_scorecard(
     tool_errs: collections.Counter[str] = collections.Counter()
     gate_asked = gate_approved = gate_expired = 0
     error_count = 0
+    wa_sent = wa_delivered = wa_failed = api_health_alerts = 0
+    error_buckets: collections.Counter[str] = collections.Counter()
     verifier_silent = critic_blocks = code_mode_calls = durable_runs = 0
     failure_cases: list[dict[str, Any]] = []
 
@@ -232,15 +234,33 @@ def compute_journal_scorecard(
             code_mode_calls += 1
         elif kind == "durable_recover":
             durable_runs += 1
+        elif kind == "wa_out":
+            wa_sent += 1
+        elif kind == "wa_status":
+            st_wa = str(rec.get("status") or "").lower()
+            if st_wa == "delivered":
+                wa_delivered += 1
+            elif st_wa == "failed":
+                wa_failed += 1
+                error_buckets[f"wa_status:{rec.get('code', 'unknown')}"] += 1
+                failure_cases.append({"kind": "wa_status", "where": str(rec.get("route") or "whatsapp"), "error": str(rec.get("why") or rec.get("code") or "failed")[:80]})
+        elif kind == "api_health_alert":
+            api_health_alerts += 1
         elif kind == "error":
             error_count += 1
-            failure_cases.append({"kind": "error", "where": str(rec.get("where") or "?"), "error": str(rec.get("error") or "Error")[:80]})
+            where = str(rec.get("where") or "?")
+            st_code = rec.get("status")
+            bucket = f"{where}:{st_code}" if st_code is not None else where
+            error_buckets[bucket] += 1
+            failure_cases.append({"kind": "error", "where": where, "error": str(rec.get("error") or rec.get("message") or st_code or "Error")[:80]})
 
     task_secs.sort()
     ttft_secs.sort()
     tot_prompt = inp + cache_r + cache_w
     cache_hit_pct = round(100.0 * cache_r / tot_prompt, 1) if tot_prompt > 0 else 0.0
     total_tasks = sum(statuses.values())
+    wa_checked = wa_delivered + wa_failed
+    wa_delivery_rate_pct = round(100.0 * wa_delivered / wa_checked, 1) if wa_checked > 0 else 100.0
     return {
         "total_tasks": total_tasks,
         "statuses": dict(statuses),
@@ -265,6 +285,12 @@ def compute_journal_scorecard(
         "critic_blocks": critic_blocks,
         "code_mode_calls": code_mode_calls,
         "durable_recoveries": durable_runs,
+        "wa_sent": wa_sent,
+        "wa_delivered": wa_delivered,
+        "wa_failed": wa_failed,
+        "wa_delivery_rate_pct": wa_delivery_rate_pct,
+        "api_health_alerts": api_health_alerts,
+        "error_buckets": [{"bucket": k, "count": n} for k, n in error_buckets.most_common(10)],
         "error_count": error_count,
         "failure_cases": failure_cases[-15:],
     }
@@ -279,6 +305,7 @@ def format_journal_scorecard(report: dict[str, Any], days: int = 7) -> str:
         f"- Model calls: **{report.get('model_calls', 0)}** | Prompt cache hit: **{report.get('cache_hit_pct', 0.0)}%**",
         f"- Gate approvals: **{report.get('gate_asked', 0)}** asked (**{report.get('approvals_per_task', 0.0)}/task**), **{report.get('gate_approved', 0)}** approved, **{report.get('gate_expired', 0)}** expired",
         f"- SOTA reliability: **{report.get('verifier_silent_failures', 0)}** verifier catches, **{report.get('critic_blocks', 0)}** critic blocks, **{report.get('code_mode_calls', 0)}** Code Mode calls, **{report.get('durable_recoveries', 0)}** durable recoveries",
+        f"- WhatsApp & Health: **{report.get('wa_sent', 0)}** sent | **{report.get('wa_delivered', 0)}/{report.get('wa_delivered', 0) + report.get('wa_failed', 0)}** delivered (**{report.get('wa_delivery_rate_pct', 100.0)}%**) | **{report.get('api_health_alerts', 0)}** API alerts",
     ]
     top = report.get("top_tools") or []
     if top:
@@ -286,6 +313,9 @@ def format_journal_scorecard(report: dict[str, Any], days: int = 7) -> str:
     errs = report.get("tool_errors") or []
     if errs:
         lines.append("- Tool errors: " + ", ".join(f"`{r['tool']}` ({r['errors']})" for r in errs[:6]))
+    eb = report.get("error_buckets") or []
+    if eb:
+        lines.append("- Error buckets: " + ", ".join(f"`{r['bucket']}` ({r['count']})" for r in eb[:6]))
     return "\n".join(lines)
 
 

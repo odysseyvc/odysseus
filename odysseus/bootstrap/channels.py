@@ -41,6 +41,16 @@ class FallbackChat:
         if hasattr(self._fallback, "send_file"):
             await self._fallback.send_file(name, data=data, handle=handle, kind=kind, caption=caption)
 
+    async def send_voice(self, data: bytes) -> None:
+        try:
+            if hasattr(self._primary, "send_voice"):
+                await self._primary.send_voice(data)
+                return
+        except Exception as e:
+            self._journal.write("notify_fallback", primary_route=self.route, error=type(e).__name__, kind="voice")
+        if hasattr(self._fallback, "send_voice"):
+            await self._fallback.send_voice(data)
+
     async def ask(self, text: str, approval_id: str, thread: bool = False) -> None:
         try:
             if hasattr(self._primary, "ask"):
@@ -157,15 +167,20 @@ def build_channels(
         from ..vobiz import attach as attach_vobiz
         from ..vobiz import make_http as vobiz_http
 
-        if meta_http is None and settings.whatsapp_token:
-            meta_http, close_meta = make_http(settings.whatsapp_token)
+        vobiz_meta_http = meta_http
+        if settings.vobiz_meta_token:
+            vobiz_meta_http, close_vobiz_meta = make_http(settings.vobiz_meta_token)
+            me.closers.append(close_vobiz_meta)
+        elif vobiz_meta_http is None and settings.whatsapp_token:
+            vobiz_meta_http, close_meta = make_http(settings.whatsapp_token)
             me.closers.append(close_meta)
         via, close_via = vobiz_http(settings.vobiz_auth_id, settings.vobiz_auth_token)
         vobiz = Vobiz(
             conversation, journal, via, auth_id=settings.vobiz_auth_id, channel_id=settings.vobiz_channel_id,
             number=settings.vobiz_number, owner_number=settings.owner_whatsapp, secret=settings.vobiz_secret,
             owner_id=settings.owner_id, ids_file=settings.data_dir / "whatsapp.json",
-            people=lambda: getattr(shared, "house", None), meta_http=meta_http, api_health=conn.api_health,
+            people=lambda: getattr(shared, "house", None), meta_http=vobiz_meta_http, api_health=conn.api_health,
+            auto_template=settings.wa_template_auto and not settings.wa_template,
         )
         vobiz.template, vobiz.template_lang = settings.wa_template, settings.wa_template_lang
         me.closers += [attach_vobiz(vobiz, shared.door), close_via]

@@ -599,7 +599,9 @@ class Conversation:
             await chat.send("I listened to that and heard no words. Please try again or type it.")
             return
         # Shown before anything is done with it, so that a mishearing is seen by the owner and not acted on unseen.
-        await chat.send(f'Heard: "{heard[:1500]}"')
+        echo_limit = 280 if getattr(chat, "channel", "") == "whatsapp" else 1500
+        preview = (heard[:echo_limit].rstrip() + "...") if len(heard) > echo_limit and getattr(chat, "channel", "") == "whatsapp" else heard[:1500]
+        await chat.send(f'Heard: "{preview}"')
         await self.handle(user_id, f"{voice_mod.VOICE_NOTE}\n\n{heard}", chat)
 
     async def _speak(self, text: str, chat: Chat) -> None:

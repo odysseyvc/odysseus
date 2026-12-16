@@ -237,3 +237,61 @@ async def test_vobiz_reactions_typing_and_inbound_reaction_webhook(tmp_path):
     await v.wait()
     assert sent == []
     assert any(r.get("kind") == "whatsapp" and r.get("notice") == "reaction" for r in journal.read())
+
+
+async def test_vobiz_react_permission_cooldown_and_template_auto_discovery_and_voice(tmp_path):
+    meta_calls = []
+
+    async def meta_http(method, url, body=None):
+        meta_calls.append((method, url, body))
+        return 400, {"error": {"message": "Application does not have permission for this action", "code": 10, "error_subcode": 2593181}}
+
+    now = [NOW]
+    sent, uploads, conv, journal = [], [], FakeConversation(), Journal(tmp_path / "journal.jsonl")
+    first_send = [True]
+
+    async def http(method, url, body=None):
+        tail = url.removeprefix(BASE)
+        sent.append((method, tail, body))
+        if method == "POST" and tail == "/Channel/chan-1/Template/Sync/":
+            return 200, {"ok": True}
+        if method == "GET" and tail == "/Channel/chan-1/Template/":
+            return 200, {"items": [{"name": "assistant_update", "status": "approved", "language": "en"}]}
+        if method == "POST" and tail == "/Message/" and isinstance(body, dict) and body.get("type") == "text" and first_send[0]:
+            first_send[0] = False
+            return 400, {"error": "open conversation required for text messages"}
+        return 201, {"id": "v-2", "meta_message_id": "wamid.ok"}
+
+    async def upload(url, fields, name, data, mime):
+        uploads.append((url.removeprefix(BASE), name, mime, len(data)))
+        return 201, {"media_id": "med-voice-1"}
+
+    http.upload = upload
+    v = Vobiz(
+        conv, journal, http, auth_id="MA_TEST", channel_id="chan-1", number="+91 80 4000 1234",
+        owner_number="+91 98200 12345", secret=SECRET, owner_id=7, clock=lambda: now[0],
+        meta_http=meta_http, auto_template=True,
+    )
+    v.receive(*delivery(text("Hello", mid="wamid.1")))
+    await v.wait()
+
+    chat = v.chat()
+    chat.heard_id = "wamid.1"
+    assert await chat.react("👍") is False
+    # Permission 2593181 puts reactions on cooldown for 1 hour so repeated 400s stop immediately.
+    assert chat.can_react is False
+    assert await chat.react("👍") is False
+    assert len(meta_calls) == 1
+    assert not any(r.get("kind") == "error" and r.get("where") == "vobiz.react" for r in journal.read())
+    assert any(r.get("kind") == "vobiz" and r.get("notice") == "react_permission_needed" for r in journal.read())
+
+    # Proactive send outside 24h discovers approved assistant_update template, opens window, and retries seamlessly.
+    await chat.send("Morning brief ready.")
+    assert v.template == "assistant_update"
+    assert any(isinstance(b, dict) and b.get("type") == "template" for _, _, b in sent)
+    assert any(r.get("kind") == "vobiz" and r.get("notice") == "template_auto_enabled" for r in journal.read())
+
+    # Voice replies upload audio/ogg and send as WhatsApp audio type.
+    await chat.send_voice(b"OggSfake")
+    assert uploads == [("/Media/", "reply.ogg", "audio/ogg", 8)]
+    assert sent[-1] == ("POST", "/Message/", {"channel_id": "chan-1", "to": "+" + OWNER, "type": "audio", "media": {"id": "med-voice-1"}})

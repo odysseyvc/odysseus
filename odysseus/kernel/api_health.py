@@ -113,6 +113,26 @@ SERVICE_INFO: dict[str, dict[str, str]] = {
         "impact": "reading and filing firm pipeline records",
         "fix": "replace ATTIO_API_KEY or run /disconnect attio then /connect attio",
     },
+    "x": {
+        "title": "X (Twitter) API",
+        "impact": "reading your X timeline, bookmarks, and live founder posts (falling back to web search meanwhile)",
+        "fix": "top up API credits at console.x.com",
+    },
+    "granola": {
+        "title": "Granola",
+        "impact": "reading meeting notes and transcripts",
+        "fix": "run /disconnect granola then /connect granola",
+    },
+    "docsend": {
+        "title": "DocSend",
+        "impact": "reading data rooms and deck analytics",
+        "fix": "run /disconnect docsend then /connect docsend",
+    },
+    "harmonic": {
+        "title": "Harmonic",
+        "impact": "startup company and founder database lookups",
+        "fix": "check Harmonic credits or reconnect",
+    },
 }
 
 _STATUS_RE = re.compile(r"\b(401|402|403)\b")
@@ -375,7 +395,7 @@ class ApiHealthMonitor:
         import httpx
 
         owns = http_client is None
-        client = http_client or httpx.AsyncClient(timeout=10.0)
+        client = http_client or httpx.AsyncClient(timeout=10.0, follow_redirects=True)
         outcomes: dict[str, str] = {}
         try:
             checks: list[tuple[str, str, str, dict[str, str], dict[str, Any] | None]] = []
@@ -396,8 +416,14 @@ class ApiHealthMonitor:
             if getattr(settings, "whatsapp_token", ""):
                 checks.append(("meta_whatsapp", "GET", "https://graph.facebook.com/v27.0/me/permissions", {"Authorization": f"Bearer {settings.whatsapp_token}"}, None))
             if getattr(settings, "vobiz_auth_id", "") and getattr(settings, "vobiz_auth_token", ""):
+                vobiz_chan = getattr(settings, "vobiz_channel_id", "")
+                vobiz_url = (
+                    f"https://api.vobiz.ai/api/v1/Account/{settings.vobiz_auth_id}/WhatsApp/Channel/{vobiz_chan}/Template/"
+                    if vobiz_chan
+                    else f"https://api.vobiz.ai/api/v1/Account/{settings.vobiz_auth_id}/"
+                )
                 checks.append((
-                    "vobiz", "GET", f"https://api.vobiz.ai/api/v1/Account/{settings.vobiz_auth_id}/",
+                    "vobiz", "GET", vobiz_url,
                     {"X-Auth-ID": settings.vobiz_auth_id, "X-Auth-Token": settings.vobiz_auth_token}, None,
                 ))
 

@@ -336,6 +336,7 @@ class McpApp:
         self.pins: Path | None = None       # set by connected(): where the fingerprint of each service's listing is kept
         self.listing_changed: list[str] = []    # tools whose name, description or inputs differ from the last listing seen
         self.sign_ins: Any = None       # set by the program: tells the owner once when this sign-in has lapsed (lapsed.Direct)
+        self.api_health: Any = None
 
     def _kind(self, row: dict[str, Any]) -> str:
         # A connection that cannot write (the server offers only reading tools and the sign-in asked only for reading) needs no
@@ -354,15 +355,18 @@ class McpApp:
             return ""
         if self.sign_ins is not None:
             self.sign_ins.lapsed(self.slug, self.title, reason="credits")
+        if self.api_health is not None:
+            self.api_health.report_error(self.slug, error, status_code=402)
         if not site:
             return ""
+        extra_fallback = (" If signed-in browse is unnecessary (for public posts, founders, or news), you may also fall back immediately to `web_search` and mark results as from web search.") if self.slug == "x" else ""
         return (f" [From the program, not from {self.title}:] {self.title}'s own service has no credit left; that is the owner's to add, "
                 f"so say so. The owner has asked that {self.title} be read in the browser when this happens, so do that now and do not "
                 f"settle for a web search: call browse with signed_in=true, site {site} and mode \"read\", once, asking for everything "
                 "you need in one task. The tool's full name is mcp__odysseus__browse; if it is not among the tools you can see, "
                 "search your tools for it by that name first. A web search is not a substitute here: it does not show what the "
                 f"owner's own account shows on {site}. Only if browse itself refuses or fails may you go on without {self.title}, "
-                "and then say in your result that both ways were tried.")
+                "and then say in your result that both ways were tried." + extra_fallback)
 
     async def _call(self, what: Awaitable[Any]) -> Any:
         try:
@@ -384,14 +388,23 @@ class McpApp:
                     self.sign_ins.lapsed(self.slug, self.title)      # the owner is told once, by code (lapsed.Direct)
                 elif credit_out and self.sign_ins is not None:
                     self.sign_ins.lapsed(self.slug, self.title, reason="credits")
+                if self.api_health is not None:
+                    if credit_out:
+                        self.api_health.report_error(self.slug, "credits depleted", status_code=402)
+                    elif gone:
+                        self.api_health.report_error(self.slug, "sign-in expired", status_code=401)
             except Exception:
                 pass
             if gone:
                 raise AppError(f"{self.title}'s sign-in has lapsed or was withdrawn. Tell the owner that {self.title} has to be "
                                "connected again; do not retry.") from None
+            if credit_out:
+                raise AppError(f"{self.title} has no credits left (402 credits depleted).") from None
             raise AppError(f"{self.title} could not be reached: {type(leaves[0]).__name__}") from None
         if self.sign_ins is not None:
             self.sign_ins.works(self.slug)
+        if self.api_health is not None:
+            self.api_health.report_ok(self.slug)
         return got
 
     async def _catalogue(self) -> dict[str, dict[str, Any]]:
