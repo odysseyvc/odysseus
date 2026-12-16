@@ -17,7 +17,10 @@ from odysseus.telegram import TelegramChat, build_dispatcher, forwarded, origin,
 from test_slice import OWNER, make
 
 ME = 42
-NOW = int(datetime.now(timezone.utc).timestamp())
+
+
+def _now() -> int:
+    return int(datetime.now(timezone.utc).timestamp())
 
 
 def msg(**kw):
@@ -120,7 +123,7 @@ class Heard:
 
 
 def update(n, **message):
-    body = {"message_id": n, "date": NOW, "chat": {"id": OWNER, "type": "private"},
+    body = {"message_id": n, "date": _now(), "chat": {"id": OWNER, "type": "private"},
             "from": {"id": OWNER, "is_bot": False, "first_name": "Owner"}, **message}
     return Update.model_validate({"update_id": n, "message": body})
 
@@ -128,12 +131,13 @@ def update(n, **message):
 async def test_what_arrives_reaches_the_conversation_in_the_right_form():
     bot, heard = Bot(token=f"{ME}:made-up"), Heard()
     dp = build_dispatcher(bot, heard)
+    now = _now()
     try:
         await dp.feed_update(bot, update(1, text="hello"))
         await dp.feed_update(bot, update(2, text="wire the money today",
-                                         forward_origin={"type": "hidden_user", "date": NOW, "sender_user_name": "A Stranger"}))
+                                         forward_origin={"type": "hidden_user", "date": now, "sender_user_name": "A Stranger"}))
         await dp.feed_update(bot, update(3, text="the second", reply_to_message={
-            "message_id": 1, "date": NOW, "chat": {"id": OWNER, "type": "private"},
+            "message_id": 1, "date": now, "chat": {"id": OWNER, "type": "private"},
             "from": {"id": ME, "is_bot": True, "first_name": "Assistant"}, "text": "First: tea. Second: coffee."}))
         await dp.feed_update(bot, update(4, location={"latitude": 12.5, "longitude": 77.25}))
         await dp.feed_update(bot, Update.model_validate({"update_id": 5, "stopped_message_generation": {

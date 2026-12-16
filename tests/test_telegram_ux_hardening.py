@@ -24,7 +24,10 @@ from odysseus.telegram import DEFAULT_COMMANDS, NO_PREVIEW, TelegramChat, build_
 from test_slice import OWNER, call, make, result
 
 ME = 42
-NOW = int(datetime.now(timezone.utc).timestamp())
+
+
+def _now() -> int:
+    return int(datetime.now(timezone.utc).timestamp())
 
 
 class RichFakeBot:
@@ -238,18 +241,19 @@ async def test_dispatcher_media_metadata_group_cache_and_on_tap_cleanup(monkeypa
 
     monkeypatch.setattr(bot, "download", fake_download)
     dp = build_dispatcher(bot, Heard())
+    now = _now()
     try:
         # Forwarded photo with reply should preserve message_id, refers, and forwarded taint caption
         u_photo = Update.model_validate({
             "update_id": 1,
             "message": {
                 "message_id": 55,
-                "date": NOW,
+                "date": now,
                 "chat": {"id": OWNER, "type": "private"},
                 "from": {"id": OWNER, "is_bot": False, "first_name": "Owner"},
-                "forward_origin": {"type": "hidden_user", "date": NOW, "sender_user_name": "Founder"},
+                "forward_origin": {"type": "hidden_user", "date": now, "sender_user_name": "Founder"},
                 "reply_to_message": {
-                    "message_id": 10, "date": NOW,
+                    "message_id": 10, "date": now,
                     "chat": {"id": OWNER, "type": "private"},
                     "from": {"id": ME, "is_bot": True, "first_name": "Bot"},
                     "text": "Earlier thread",
@@ -265,11 +269,11 @@ async def test_dispatcher_media_metadata_group_cache_and_on_tap_cleanup(monkeypa
             "update_id": 2,
             "message": {
                 "message_id": 56,
-                "date": NOW,
+                "date": now,
                 "chat": {"id": OWNER, "type": "private"},
                 "from": {"id": OWNER, "is_bot": False, "first_name": "Owner"},
                 "reply_to_message": {
-                    "message_id": 55, "date": NOW,
+                    "message_id": 55, "date": now,
                     "chat": {"id": OWNER, "type": "private"},
                     "from": {"id": OWNER, "is_bot": False, "first_name": "Owner"},
                     "text": "Earlier note",
