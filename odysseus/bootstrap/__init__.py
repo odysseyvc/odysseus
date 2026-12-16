@@ -91,7 +91,8 @@ async def assemble_assistant(
             native_browser=eng.native_browser, swarm=eng.subagent_swarm, knowledge=eng.knowledge_graph,
             canvas_sink=(lambda title, html: web_app_box["web"].chat().canvas(title, html)) if (host and settings.web_token) else None,
             bundles=eng.action_bundles, anticipation=eng.anticipation_engine, evolution=eng.evolution_engine,
-            a2a=eng.a2a_hub, places=eng.places_engine, sourcing=eng.sourcing_engine, reflexion=eng.reflexion_store,
+            a2a=eng.a2a_hub, places=eng.places_engine, sourcing=eng.sourcing_engine, founder_graph=eng.founder_graph,
+            stealth_radar=eng.stealth_radar, reflexion=eng.reflexion_store,
             clarify_broker=eng.clarify_broker, workspace=eng.workspace, artifacts=eng.artifact_studio,
             group_firewall=(group_firewall, settings.owner_id) if (firm and group_firewall is not None) else None,
             fast_search=fast_search, api_health=conn.api_health,
@@ -102,7 +103,14 @@ async def assemble_assistant(
     shared_db = eng.unified_db
     if getattr(settings, "runtime", "stateless") == "stateless" and shared_db is None:
         from ..kernel.db import UnifiedDB
-        shared_db = UnifiedDB(settings.data_dir / "odysseus.db", now=now)
+        dense_embed = None
+        if getattr(settings, "openai_api_key", "") or getattr(settings, "gemini_api_key", ""):
+            from ..kernel.embeddings import DenseEmbedder
+            dense_embed = DenseEmbedder(
+                openai_api_key=getattr(settings, "openai_api_key", ""),
+                gemini_api_key=getattr(settings, "gemini_api_key", ""),
+            ).embed_sync
+        shared_db = UnifiedDB(settings.data_dir / "odysseus.db", now=now, embedder=dense_embed)
         me.closers.append(shared_db.close)
 
     def agent_for_a_conversation(**more) -> Any:

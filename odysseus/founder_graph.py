@@ -19,13 +19,15 @@ backed by `UnifiedDB` (SQLite-WAL + FTS5 + semantic embeddings) and synced into 
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import math
 import re
 import secrets
 from typing import Any, Awaitable, Callable
 
+from .brief import PUBLIC_MAIL, _domain, _local
+from .capture import NOT_PERSONAL, _MACHINE, _sender
 from .gate import ALLOW, ASK
 from .journal import Journal
 from .kernel.db import UnifiedDB, cosine_sim, hash_embed
@@ -265,6 +267,128 @@ def _parse_dt_days_ago(iso_str: str, now_dt: datetime) -> float:
         return 30.0
 
 
+_FOUNDER_CUE_RE = re.compile(
+    r"\b(founder|co-?founder|ceo|cto|pitch|deck|pre-?seed|seed|series\s+[ab]|"
+    r"rais(?:e|ing)|intro|introducing|building|stealth|demo|beta|friday\s+review|weekly\s+review)\b",
+    re.I,
+)
+_MEETING_FOUNDER_RE = re.compile(
+    r"\b(intro|pitch|founder|sync|chat|catch\s*up|coffee|diligence|demo|seed|check-?in)\b",
+    re.I,
+)
+
+
+def extract_ambient_mail_candidates(
+    messages: list[dict[str, Any]],
+    *,
+    my_email: str = "",
+) -> list[dict[str, Any]]:
+    """Deterministically filter Gmail messages for high-signal founder/pitch/intro senders."""
+    mine = (my_email or "").strip().lower()
+    home = _domain(mine) if _domain(mine) not in PUBLIC_MAIL else ""
+    out: list[dict[str, Any]] = []
+    seen_refs: set[str] = set()
+    for m in messages or ():
+        if not isinstance(m, dict):
+            continue
+        labels = {str(x).upper() for x in (m.get("labelIds") or [])}
+        if NOT_PERSONAL & labels:
+            continue
+        headers = {str(k).lower() for k in (m.get("headers") or {})}
+        if "list-unsubscribe" in headers:
+            continue
+        name, email = _sender(m.get("sender") or m.get("from"))
+        if not email or email == mine or (home and _domain(email) == home):
+            continue
+        if _MACHINE.match(email.split("@", 1)[0]):
+            continue
+        subject = _clean(m.get("subject") or "", 140)
+        snippet = _clean(m.get("snippet") or m.get("preview") or m.get("body") or "", 260)
+        blob = f"{subject} {snippet}".strip()
+        # Require either a startup/founder/intro cue OR a direct person writing from a company domain
+        dom = _domain(email)
+        is_corp = bool(dom and dom not in PUBLIC_MAIL)
+        if not _FOUNDER_CUE_RE.search(blob) and not (is_corp and name):
+            continue
+        msg_id = str(m.get("messageId") or m.get("id") or m.get("threadId") or email)
+        sref = f"ambient:mail:{msg_id}"
+        if sref in seen_refs:
+            continue
+        seen_refs.add(sref)
+        company = dom.split(".", 1)[0].title() if is_corp else ""
+        stamp = _clean(m.get("messageTimestamp") or m.get("date") or "", 32)
+        out.append({
+            "name": name or email.split("@", 1)[0].replace(".", " ").title(),
+            "company": company,
+            "domain": dom if is_corp else "",
+            "email": email,
+            "channel": "gmail_ambient",
+            "verdict": "met" if "intro" in blob.lower() or "pitch" in blob.lower() or "deck" in blob.lower() else "watching",
+            "status": "watching",
+            "summary": _clean(f"Email: {subject} — {snippet}", 300),
+            "source_ref": sref,
+            "date": stamp[:10] if len(stamp) >= 10 and stamp[:4].isdigit() else "",
+        })
+    return out
+
+
+def extract_ambient_calendar_candidates(
+    events: list[dict[str, Any]],
+    *,
+    my_email: str = "",
+) -> list[dict[str, Any]]:
+    """Extract external attendees from ended 1:1 or small-group meetings into founder candidates."""
+    mine = (my_email or "").strip().lower()
+    home = _domain(mine) if _domain(mine) not in PUBLIC_MAIL else ""
+    out: list[dict[str, Any]] = []
+    seen_refs: set[str] = set()
+    for ev in events or ():
+        if not isinstance(ev, dict) or str(ev.get("status") or "").lower() == "cancelled":
+            continue
+        attendees = [a for a in (ev.get("attendees") or []) if isinstance(a, dict) and a.get("email") and not a.get("resource")]
+        if not attendees or len(attendees) > 6:
+            continue
+        ev_home = home
+        if not ev_home:
+            org_em = str((ev.get("organizer") or {}).get("email") or "").lower()
+            org_d = _domain(org_em)
+            if org_d and org_d not in PUBLIC_MAIL:
+                ev_home = org_d
+        summary = _clean(ev.get("summary") or "(meeting)", 120)
+        start_raw = str((ev.get("start") or {}).get("dateTime") if isinstance(ev.get("start"), dict) else "")
+        ev_id = str(ev.get("id") or summary)
+        for att in attendees:
+            email = str(att.get("email") or "").strip().lower()
+            if not email or att.get("self") or email == mine:
+                continue
+            dom = _domain(email)
+            if ev_home and dom == ev_home:
+                continue
+            if _MACHINE.match(email.split("@", 1)[0]) or str(att.get("responseStatus") or "").lower() == "declined":
+                continue
+            is_corp = bool(dom and dom not in PUBLIC_MAIL)
+            if not is_corp and not _MEETING_FOUNDER_RE.search(summary):
+                continue
+            sref = f"ambient:cal:{ev_id}:{email}"
+            if sref in seen_refs:
+                continue
+            seen_refs.add(sref)
+            disp = _clean(att.get("displayName") or email.split("@", 1)[0].replace(".", " ").title(), 80)
+            out.append({
+                "name": disp,
+                "company": dom.split(".", 1)[0].title() if is_corp else "",
+                "domain": dom if is_corp else "",
+                "email": email,
+                "channel": "calendar_ambient",
+                "verdict": "met",
+                "status": "met",
+                "summary": f'Met on calendar: "{summary}"',
+                "source_ref": sref,
+                "date": start_raw[:10] if len(start_raw) >= 10 else "",
+            })
+    return out
+
+
 class FounderIntelligenceGraph:
     """Bi-temporal event-sourced founder entity, interaction, and relationship intelligence engine."""
 
@@ -277,6 +401,8 @@ class FounderIntelligenceGraph:
         knowledge: Any = None,
         exa: Any = None,
         attio: Any = None,
+        apps: Any = None,
+        stealth_radar: Any = None,
         second_call: Any = None,
         now: Callable[[], datetime] = datetime.now,
     ):
@@ -286,12 +412,25 @@ class FounderIntelligenceGraph:
         self._kg = knowledge
         self._exa = exa
         self._attio = attio
+        self._apps = apps
+        self._stealth_radar = stealth_radar
         self._second_call = second_call
         self._now = now
         self._bg_tasks: set[asyncio.Task[Any]] = set()
         with self._db._lock:
             self._db._conn.executescript(FOUNDER_GRAPH_SCHEMA_SQL)
             self._db._conn.commit()
+
+    def _embed_text(self, text: str) -> list[float]:
+        embed_fn = getattr(self._db, "_embed", None)
+        if callable(embed_fn):
+            try:
+                vec = embed_fn(text)
+                if isinstance(vec, list) and vec:
+                    return vec
+            except Exception:
+                pass
+        return hash_embed(text)
 
     def _stamp(self) -> str:
         return self._now().replace(microsecond=0).isoformat()
@@ -621,7 +760,7 @@ class FounderIntelligenceGraph:
             if fid is None:
                 fid = "fnd_" + secrets.token_hex(4)
                 created = True
-                emb_json = json.dumps(hash_embed(f"{name} {company} {domain}".strip()))
+                emb_json = json.dumps(self._embed_text(f"{name} {company} {domain}".strip()))
                 self._db._conn.execute(
                     "INSERT INTO founder_entities("
                     "id, tenant_id, canonical_name, normalized_name, current_company, current_domain, current_role, status, "
@@ -645,7 +784,7 @@ class FounderIntelligenceGraph:
                     new_dom = domain or str(row["current_domain"])
                     new_stat = status or str(row["status"])
                     new_rev = revisit_at or str(row["revisit_at"])
-                    new_emb = json.dumps(hash_embed(f"{row['canonical_name']} {new_comp} {new_dom}".strip()))
+                    new_emb = json.dumps(self._embed_text(f"{row['canonical_name']} {new_comp} {new_dom}".strip()))
                     self._db._conn.execute(
                         "UPDATE founder_entities SET current_company = ?, current_domain = ?, status = ?, revisit_at = ?, "
                         "tags_json = ?, embedding_json = ?, updated_at = ? WHERE id = ? AND tenant_id = ?",
@@ -890,7 +1029,7 @@ class FounderIntelligenceGraph:
         if not q_clean:
             return [dict(r) for r in rows[:lim]]
 
-        q_emb = hash_embed(q_clean)
+        q_emb = self._embed_text(q_clean)
         q_low = q_clean.lower()
         scored: list[tuple[float, dict[str, Any]]] = []
         for r in rows:
@@ -1036,9 +1175,47 @@ class FounderIntelligenceGraph:
             "deltas": delta_notes,
         }
 
+    async def ingest_ambient_sources(self, *, days: int = 2) -> dict[str, int]:
+        """Passively ingest founder/intro senders from recent Gmail & ended Calendar meetings."""
+        if self._apps is None:
+            return {"candidates": 0, "created": 0, "interactions": 0}
+        try:
+            mine = (await self._apps.my_address()).strip().lower()
+        except Exception:
+            mine = ""
+        now_dt = self._now()
+        since = now_dt - timedelta(days=max(1, min(7, int(days))))
+        mails: list[dict[str, Any]] = []
+        events: list[dict[str, Any]] = []
+        try:
+            mails = await self._apps.messages(f"newer_than:{max(1, int(days))}d in:inbox -from:me", 40) or []
+        except Exception:
+            mails = []
+        try:
+            events = await self._apps.events_between(since, now_dt) or []
+        except Exception:
+            events = []
+
+        cands = extract_ambient_mail_candidates(mails, my_email=mine) + extract_ambient_calendar_candidates(events, my_email=mine)
+        created = 0
+        interactions = 0
+        for c in cands[:30]:
+            try:
+                res = await self.capture_async(c, auto_enrich=False)
+                if res.get("created"):
+                    created += 1
+                if res.get("interaction_added"):
+                    interactions += 1
+            except Exception:
+                continue
+        self._journal.write("founder_graph", action="ambient_ingest", candidates=len(cands), created=created, interactions=interactions)
+        return {"candidates": len(cands), "created": created, "interactions": interactions}
+
     async def check_deltas(self, notify_fn: Callable[[str], Awaitable[None]] | None = None) -> list[str]:
-        """Surface due revisit reminders & breakout deltas once per day without spamming."""
-        today_s = self._now().strftime("%Y-%m-%d")
+        """Surface due revisit reminders & anti-portfolio breakout deltas without spamming."""
+        now_dt = self._now()
+        today_s = now_dt.strftime("%Y-%m-%d")
+        stale_cutoff = (now_dt - timedelta(days=14)).strftime("%Y-%m-%d")
         with self._db._lock:
             due = self._db._conn.execute(
                 "SELECT id, canonical_name, current_company, revisit_at, status, warmest_path "
@@ -1054,20 +1231,98 @@ class FounderIntelligenceGraph:
                 warm = f" — {r['warmest_path']}" if r["warmest_path"] else ""
                 lines.append(f"- **{r['canonical_name']}**{comp}: due for revisit ({r['revisit_at']}){warm}")
                 self._db._conn.execute("UPDATE founder_entities SET last_checked_at = ? WHERE id = ? AND tenant_id = ?", (ts, r["id"], self._tid))
+            watch_rows = [
+                dict(r)
+                for r in self._db._conn.execute(
+                    "SELECT id, canonical_name, current_company, current_domain, status, momentum_score, enrichment_json, last_enriched_at "
+                    "FROM founder_entities WHERE tenant_id = ? AND merged_into = '' AND status IN ('passed', 'watching', 'revisit') "
+                    "AND (last_enriched_at = '' OR substr(last_enriched_at, 1, 10) <= ?) "
+                    "ORDER BY relationship_score DESC LIMIT 6",
+                    (self._tid, stale_cutoff),
+                ).fetchall()
+            ]
             self._db._conn.commit()
-        if lines and notify_fn is not None:
-            msg = "**Founder Revisit Radar:**\n" + "\n".join(lines[:6])
+
+        breakouts: list[str] = []
+        if self._exa is not None and watch_rows:
+            for w in watch_rows:
+                fid = str(w["id"])
+                prev_dom = str(w.get("current_domain") or "")
+                prev_mom = int(w.get("momentum_score") or 0)
+                try:
+                    prev_meta = json.loads(w.get("enrichment_json") or "{}")
+                except ValueError:
+                    prev_meta = {}
+                seen_alerts = set(prev_meta.get("alerted_deltas") or [])
+                try:
+                    enr = await self.enrich_founder(fid)
+                except Exception:
+                    continue
+                new_deltas = [d for d in (enr.get("deltas") or []) if str(d).startswith("domain=")]
+                mom_jump = int(enr.get("momentum_score") or 0) - prev_mom
+                fresh_tags: list[str] = []
+                for d in new_deltas:
+                    if not prev_dom and d not in seen_alerts:
+                        fresh_tags.append(d)
+                if mom_jump >= 25 and f"mom>={enr.get('momentum_score')}" not in seen_alerts:
+                    fresh_tags.append(f"momentum +{mom_jump} -> {enr.get('momentum_score')}")
+                if fresh_tags:
+                    comp = f" ({w['current_company']})" if w.get("current_company") else ""
+                    breakouts.append(f"- **{w['canonical_name']}**{comp} [{w['status']} breakout]: {', '.join(fresh_tags)}")
+                    updated_alerts = sorted(seen_alerts | set(fresh_tags))[-12:]
+                    with self._db._lock:
+                        cur_row = self._db._conn.execute("SELECT enrichment_json FROM founder_entities WHERE id = ? AND tenant_id = ?", (fid, self._tid)).fetchone()
+                        cur_meta = json.loads(cur_row["enrichment_json"] or "{}") if cur_row else {}
+                        cur_meta["alerted_deltas"] = updated_alerts
+                        self._db._conn.execute(
+                            "UPDATE founder_entities SET enrichment_json = ? WHERE id = ? AND tenant_id = ?",
+                            (json.dumps(cur_meta), fid, self._tid),
+                        )
+                        self._db._conn.commit()
+
+        if self._stealth_radar is not None and watch_rows:
             try:
-                await notify_fn(msg)
+                radar_feed = {c["person_name"].lower(): c for c in self._stealth_radar.feed(min_score=60, limit=30)}
+                for w in watch_rows:
+                    cand = radar_feed.get(str(w["canonical_name"]).lower())
+                    if cand is None:
+                        continue
+                    fid = str(w["id"])
+                    tag = f"stealth:{cand['stage']}:{cand['stealth_score']}"
+                    prev_meta = json.loads(w.get("enrichment_json") or "{}")
+                    seen_alerts = set(prev_meta.get("alerted_deltas") or [])
+                    if tag in seen_alerts:
+                        continue
+                    comp = f" ({w['current_company']})" if w.get("current_company") else ""
+                    breakouts.append(f"- **{w['canonical_name']}**{comp} [stealth breakout]: score {cand['stealth_score']}/100 ({', '.join(cand['signal_types'])})")
+                    with self._db._lock:
+                        cur_meta = dict(prev_meta)
+                        cur_meta["alerted_deltas"] = sorted(seen_alerts | {tag})[-12:]
+                        self._db._conn.execute("UPDATE founder_entities SET enrichment_json = ? WHERE id = ? AND tenant_id = ?", (json.dumps(cur_meta), fid, self._tid))
+                        self._db._conn.commit()
+            except Exception:
+                pass
+
+        combined = lines + breakouts
+        if combined and notify_fn is not None:
+            parts: list[str] = []
+            if lines:
+                parts.append("**Founder Revisit Radar:**\n" + "\n".join(lines[:6]))
+            if breakouts:
+                parts.append("**Anti-Portfolio Breakout Radar:**\n" + "\n".join(breakouts[:6]))
+            try:
+                await notify_fn("\n\n".join(parts))
             except Exception as e:
                 self._journal.write("error", where="founder_graph.notify", error=type(e).__name__)
-        return lines
+        return combined
 
     async def run_forever(self, notify_fn: Any = None, *, interval_s: float = 12 * 3600.0) -> None:
         sender = getattr(notify_fn, "send", notify_fn)
         await asyncio.sleep(300.0)
         while True:
             try:
+                if self._apps is not None:
+                    await self.ingest_ambient_sources()
                 await self.check_deltas(sender)
             except Exception as e:
                 self._journal.write("error", where="founder_graph.loop", error=type(e).__name__)

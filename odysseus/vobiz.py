@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from typing import Any, Awaitable, Callable
 
 from .conversation import Conversation, split_message
@@ -51,6 +52,17 @@ def base(auth_id: str) -> str:
     return f"https://api.vobiz.ai/api/v1/Account/{auth_id}/WhatsApp"
 
 
+def _sanitize_template_param(text: str, limit: int = OPENING_MOST) -> str:
+    """Meta/Vobiz WhatsApp template text params disallow newlines, tabs, control chars, and >3 consecutive spaces."""
+    cleaned = re.sub(r"[\x00-\x1f\x7f]+", " ", str(text or ""))
+    collapsed = " ".join(cleaned.split())
+    if not collapsed:
+        return "an update"
+    if len(collapsed) > limit:
+        return collapsed[: max(4, limit - 3)].rstrip() + "..."
+    return collapsed
+
+
 class VobizChat:
     """The owner's WhatsApp thread on the Vobiz number, as conversation.py sees it."""
 
@@ -69,7 +81,7 @@ class VobizChat:
         self.who = ""       # the sender's name as WhatsApp gives it; used only when someone joins (people.py)
         self.channel = "whatsapp"
         self.route = "vobiz"
-        self.template, self.template_lang = "", "en"     # an approved opening line for writing after a day's silence, if the owner has one
+        self.template, self.template_lang, self.template_category = "", "en", "UTILITY"     # an approved opening line for writing after a day's silence, if the owner has one
         # Said once to a person who joins on this number, after the welcome: one more company carries what they send.
         self.welcome_more = "\n\nOne more thing about this number: messages on it pass through the telephone company that provides it, which can read them."
 
@@ -158,16 +170,31 @@ class VobizChat:
                 if found:
                     self.template = found
             if self.template:
-                first = " ".join(str((body.get("text") or {}).get("body") or (body.get("media") or {}).get("caption") or "a file for you").split())
-                first = first[:OPENING_MOST] + ("..." if len(first) > OPENING_MOST else "")
-                opened, back = await self._http("POST", self._url, {"channel_id": self._channel, "to": "+" + self._to, "type": "template", "template": {
-                    "name": self.template, "language": {"code": self.template_lang}, "category": "utility",
-                    "components": [{"type": "body", "parameters": [{"type": "text", "text": first or "an update"}]}]}})
-                self._journal.write("wa_out", route=self.route, type="template", ok=opened < 300, id=sent_id(back) if opened < 300 else "")
+                raw_first = str((body.get("text") or {}).get("body") or (body.get("media") or {}).get("caption") or "a file for you")
+                first = _sanitize_template_param(raw_first, OPENING_MOST)
+                tpl_body: dict[str, Any] = {
+                    "name": self.template,
+                    "language": {"code": self.template_lang},
+                    "components": [{"type": "body", "parameters": [{"type": "text", "text": first}]}],
+                }
+                if self.template_category:
+                    tpl_body["category"] = self.template_category
+                opened, back = await self._http("POST", self._url, {"channel_id": self._channel, "to": "+" + self._to, "type": "template", "template": tpl_body})
+                if opened == 400 and "category" in tpl_body:
+                    tpl_no_cat = {k: v for k, v in tpl_body.items() if k != "category"}
+                    opened2, back2 = await self._http("POST", self._url, {"channel_id": self._channel, "to": "+" + self._to, "type": "template", "template": tpl_no_cat})
+                    if opened2 < 300 or opened2 != opened:
+                        opened, back = opened2, back2
+                detail = (json.dumps(back, ensure_ascii=False) if isinstance(back, (dict, list)) else str(back or ""))[:180]
+                self._journal.write(
+                    "wa_out", route=self.route, type="template", ok=opened < 300,
+                    id=sent_id(back) if opened < 300 else "",
+                    **({"error": detail} if opened >= 300 and detail else {}),
+                )
                 if opened < 300:
                     await self._post(body, again=False)
                     return
-                said = f"the approved opening line was refused too ({opened})"
+                said = f"the approved opening line was refused too ({opened})" + (f": {detail}" if detail else "")
         if self.api_health is not None:
             self.api_health.report_error("vobiz", said, status_code=status)
         # Most often: no conversation is open, which is the 24-hour window. Raised so the reply is not counted as delivered.
@@ -232,7 +259,7 @@ class Vobiz(WhatsApp):
         self._react_denied_until = 0.0
         self._wait_s = float(getattr(getattr(conversation, "_gate", None), "_timeout_s", WAIT_S) or WAIT_S)
         self._typed = TypedAnswers(self._clock, wait_s=self._wait_s)
-        self.template, self.template_lang = "", "en"     # set by the program from the owner's settings (ODYSSEUS_WA_TEMPLATE)
+        self.template, self.template_lang, self.template_category = "", "en", "UTILITY"     # set by the program from the owner's settings (ODYSSEUS_WA_TEMPLATE)
         self._typed_by = {self._owner: self._typed}       # each person's own waiting questions: one person's word never answers another's
         self.number = self._number
         self._line_id = ""          # Meta's id for the number, as the last delivery gave it; needed to fetch a file
@@ -264,7 +291,9 @@ class Vobiz(WhatsApp):
             if item.get("name") == TEMPLATE_NAME and str(item.get("status") or "").lower() == "approved":
                 self.template = TEMPLATE_NAME
                 self.template_lang = str(item.get("language") or "en") or "en"
-                self._journal.write("vobiz", notice="template_auto_enabled", template=self.template, lang=self.template_lang)
+                cat = str(item.get("category") or "UTILITY").strip().upper()
+                self.template_category = cat or "UTILITY"
+                self._journal.write("vobiz", notice="template_auto_enabled", template=self.template, lang=self.template_lang, category=self.template_category)
                 return self.template
         return ""
 
@@ -286,7 +315,7 @@ class Vobiz(WhatsApp):
             react_allowed=lambda: self._clock() >= self._react_denied_until,
             on_react_denied=self._deny_react,
         )
-        chat.template, chat.template_lang = self.template, self.template_lang
+        chat.template, chat.template_lang, chat.template_category = self.template, self.template_lang, self.template_category
         return chat
 
     async def _handle(self, m: dict[str, Any]) -> None:

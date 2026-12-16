@@ -35,6 +35,7 @@ class EnginesBundle:
     places_engine: Any = None
     sourcing_engine: Any = None
     founder_graph: Any = None
+    stealth_radar: Any = None
     clarify_broker: Any = None
     unified_db: Any = None
     memory_consolidator: Any = None
@@ -363,16 +364,27 @@ def build_engines(
         eng.instructions_extra += "\n\n" + sourcing_mod.PROMPT
 
         from .. import founder_graph as founder_graph_mod
+        from .. import stealth_radar as stealth_radar_mod
 
         eng.founder_graph = founder_graph_mod.FounderIntelligenceGraph(
             unified_db, str(settings.owner_id), journal,
             knowledge=eng.knowledge_graph,
             exa=getattr(shared, "exa", None),
             attio=conn.attio,
+            apps=conn.apps,
             second_call=shared.second_call,
             now=now,
         )
-        eng.instructions_extra += "\n\n" + founder_graph_mod.PROMPT
+        eng.stealth_radar = stealth_radar_mod.StealthRadarEngine(
+            unified_db, str(settings.owner_id), journal,
+            founder_graph=eng.founder_graph,
+            knowledge=eng.knowledge_graph,
+            exa=getattr(shared, "exa", None),
+            github_token=settings.github_token,
+            now=now,
+        )
+        eng.founder_graph._stealth_radar = eng.stealth_radar
+        eng.instructions_extra += "\n\n" + founder_graph_mod.PROMPT + "\n\n" + stealth_radar_mod.PROMPT
 
     from ..kernel.clarify import ClarifyBroker
     from ..kernel.code_mode import CodeModeBridge
@@ -419,6 +431,7 @@ def build_engines(
         canvas_sink=(lambda title, html: web_app_box["web"].chat().canvas(title, html)) if (host and settings.web_token) else None,
         bundles=eng.action_bundles, anticipation=eng.anticipation_engine, evolution=eng.evolution_engine,
         a2a=eng.a2a_hub, places=eng.places_engine, sourcing=eng.sourcing_engine, founder_graph=eng.founder_graph,
+        stealth_radar=eng.stealth_radar,
         reflexion=eng.reflexion_store, clarify_broker=eng.clarify_broker, workspace=eng.workspace,
         artifacts=eng.artifact_studio, tainted_fn=lambda text: _after_reading(conn.gate.taint, text),
     )

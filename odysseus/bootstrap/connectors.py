@@ -112,6 +112,8 @@ async def build_connectors(
             openai_api_key=getattr(settings, "openai_api_key", ""),
             gemini_api_key=getattr(settings, "gemini_api_key", ""),
         ).embed_sync
+        if unified_db is not None and getattr(getattr(unified_db, "_embed", None), "__name__", "") == "semantic_hash_embed":
+            unified_db._embed = dense_embed
     connector = (
         ComposioBackend(settings.composio_api_key, f"odysseus-{settings.owner_id}")
         if settings.composio_api_key else None

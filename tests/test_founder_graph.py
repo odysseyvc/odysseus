@@ -232,3 +232,109 @@ async def test_waterfall_enrichment_resurfacing_prefetch_and_security_registry(t
     assert tools["founder_enrich"].decide({"founder": "Vikram Bose"}) == "allow"
     assert tools["founder_enrich"].decide({"founder": "secret project"}) == "ask"
     assert isinstance(json.loads((await tools["founder_export"].handler({}))["content"][0]["text"]), list)
+
+
+async def test_ambient_capture_breakout_watcher_and_tool_server_wiring(tmp_path: Path):
+    import odysseus.tools as tools_mod
+    from test_slice import FakeSpec
+
+    now_ref = [datetime(2026, 12, 16, 12, 0, 0)]
+
+    class _FakeApps:
+        async def my_address(self) -> str:
+            return "partner@fund.example"
+
+        async def messages(self, q: str, limit: int = 40):
+            return [
+                {
+                    "id": "m_promo",
+                    "from": "Newsletter <digest@substack.example>",
+                    "subject": "Weekly Tech Digest",
+                    "labelIds": ["CATEGORY_PROMOTIONS"],
+                },
+                {
+                    "id": "m_team",
+                    "from": "Colleague <colleague@fund.example>",
+                    "subject": "Internal note",
+                },
+                {
+                    "id": "m_founder",
+                    "from": "Anika Rao <anika@vortexrobotics.example>",
+                    "subject": "Intro + Seed Pitch Deck — Vortex Robotics",
+                    "snippet": "Raising a $3M pre-seed for industrial autonomy.",
+                    "messageTimestamp": "2026-12-15T10:00:00Z",
+                },
+            ]
+
+        async def events_between(self, since, until):
+            return [
+                {
+                    "id": "ev_1",
+                    "summary": "Founder Sync: Vortex Robotics",
+                    "start": {"dateTime": "2026-12-15T15:00:00+05:30"},
+                    "attendees": [
+                        {"email": "partner@fund.example", "self": True},
+                        {"email": "dev@vortexrobotics.example", "displayName": "Dev Sharma"},
+                    ],
+                }
+            ]
+
+    class _FakeExa:
+        def search(self, query: str, num_results: int = 5):
+            return [
+                SimpleNamespace(
+                    url="https://novaorbital.example",
+                    title="Devika Sen - Launched Nova Orbital seed round",
+                    snippet="Seed round closed for orbital propulsion hardware.",
+                )
+            ]
+
+    db = UnifiedDB(tmp_path / "amb.db", now=lambda: now_ref[0])
+    j = Journal(tmp_path / "amb.jsonl")
+    kg = KnowledgeGraph(db, "owner-1", j, now=lambda: now_ref[0])
+    fg = FounderIntelligenceGraph(
+        db, "owner-1", j, knowledge=kg, apps=_FakeApps(), exa=_FakeExa(), now=lambda: now_ref[0],
+    )
+
+    stats = await fg.ingest_ambient_sources(days=3)
+    assert stats["created"] == 2
+    assert await fg.ingest_ambient_sources(days=3) == {"candidates": 2, "created": 0, "interactions": 0}
+    assert any(r["canonical_name"] == "Anika Rao" for r in fg.recall("Vortex"))
+    assert any(r["canonical_name"] == "Dev Sharma" for r in fg.recall("Dev Sharma"))
+
+    # Anti-portfolio breakout watcher on a stale passed founder
+    await fg.capture_async({
+        "name": "Devika Sen",
+        "company": "Nova Orbital",
+        "status": "passed",
+        "date": "2026-10-01",
+        "summary": "Too early at first meeting.",
+    })
+    alerts: list[str] = []
+
+    async def notify(msg: str) -> None:
+        alerts.append(msg)
+
+    deltas = await fg.check_deltas(notify)
+    assert deltas and len(alerts) == 1 and "Breakout Radar" in alerts[0] and "Devika Sen" in alerts[0]
+    # Re-running check_deltas does not re-alert
+    assert await fg.check_deltas(notify) == [] and len(alerts) == 1
+
+    # Verify make_tool_server exposes both founder_* and stealth_* when passed cleanly
+    from odysseus.memory import MemoryStore
+    from odysseus.stealth_radar import StealthRadarEngine
+    captured = {}
+
+    def _cap(name, tools, **more):
+        captured["names"] = {t.name for t in tools}
+        return {"name": name}
+
+    orig = tools_mod.create_sdk_mcp_server
+    tools_mod.create_sdk_mcp_server = _cap
+    try:
+        sr = StealthRadarEngine(db, "owner-1", j, founder_graph=fg)
+        tools_mod.make_tool_server(FakeSpec(), j, MemoryStore(tmp_path / "m"), founder_graph=fg, stealth_radar=sr)
+        assert {"founder_capture", "founder_recall", "stealth_watch", "stealth_scan", "stealth_radar_feed"} <= captured["names"]
+    finally:
+        tools_mod.create_sdk_mcp_server = orig
+    db.close()

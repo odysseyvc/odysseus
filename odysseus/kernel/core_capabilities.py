@@ -32,6 +32,7 @@ def build_sota_registry(
     places: Any = None,
     sourcing: Any = None,
     founder_graph: Any = None,
+    stealth_radar: Any = None,
     reflexion: Any = None,
     clarify_broker: Any = None,
     workspace: Any = None,
@@ -255,6 +256,9 @@ def build_sota_registry(
 
     if founder_graph is not None:
         founder_graph.register_into(reg, tainted_fn=tainted_fn)
+
+    if stealth_radar is not None:
+        stealth_radar.register_into(reg, tainted_fn=tainted_fn)
 
     if reflexion is not None:
         reflexion.register_into(reg)

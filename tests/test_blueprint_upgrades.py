@@ -185,3 +185,35 @@ async def test_three_way_event_triage_verifier_critic_and_vault(tmp_path: Path):
     ok_good, _ = await vault.autofill_for_browser("https://app.example.com/login", lambda u, p: asyncio.sleep(0, result=got.append((u, p))))
     assert ok_good and got == [("founder@example.com", "TopSecretVaultPass!")]
     db.close()
+
+
+def test_vc_concept_clusters_and_dense_sync_cooldown(tmp_path: Path):
+    from odysseus.kernel.db import cosine_sim
+
+    # Offline concept clusters bridge VC/deep-tech domain terminology
+    s_same = cosine_sim(semantic_hash_embed("aerospace thruster"), semantic_hash_embed("rocket propulsion"))
+    s_diff = cosine_sim(semantic_hash_embed("aerospace thruster"), semantic_hash_embed("coffee espresso latte"))
+    assert s_same > s_diff and s_same > 0.35
+
+    s_vc = cosine_sim(semantic_hash_embed("stealth founder fundraise"), semantic_hash_embed("startup seed round"))
+    assert s_vc > 0.35
+
+    calls = 0
+
+    def _sync_vec(text: str) -> list[float]:
+        nonlocal calls
+        calls += 1
+        return [float(len(text)), 1.0] + [0.0] * 126
+
+    emb = DenseEmbedder(sync_remote_fn=_sync_vec)
+    v1 = emb.embed_sync("seed stage robotics")
+    v2 = emb.embed_sync("seed stage robotics")
+    assert len(v1) == 128 and v1 == v2 and calls == 1 and emb.cache_hits == 1
+
+    # Sync error triggers cooldown and falls back cleanly without raising
+    def _boom(_text: str) -> list[float]:
+        raise TimeoutError("simulated timeout")
+
+    emb_err = DenseEmbedder(sync_remote_fn=_boom)
+    v_fb = emb_err.embed_sync("nuclear fusion reactor")
+    assert len(v_fb) == 128 and emb_err._cooldown_until > 0.0

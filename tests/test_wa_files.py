@@ -143,3 +143,28 @@ async def test_without_an_approved_line_or_if_it_is_refused_the_refusal_stands(t
 def test_the_opening_line_says_what_it_is_and_carries_the_first_words():
     from odysseus.vobiz import OPENING_MOST, TEMPLATE_BODY, TEMPLATE_NAME
     assert "{{1}}" in TEMPLATE_BODY and TEMPLATE_NAME == "assistant_update" and OPENING_MOST <= 200
+
+
+async def test_vobiz_template_sanitizes_newlines_and_retries_without_category_on_400(tmp_path):
+    from odysseus.vobiz import _sanitize_template_param
+
+    assert "\n" not in _sanitize_template_param("Line 1\n\tLine 2    Line 3")
+    calls = []
+
+    async def http(method, url, body):
+        calls.append(body)
+        if body.get("type") == "text" and len(calls) == 1:
+            return 400, {"error": "open conversation required for text messages"}
+        if body.get("type") == "template" and "category" in body.get("template", {}):
+            return 400, {"error": "unexpected category field"}
+        return 201, {"id": "ok-1"}
+
+    chat = VobizChat(
+        http, "https://api.vobiz.ai/api/v1/Account/MA_TEST/WhatsApp/Message/", "chan-1",
+        "447700900123", Journal(tmp_path / "jv.jsonl"), TypedAnswers(lambda: 0.0),
+    )
+    chat.template = "assistant_update"
+    await chat.send("Heads up\nNew launch detected")
+    assert [c["type"] for c in calls] == ["text", "template", "template", "text"]
+    assert "category" in calls[1]["template"] and "category" not in calls[2]["template"]
+    assert "\n" not in calls[2]["template"]["components"][0]["parameters"][0]["text"]

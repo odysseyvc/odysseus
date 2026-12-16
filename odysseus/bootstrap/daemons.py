@@ -218,6 +218,8 @@ async def start_daemons(
             me.tasks.append(asyncio.create_task(eng.sourcing_engine.run_forever(notify)))
     if getattr(eng, "founder_graph", None) is not None:
         me.tasks.append(asyncio.create_task(eng.founder_graph.run_forever(notify)))
+    if getattr(eng, "stealth_radar", None) is not None:
+        me.tasks.append(asyncio.create_task(eng.stealth_radar.run_forever(notify)))
     if briefer is not None:
         me.tasks.append(asyncio.create_task(briefer.run_forever()))
     if conn.reading_on and host and settings.reading_repo and settings.reading_token and re.fullmatch(r"\d\d:\d\d", settings.review_at):
