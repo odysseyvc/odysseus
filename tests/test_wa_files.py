@@ -102,7 +102,7 @@ def test_a_file_asked_for_in_a_chat_goes_to_that_chat_when_it_can_take_files():
     from odysseus.bootstrap import connectors as conn_mod
     from odysseus.bootstrap import engines as eng_mod
     src = inspect.getsource(boot_mod) + "\n" + inspect.getsource(conn_mod) + "\n" + inspect.getsource(eng_mod)
-    assert "def files_go_to(" in src and len(re.findall(r"deliver\((?:conn\.)?shelf,\s*\w+,\s*(?:conn\.)?files_go_to\(\)\)", src)) == 4
+    assert "def files_go_to(" in src and len(re.findall(r"deliver\((?:conn\.)?shelf,\s*\w+,\s*(?:conn\.)?files_go_to\(\)\)", src)) == 5
 
 
 async def test_after_a_days_silence_the_approved_line_opens_the_chat_and_the_message_follows(tmp_path):

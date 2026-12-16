@@ -271,16 +271,19 @@ def build_sota_registry(
             name="render_pdf", description=artifacts.SCHEMAS["render_pdf"][0],
             schema=artifacts.SCHEMAS["render_pdf"][1], handler=ah["render_pdf"],
             risk=CHANGE, decide=ALLOW,
+            describe=lambda a: f"Render PDF `{a.get('filename', 'document.pdf')}`",
         ))
         reg.register(CapabilitySpec(
             name="build_deck", description=artifacts.SCHEMAS["build_deck"][0],
             schema=artifacts.SCHEMAS["build_deck"][1], handler=ah["build_deck"],
             risk=CHANGE, decide=ALLOW,
+            describe=lambda a: f"Build slide deck `{a.get('filename', 'deck.pptx')}`",
         ))
         reg.register(CapabilitySpec(
             name="edit_artifact", description=artifacts.SCHEMAS["edit_artifact"][0],
             schema=artifacts.SCHEMAS["edit_artifact"][1], handler=ah["edit_artifact"],
             risk=CHANGE, decide=ALLOW,
+            describe=lambda a: f"Edit artifact `{a.get('file_id', '')}`",
         ))
         reg.register(CapabilitySpec(
             name="inspect_artifact", description=artifacts.SCHEMAS["inspect_artifact"][0],

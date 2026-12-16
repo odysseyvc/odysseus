@@ -701,13 +701,13 @@ def convert_to_pdf_local(data: bytes, filename: str) -> bytes | None:
     safe_name = Path(str(filename or "doc.pptx")).name
     try:
         with tempfile.TemporaryDirectory() as tmp:
-            in_path = Path(tmp) / safe_name
-            in_path.write_bytes(data)
+            tmp_in_path = Path(tmp) / safe_name
+            tmp_in_path.write_bytes(data)
             res = subprocess.run(
-                [soffice, "--headless", "--convert-to", "pdf", "--outdir", tmp, str(in_path)],
+                [soffice, "--headless", "--convert-to", "pdf", "--outdir", tmp, str(tmp_in_path)],
                 capture_output=True, timeout=60,
             )
-            pdf_path = Path(tmp) / (in_path.stem + ".pdf")
+            pdf_path = Path(tmp) / (tmp_in_path.stem + ".pdf")
             if res.returncode == 0 and pdf_path.exists():
                 return pdf_path.read_bytes()
     except Exception:
