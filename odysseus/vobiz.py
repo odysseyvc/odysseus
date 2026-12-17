@@ -30,6 +30,7 @@ What differs, and is all this file holds:
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 import json
 import re
 from typing import Any, Awaitable, Callable
@@ -70,13 +71,15 @@ class VobizChat:
                  *, meta_http: Http | None = None, line_id: str = "", api_health: Any = None,
                  discover_template: Callable[[], Awaitable[str]] | None = None,
                  react_allowed: Callable[[], bool] | None = None,
-                 on_react_denied: Callable[[], None] | None = None):
+                 on_react_denied: Callable[[], None] | None = None,
+                 on_sent: Callable[[str, str, str], None] | None = None):
         self._http, self._url, self._channel, self._to, self._journal, self._typed = http, url, channel_id, to, journal, typed
         self._meta_http, self._line_id = meta_http, line_id
         self.api_health = api_health
         self._discover_template = discover_template
         self._react_allowed = react_allowed
         self._on_react_denied = on_react_denied
+        self._on_sent = on_sent
         self.heard_id = ""
         self.who = ""       # the sender's name as WhatsApp gives it; used only when someone joins (people.py)
         self.channel = "whatsapp"
@@ -156,7 +159,12 @@ class VobizChat:
         if status < 300:
             if self.api_health is not None:
                 self.api_health.report_ok("vobiz")
-            self._journal.write("wa_out", route=self.route, type=str(body.get("type", ""))[:20], chars=size_of(body), id=sent_id(data))
+            mid = sent_id(data)
+            self._journal.write("wa_out", route=self.route, type=str(body.get("type", ""))[:20], chars=size_of(body), id=mid)
+            if mid and body.get("type") == "text" and self._on_sent is not None:
+                txt = str((body.get("text") or {}).get("body") or "")
+                if txt:
+                    self._on_sent(mid, self._to, txt)
             return
         error = data.get("error") if isinstance(data, dict) else data
         said = json.dumps(error) if isinstance(error, dict) else str(error)
@@ -248,13 +256,15 @@ class Vobiz(WhatsApp):
 
     def __init__(self, conversation: Conversation, journal: Journal, http: Http, *, auth_id: str, channel_id: str, number: str,
                  owner_number: str, secret: str, owner_id: int, meta_http: Http | None = None, api_health: Any = None,
-                 auto_template: bool = False, **more: Any):
+                 auto_template: bool = False, on_delivery_failed: Callable[[str], Awaitable[None]] | None = None, **more: Any):
         super().__init__(conversation, journal, http, phone_id="", owner_number=owner_number, app_secret=secret, verify_token="",
                          owner_id=owner_id, **more)
         self._base, self._channel, self._number = base(auth_id), channel_id, digits(number)
         self._meta_http = meta_http
         self.api_health = api_health
         self.auto_template = bool(auto_template)
+        self.on_delivery_failed = on_delivery_failed
+        self._sent_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._template_checked_at = 0.0
         self._react_denied_until = 0.0
         self._wait_s = float(getattr(getattr(conversation, "_gate", None), "_timeout_s", WAIT_S) or WAIT_S)
@@ -314,6 +324,7 @@ class Vobiz(WhatsApp):
             discover_template=self._discover_template if self.auto_template and not self.template else None,
             react_allowed=lambda: self._clock() >= self._react_denied_until,
             on_react_denied=self._deny_react,
+            on_sent=lambda mid, dest, txt: self._remember_sent(mid, dest, txt, retried=False),
         )
         chat.template, chat.template_lang, chat.template_category = self.template, self.template_lang, self.template_category
         return chat
@@ -402,10 +413,82 @@ class Vobiz(WhatsApp):
                 if statuses:
                     found = True
                     reports(self._journal, "vobiz", statuses)
+                    self._check_async_131047(statuses)
         outcome = str(payload.get("status") or event.get("status") or "")[:20]
         if not found and outcome not in ("sent", "read"):
             self._journal.write("wa_status", route="vobiz", event=str(event.get("event_type") or "")[:40], status=outcome,
                                 id=str(payload.get("message_id") or payload.get("id") or "")[-16:])
+
+    def _remember_sent(self, mid: str, to: str, text: str, *, retried: bool = False) -> None:
+        key = str(mid or "").strip()
+        if not key:
+            return
+        self._sent_cache[key] = {"to": to, "text": text, "retried": retried}
+        self._sent_cache.move_to_end(key)
+        while len(self._sent_cache) > 50:
+            self._sent_cache.popitem(last=False)
+
+    def _check_async_131047(self, statuses: Any) -> None:
+        if not isinstance(statuses, list):
+            return
+        for s in statuses:
+            if not isinstance(s, dict) or str(s.get("status") or "").lower() != "failed":
+                continue
+            errs = s.get("errors") if isinstance(s.get("errors"), list) else ()
+            is_window = any(
+                (isinstance(e, dict) and (e.get("code") == 131047 or "re-engagement" in str(e.get("title") or e.get("message") or "").lower()))
+                for e in errs
+            )
+            if not is_window:
+                continue
+            sid = str(s.get("id") or "").strip()
+            cached = self._sent_cache.pop(sid, None)
+            if cached is None and sid:
+                tail = sid[-16:]
+                match_k = next((k for k in reversed(self._sent_cache) if k.endswith(tail)), None)
+                if match_k is not None:
+                    cached = self._sent_cache.pop(match_k)
+            if cached is not None:
+                try:
+                    t = asyncio.get_running_loop().create_task(
+                        self._recover_131047(cached["to"], cached["text"], bool(cached.get("retried")))
+                    )
+                    self._tasks.add(t)
+                    t.add_done_callback(self._tasks.discard)
+                except RuntimeError:
+                    pass
+
+    async def _recover_131047(self, to: str, text: str, already_retried: bool) -> None:
+        if not already_retried:
+            if not self.template and self.auto_template:
+                await self._discover_template()
+            if self.template:
+                c = self.chat(to)
+                c._on_sent = lambda mid, dest, t: self._remember_sent(mid, dest, t, retried=True)
+                first = _sanitize_template_param(text, OPENING_MOST)
+                tpl_body: dict[str, Any] = {
+                    "name": self.template,
+                    "language": {"code": self.template_lang},
+                    "components": [{"type": "body", "parameters": [{"type": "text", "text": first}]}],
+                }
+                if self.template_category:
+                    tpl_body["category"] = self.template_category
+                opened, back = await c._http("POST", c._url, {"channel_id": c._channel, "to": "+" + c._to, "type": "template", "template": tpl_body})
+                if opened == 400 and "category" in tpl_body:
+                    opened, back = await c._http("POST", c._url, {"channel_id": c._channel, "to": "+" + c._to, "type": "template", "template": {k: v for k, v in tpl_body.items() if k != "category"}})
+                if opened < 300:
+                    try:
+                        await c.send(text)
+                        self._journal.write("wa_131047_recovered", via="template")
+                        return
+                    except Exception:
+                        pass
+        if self.on_delivery_failed is not None:
+            try:
+                await self.on_delivery_failed(text)
+                self._journal.write("wa_131047_recovered", via="fallback")
+            except Exception as e:
+                self._journal.write("error", where="vobiz.131047_fallback", error=type(e).__name__)
 
     async def _download(self, media_id: str) -> tuple[bytes | None, int]:
         """A file arrives as an id. Vobiz hands over its bytes for that id and the number it came to."""

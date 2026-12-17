@@ -80,9 +80,13 @@ class FallbackLLMProvider:
         routes: list[tuple[str, LLMProvider, str]],
         *,
         cooldowns: RouteCooldownRegistry | None = None,
+        journal: Any = None,
+        api_health: Any = None,
     ):
         self._routes = list(routes)
         self._cooldowns = cooldowns or RouteCooldownRegistry()
+        self._journal = journal
+        self._api_health = api_health
         self._route_params = [set(inspect.signature(prov.complete).parameters) for _rn, prov, _m in self._routes]
 
     async def complete(
@@ -134,6 +138,19 @@ class FallbackLLMProvider:
                 if not cls.should_fallback:
                     raise
                 self._cooldowns.arm(route_name, reason=cls.reason, retry_after_s=cls.retry_after_s)
+                prov_key = route_name.split(":", 1)[0]
+                if self._api_health is not None and hasattr(self._api_health, "report_error"):
+                    try:
+                        self._api_health.report_error(prov_key, str(exc)[:200], status_code=cls.status_code or None)
+                    except Exception:
+                        pass
+                if self._journal is not None:
+                    self._journal.write(
+                        "llm_failover",
+                        from_route=route_name,
+                        reason=cls.reason.value,
+                        status=cls.status_code,
+                    )
                 continue
         if last_exc is not None:
             raise last_exc
@@ -146,7 +163,13 @@ class FallbackLLMProvider:
                 await close_fn()
 
 
-def select_provider_chain(settings: Settings, model: str) -> LLMProvider:
+def select_provider_chain(
+    settings: Settings,
+    model: str,
+    *,
+    journal: Any = None,
+    api_health: Any = None,
+) -> LLMProvider:
     """Build primary provider wrapped in `FallbackLLMProvider` when secondary provider keys are configured."""
     target = (model or settings.model).strip()
     primary = select_provider(settings, target)
@@ -165,10 +188,13 @@ def select_provider_chain(settings: Settings, model: str) -> LLMProvider:
         anth_m = settings.model
         routes.append((f"anthropic:{anth_m}", AnthropicProvider(settings.anthropic_api_key, cache_1h=bool(getattr(settings, "cache_1h", False))), anth_m))
     if p_kind != "openai" and getattr(settings, "openai_api_key", ""):
-        routes.append(("openai:gpt-4o", OpenAICompatProvider(settings.openai_api_key, base_url=OPENAI_URL), "gpt-4o"))
+        oai_m = getattr(settings, "openai_model", "") or "gpt-4o"
+        routes.append((f"openai:{oai_m}", OpenAICompatProvider(settings.openai_api_key, base_url=OPENAI_URL), oai_m))
     if p_kind != "gemini" and getattr(settings, "gemini_api_key", ""):
-        routes.append(("gemini:gemini-2.5-pro", OpenAICompatProvider(settings.gemini_api_key, base_url=GEMINI_OAI_URL), "gemini-2.5-pro"))
+        gem_m = getattr(settings, "gemini_model", "") or "gemini-2.5-pro"
+        routes.append((f"gemini:{gem_m}", OpenAICompatProvider(settings.gemini_api_key, base_url=GEMINI_OAI_URL), gem_m))
     if p_kind != "xai" and getattr(settings, "xai_api_key", ""):
-        routes.append(("xai:grok-3", OpenAICompatProvider(settings.xai_api_key, base_url=XAI_URL), "grok-3"))
+        grok_m = getattr(settings, "grok_model", "") or "grok-3"
+        routes.append((f"xai:{grok_m}", OpenAICompatProvider(settings.xai_api_key, base_url=XAI_URL), grok_m))
 
-    return primary if len(routes) == 1 else FallbackLLMProvider(routes)
+    return primary if len(routes) == 1 else FallbackLLMProvider(routes, journal=journal, api_health=api_health)

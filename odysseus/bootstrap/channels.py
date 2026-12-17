@@ -181,6 +181,7 @@ def build_channels(
             owner_id=settings.owner_id, ids_file=settings.data_dir / "whatsapp.json",
             people=lambda: getattr(shared, "house", None), meta_http=vobiz_meta_http, api_health=conn.api_health,
             auto_template=settings.wa_template_auto and not settings.wa_template,
+            on_delivery_failed=telegram.send if settings.notify_on == "whatsapp" else None,
         )
         vobiz.template, vobiz.template_lang = settings.wa_template, settings.wa_template_lang
         me.closers += [attach_vobiz(vobiz, shared.door), close_via]

@@ -15,8 +15,10 @@ from odysseus.kernel.scorecard import (
     compute_journal_scorecard,
     fetch_live_scorecard,
     format_journal_scorecard,
+    format_regression_report,
     format_scorecard,
     generate_regression_stubs,
+    mine_regression_cases,
 )
 
 
@@ -55,6 +57,7 @@ def main() -> int:
     parser.add_argument("--journal", type=Path, default=None, help="Optional JSONL journal path to summarize locally")
     parser.add_argument("--vps", action="store_true", help="Pull tail of live VPS journal read-only via var/live/vps.txt")
     parser.add_argument("--emit-regressions", type=Path, default=None, help="Write pytest regression stubs from journal failures")
+    parser.add_argument("--mine-regressions", action="store_true", help="Print prioritized slow/error/WA-drop regression clusters")
     args = parser.parse_args()
 
     if args.vps or args.journal is not None:
@@ -72,6 +75,8 @@ def main() -> int:
                         continue
         report = compute_journal_scorecard(records, days=args.days)
         print(format_journal_scorecard(report, days=args.days))
+        if args.mine_regressions:
+            print("\n" + format_regression_report(mine_regression_cases(records, days=args.days), days=args.days))
         if args.emit_regressions is not None:
             args.emit_regressions.parent.mkdir(parents=True, exist_ok=True)
             args.emit_regressions.write_text(generate_regression_stubs(report), encoding="utf-8")

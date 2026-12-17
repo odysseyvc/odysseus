@@ -383,10 +383,86 @@ def extract_ambient_calendar_candidates(
                 "verdict": "met",
                 "status": "met",
                 "summary": f'Met on calendar: "{summary}"',
-                "source_ref": sref,
-                "date": start_raw[:10] if len(start_raw) >= 10 else "",
-            })
+            "source_ref": sref,
+            "date": start_raw[:10] if len(start_raw) >= 10 else "",
+        })
     return out
+
+
+_FR_LINE_RE = re.compile(
+    r"^[ \t]*(?:[-*•]|\d+[.)])\s+([A-Z][A-Za-z'’.\-]+(?:\s+[A-Z][A-Za-z'’.\-]+){1,3})\s*(?:\(([^)]+)\)|—\s*([^—\n]+?)|-\s*([^-\n]+?))\s*(?:[—\-:|]\s*(.+))?$",
+    re.M,
+)
+
+
+def extract_friday_review_founders(
+    text: str,
+    *,
+    source_ref: str = "friday_review",
+    default_date: str = "",
+) -> list[dict[str, Any]]:
+    """Parse structured Weekly / Friday Review lines into deduplicated founder capture dicts."""
+    src = str(text or "")
+    out: list[dict[str, Any]] = []
+    idx = 0
+    for raw_line in src.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if "|" in line and not line.startswith(("-", "*")):
+            cols = [c.strip() for c in line.split("|") if c.strip()]
+            if len(cols) >= 3 and re.match(r"^[A-Z][a-zA-Z'’-]+(?:\s+[A-Z][a-zA-Z'’-]+){0,2}$", cols[1]):
+                idx += 1
+                team, name, company = cols[0], cols[1], cols[2]
+                rest = " ".join(cols[3:])
+                st = _infer_verdict(rest)
+                out.append({
+                    "name": name,
+                    "company": company,
+                    "team_member": team,
+                    "status": st,
+                    "verdict": st,
+                    "channel": "friday_review_email",
+                    "summary": _clean(rest or line, 280),
+                    "source_ref": f"{source_ref}#row{idx}",
+                    "date": default_date,
+                })
+                continue
+        m = _FR_LINE_RE.match(line)
+        if not m:
+            continue
+        idx += 1
+        name = _clean(m.group(1), 80)
+        company = _clean(m.group(2) or m.group(3) or m.group(4) or "", 100)
+        rest = _clean(m.group(5) or "", 280)
+        st = _infer_verdict(rest or line)
+        intro_m = re.search(r"\bintro(?:duced)?\s+(?:by|via)\s+([A-Z][a-zA-Z'’-]+(?:\s+[A-Z][a-zA-Z'’-]+){0,2})", rest)
+        out.append({
+            "name": name,
+            "company": company,
+            "status": st,
+            "verdict": st,
+            "introducer": intro_m.group(1).strip() if intro_m else "",
+            "channel": "friday_review_email",
+            "summary": rest or line[:220],
+            "source_ref": f"{source_ref}#row{idx}",
+            "date": default_date,
+        })
+    return out
+
+
+def _infer_verdict(text: str) -> str:
+    low = str(text or "").lower()
+    for word, st in (
+        ("invested", "invested"),
+        ("diligence", "diligence"),
+        ("pass", "passed"),
+        ("revisit", "revisit"),
+        ("met", "met"),
+    ):
+        if word in low:
+            return st
+    return "met"
 
 
 class FounderIntelligenceGraph:
@@ -1381,6 +1457,118 @@ class FounderIntelligenceGraph:
             "draft_detail": draft_detail,
         }
 
+    async def backfill_history(
+        self,
+        *,
+        days: int = 180,
+        max_mails: int = 100,
+        include_attio: bool = True,
+    ) -> dict[str, int]:
+        """Idempotently backfill historical Friday Reviews, founder mail, calendar meetings, and CRM records."""
+        look_days = max(7, min(365, int(days or 180)))
+        lim = max(10, min(150, int(max_mails or 100)))
+        now_dt = self._now()
+        mine = ""
+        cands: list[dict[str, Any]] = []
+        mails_scanned = cal_scanned = attio_scanned = 0
+
+        if self._apps is not None:
+            try:
+                mine = (await self._apps.my_address()).strip().lower()
+            except Exception:
+                mine = ""
+            q = (
+                f'("Friday Review" OR "Weekly Review" OR "pitch deck" OR "pre-seed" OR "seed" OR "intro") '
+                f"newer_than:{look_days}d -category:promotions -category:social"
+            )
+            try:
+                if hasattr(self._apps, "messages_for_code"):
+                    mails = await self._apps.messages_for_code(q, limit=lim, verbose=True) or []
+                else:
+                    mails = await self._apps.messages(q, limit=lim) or []
+            except Exception:
+                mails = []
+            mails_scanned = len(mails)
+            cands.extend(extract_ambient_mail_candidates(mails, my_email=mine))
+            for m in mails:
+                if not isinstance(m, dict):
+                    continue
+                subj = str(m.get("subject") or "")
+                body = str(m.get("messageText") or m.get("body") or m.get("snippet") or "")
+                if ("review" in subj.lower() or "|" in body) and body:
+                    mid = str(m.get("messageId") or m.get("id") or subj[:20])
+                    stamp = _clean(m.get("messageTimestamp") or m.get("date") or "", 32)
+                    cands.extend(extract_friday_review_founders(
+                        body,
+                        source_ref=f"backfill:mail:{mid}",
+                        default_date=stamp[:10] if len(stamp) >= 10 else "",
+                    ))
+
+            cal_days = min(look_days, 90)
+            for start_off in range(0, cal_days, 30):
+                s_dt = now_dt - timedelta(days=min(cal_days, start_off + 30))
+                e_dt = now_dt - timedelta(days=start_off)
+                try:
+                    evs = await self._apps.events_between(s_dt, e_dt) or []
+                    cal_scanned += len(evs)
+                    cands.extend(extract_ambient_calendar_candidates(evs, my_email=mine))
+                except Exception:
+                    continue
+
+        if include_attio and self._attio is not None:
+            try:
+                from .attio_layout import parse
+                res_a = parse(await self._attio._call(self._attio._b.call("search-records", {"object": "people", "query": "", "limit": 80})))
+                rows_a = res_a.get("results") or res_a.get("records") or []
+                attio_scanned = len(rows_a)
+                for r in rows_a:
+                    if not isinstance(r, dict):
+                        continue
+                    attrs = r.get("attributes") if isinstance(r.get("attributes"), dict) else r
+                    nm = str(attrs.get("name") or attrs.get("full_name") or "").strip()
+                    em_raw = attrs.get("email_addresses") or attrs.get("email") or ""
+                    em = em_raw[0] if isinstance(em_raw, list) and em_raw else str(em_raw or "")
+                    if isinstance(em, dict):
+                        em = str(em.get("email_address") or "")
+                    if nm:
+                        rid = str((r.get("id") or {}).get("record_id") if isinstance(r.get("id"), dict) else (r.get("id") or nm))
+                        cands.append({
+                            "name": nm,
+                            "email": em,
+                            "channel": "crm_backfill",
+                            "status": "watching",
+                            "source_ref": f"backfill:attio:{rid}",
+                        })
+            except Exception:
+                pass
+
+        created = interactions = 0
+        for item in cands[:250]:
+            try:
+                res = await self.capture_async(item, auto_enrich=False)
+                if res.get("created"):
+                    created += 1
+                if res.get("interaction_added"):
+                    interactions += 1
+            except Exception:
+                continue
+        self._journal.write(
+            "founder_graph",
+            action="backfill",
+            mails=mails_scanned,
+            events=cal_scanned,
+            attio=attio_scanned,
+            created=created,
+            interactions=interactions,
+        )
+        return {
+            "mails_scanned": mails_scanned,
+            "calendar_events": cal_scanned,
+            "attio_records": attio_scanned,
+            "created": created,
+            "interactions": interactions,
+        }
+
     def export_rows(self, *, status: str = "", limit: int = 100) -> list[dict[str, Any]]:
         """Export deduplicated canonical founder rows + latest interaction for Google Sheets mirroring."""
         founders = self.recall("", status=status, limit=limit)
@@ -1411,7 +1599,7 @@ class FounderIntelligenceGraph:
         return out
 
     def register_into(self, registry: CapabilityRegistry, *, tainted_fn: Any = None) -> None:
-        """Register all 7 Founder Intelligence Graph tools into the v2 CapabilityRegistry."""
+        """Register all 8 Founder Intelligence Graph tools into the v2 CapabilityRegistry."""
         tcheck = tainted_fn or (lambda _t: [])
 
         async def _capture(args: dict[str, Any]) -> dict[str, Any]:
@@ -1507,6 +1695,17 @@ class FounderIntelligenceGraph:
             elif out.get("draft_detail"):
                 msg += f"\nNote: {out['draft_detail']}"
             return _ok(msg)
+
+        async def _backfill(args: dict[str, Any]) -> dict[str, Any]:
+            stats = await self.backfill_history(
+                days=int(args.get("days") or 180),
+                max_mails=int(args.get("max_mails") or 100),
+                include_attio=bool(args.get("include_attio", True)),
+            )
+            return _ok(
+                f"Historical backfill complete ({stats['mails_scanned']} mail(s), {stats['calendar_events']} calendar event(s), "
+                f"{stats['attio_records']} CRM record(s)): +{stats['created']} new founder(s), +{stats['interactions']} new interaction(s)."
+            )
 
         registry.register(CapabilitySpec(
             name="founder_capture",
@@ -1620,4 +1819,20 @@ class FounderIntelligenceGraph:
             risk=CHANGE,
             decide=ALLOW,
             describe=lambda a: f"Log post-call debrief for {a.get('name', 'founder')}" + (f" and create Gmail draft to {a.get('draft_to')}" if a.get("draft_body") else ""),
+        ))
+        registry.register(CapabilitySpec(
+            name="founder_backfill",
+            description="Run an idempotent historical backfill across past Friday Review emails, founder pitch threads, Calendar meetings, and existing CRM contacts into Founder Intelligence Graph.",
+            schema={
+                "type": "object",
+                "properties": {
+                    "days": {"type": "integer", "description": "Lookback horizon in days (default 180, max 365)."},
+                    "max_mails": {"type": "integer", "description": "Max emails to scan (default 100)."},
+                    "include_attio": {"type": "boolean", "description": "Whether to import existing CRM people too (default true)."},
+                },
+            },
+            handler=_backfill,
+            risk=CHANGE,
+            decide=ALLOW,
+            describe=lambda a: f"Backfill historical founders/interactions from last {a.get('days', 180)} days of mail/calendar/CRM",
         ))

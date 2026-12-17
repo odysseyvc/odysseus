@@ -228,7 +228,7 @@ async def test_waterfall_enrichment_resurfacing_prefetch_and_security_registry(t
     fg.register_into(reg, tainted_fn=lambda txt: ["PRIVATE_PROJECT"] if "secret" in txt.lower() else [])
     reg.audit()
     tools = {spec.name: spec for spec in reg.all()}
-    assert set(tools) == {"founder_capture", "founder_recall", "founder_history", "founder_merge", "founder_enrich", "founder_export", "founder_debrief"}
+    assert set(tools) == {"founder_capture", "founder_recall", "founder_history", "founder_merge", "founder_enrich", "founder_export", "founder_debrief", "founder_backfill"}
     assert tools["founder_enrich"].decide({"founder": "Vikram Bose"}) == "allow"
     assert tools["founder_enrich"].decide({"founder": "secret project"}) == "ask"
     assert isinstance(json.loads((await tools["founder_export"].handler({}))["content"][0]["text"]), list)

@@ -224,7 +224,7 @@ class StatelessAgentRunner:
         self._tenant_id = str(tenant_id or settings.owner_id)
         self._db = db or UnifiedDB(settings.data_dir / "odysseus.db")
         self._owns_db = db is None
-        self._provider = provider or select_provider_chain(settings, self._model)
+        self._provider = provider or select_provider_chain(settings, self._model, journal=journal, api_health=api_health)
         self._allowed = allowed_tools
         self._router = router if router is not None else (IntentToolRouter() if getattr(settings, "tool_routing", True) else None)
         self._saas = saas

@@ -37,6 +37,7 @@ class EnginesBundle:
     founder_graph: Any = None
     stealth_radar: Any = None
     ic_pack: Any = None
+    partner_digest: Any = None
     clarify_broker: Any = None
     unified_db: Any = None
     memory_consolidator: Any = None
@@ -427,6 +428,7 @@ def build_engines(
     )
     if conn.vc_on:
         from .. import ic_pack as ic_pack_mod
+        from .. import partner_digest as partner_digest_mod
         eng.ic_pack = ic_pack_mod.ICPackEngine(
             founder_graph=eng.founder_graph,
             stealth_radar=eng.stealth_radar,
@@ -436,7 +438,21 @@ def build_engines(
             journal=journal,
             now=now,
         )
-        eng.instructions_extra += "\n\n" + ic_pack_mod.PROMPT
+        eng.partner_digest = partner_digest_mod.PartnerDigestEngine(
+            unified_db,
+            str(settings.owner_id),
+            journal,
+            founder_graph=eng.founder_graph,
+            stealth_radar=eng.stealth_radar,
+            portfolio=conn.portfolio,
+            apps=conn.apps,
+            artifacts=eng.artifact_studio,
+            tz=settings.tz,
+            now=now,
+        )
+        if eng.phone_concierge is not None and eng.founder_graph is not None:
+            eng.phone_concierge._founder_graph = eng.founder_graph
+        eng.instructions_extra += "\n\n" + ic_pack_mod.PROMPT + "\n\n" + partner_digest_mod.PROMPT
     sota_registry = build_sota_registry(
         goals=eng.goals, toolsmith=eng.toolsmith, models=eng.model_router, imagine=eng.studio,
         phone=eng.phone_concierge, finance=eng.finance_desk, companion=eng.companion_bridge,
@@ -444,7 +460,7 @@ def build_engines(
         canvas_sink=(lambda title, html: web_app_box["web"].chat().canvas(title, html)) if (host and settings.web_token) else None,
         bundles=eng.action_bundles, anticipation=eng.anticipation_engine, evolution=eng.evolution_engine,
         a2a=eng.a2a_hub, places=eng.places_engine, sourcing=eng.sourcing_engine, founder_graph=eng.founder_graph,
-        stealth_radar=eng.stealth_radar, ic_pack=eng.ic_pack,
+        stealth_radar=eng.stealth_radar, ic_pack=eng.ic_pack, partner_digest=eng.partner_digest,
         reflexion=eng.reflexion_store, clarify_broker=eng.clarify_broker, workspace=eng.workspace,
         artifacts=eng.artifact_studio, tainted_fn=lambda text: _after_reading(conn.gate.taint, text),
     )

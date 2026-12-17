@@ -353,3 +353,61 @@ def generate_regression_stubs(report: dict[str, Any]) -> str:
             "",
         ])
     return "\n".join(blocks)
+
+
+def mine_regression_cases(
+    records: list[dict[str, Any]],
+    *,
+    days: int = 7,
+    slow_threshold_s: float = 30.0,
+    now_ts: float | None = None,
+) -> list[dict[str, Any]]:
+    """Mine deduplicated regression candidates from live journal slow turns, runtime errors, and WA drops."""
+    now = time.time() if now_ts is None else float(now_ts)
+    cutoff = now - max(1, int(days)) * 86400.0
+    cases: dict[tuple[str, str], dict[str, Any]] = {}
+
+    for rec in records or ():
+        if not isinstance(rec, dict):
+            continue
+        ts = float(rec.get("ts") or 0.0)
+        if ts < cutoff:
+            continue
+        kind = str(rec.get("kind") or "")
+        if kind == "task_end" and rec.get("seconds") is not None and float(rec["seconds"]) >= slow_threshold_s:
+            key = ("slow_task", str(rec.get("via") or "chat"))
+            row = cases.setdefault(key, {"category": "slow_task", "target": key[1], "count": 0, "max_s": 0.0, "detail": "Task latency exceeded threshold"})
+            row["count"] += 1
+            row["max_s"] = max(float(row["max_s"]), float(rec["seconds"]))
+        elif kind == "error":
+            where = str(rec.get("where") or "runtime")
+            st = rec.get("status")
+            tgt = f"{where}:{st}" if st is not None else where
+            key = ("runtime_error", tgt)
+            row = cases.setdefault(key, {"category": "runtime_error", "target": tgt, "count": 0, "max_s": 0.0, "detail": str(rec.get("message") or rec.get("error") or tgt)[:120]})
+            row["count"] += 1
+        elif kind == "tool" and (rec.get("ok") is False or rec.get("error")):
+            tname = str(rec.get("name") or "tool")
+            key = ("tool_error", tname)
+            row = cases.setdefault(key, {"category": "tool_error", "target": tname, "count": 0, "max_s": 0.0, "detail": str(rec.get("error") or "tool error")[:120]})
+            row["count"] += 1
+        elif kind == "wa_status" and str(rec.get("status") or "").lower() == "failed":
+            code = str(rec.get("code") or "unknown")
+            key = ("wa_delivery_drop", code)
+            row = cases.setdefault(key, {"category": "wa_delivery_drop", "target": f"code:{code}", "count": 0, "max_s": 0.0, "detail": str(rec.get("why") or "async delivery failure")[:120]})
+            row["count"] += 1
+
+    out = list(cases.values())
+    out.sort(key=lambda r: (-int(r["count"]), -float(r["max_s"]), r["category"]))
+    return out
+
+
+def format_regression_report(cases: list[dict[str, Any]], days: int = 7) -> str:
+    """Format mined production regression candidates for terminal or partner health review."""
+    if not cases:
+        return f"Regression Miner ({days}d): 0 slow/error/delivery regression cases found."
+    lines = [f"**Regression Miner (last {days}d, {len(cases)} cluster(s))**"]
+    for c in cases[:12]:
+        extra = f" (max {c['max_s']:.1f}s)" if c.get("max_s") else ""
+        lines.append(f"- `{c['category']}` **{c['target']}** x{c['count']}{extra}: {c['detail']}")
+    return "\n".join(lines)

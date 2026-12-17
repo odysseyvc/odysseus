@@ -63,6 +63,52 @@ def _err(text: str) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": text}], "is_error": True}
 
 
+_COMMUTE_SPLIT_RE = re.compile(
+    r"(?i)(?:\n+|\b(?:first|second|third|fourth|fifth|next)\s+(?:call|meeting)\s*(?:was\s+with|with|:)?\s*)"
+)
+_COMMUTE_FOUNDER_RE = re.compile(
+    r"([A-Z][a-z'’-]+(?:\s+[A-Z][a-z'’-]+){1,2})\s*(?:\(([^)]+)\)|(?:from|at|of|building)\s+([A-Z][A-Za-z0-9&.\- ]{2,40}))",
+)
+
+
+def extract_commute_debriefs(transcript: str) -> list[dict[str, Any]]:
+    """Split a commute voice debrief transcript into structured founder capture dicts."""
+    raw = str(transcript or "").strip()
+    if not raw:
+        return []
+    segments = [s.strip() for s in _COMMUTE_SPLIT_RE.split(raw) if s and len(s.strip()) > 10]
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for idx, seg in enumerate(segments, 1):
+        m = _COMMUTE_FOUNDER_RE.search(seg)
+        if not m:
+            continue
+        name = " ".join(m.group(1).split())[:80]
+        comp = " ".join(str(m.group(2) or m.group(3) or "").split(".,;")[0].split())[:90]
+        low = seg.lower()
+        status = "met"
+        for kw, st in (("invested", "invested"), ("diligence", "diligence"), ("pass", "passed"), ("revisit", "revisit")):
+            if kw in low:
+                status = st
+                break
+        rev_m = re.search(r"\b(20\d\d-\d{2}-\d{2})\b", seg)
+        k = name.lower()
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append({
+            "name": name,
+            "company": comp,
+            "status": status,
+            "verdict": status,
+            "revisit_at": rev_m.group(1) if rev_m else "",
+            "channel": "commute_voice_call",
+            "summary": " ".join(seg.split())[:300],
+            "source_ref": f"commute:{idx}:{k}",
+        })
+    return out
+
+
 def normalize_e164(phone: str) -> str:
     raw = str(phone or "").strip()
     if not raw:
@@ -123,6 +169,7 @@ class PhoneConcierge:
         taint: Taint | None = None,
         notify: Callable[[str], Awaitable[None]] | None = None,
         on_transcript: Callable[[str, str], Awaitable[None]] | None = None,
+        founder_graph: Any = None,
         now: Callable[[], datetime] = datetime.now,
         http: HttpCall | None = None,
     ):
@@ -140,6 +187,7 @@ class PhoneConcierge:
         self._taint = taint
         self._notify = notify
         self._on_transcript = on_transcript
+        self._founder_graph = founder_graph
         self._now = now
         self._http = http or _default_http
         self._calls: dict[str, dict[str, Any]] = {}
@@ -422,9 +470,32 @@ class PhoneConcierge:
                 note = f"Phone call finished with {rec['callee']} ({rec['to']}): {rec.get('summary') or rec['status']}"
                 if self._notify is not None:
                     await self._notify(note)
+                if rec.get("callee") == "Owner" and rec.get("transcript") and self._founder_graph is not None:
+                    await self.process_owner_call_transcript(rec["id"], rec["transcript"])
                 if self._on_transcript is not None and rec.get("transcript"):
                     await self._on_transcript(rec["callee"], rec["transcript"])
         return web.json_response({"ok": True})
+
+    async def process_owner_call_transcript(self, call_id: str, transcript: str) -> list[dict[str, Any]]:
+        """Extract founder debriefs from an owner commute call transcript and log to FounderIntelligenceGraph."""
+        if self._founder_graph is None:
+            return []
+        items = extract_commute_debriefs(transcript)
+        logged: list[dict[str, Any]] = []
+        for item in items[:10]:
+            item["source_ref"] = f"phone:{call_id}:{item['name'].lower()}"
+            try:
+                logged.append(await self._founder_graph.capture_async(item, auto_enrich=False))
+            except Exception:
+                continue
+        if logged and self._notify is not None:
+            lines = [f"- **{r['name']}** ({r.get('company') or 'n/a'}) [{r['status']}]" for r in logged]
+            try:
+                await self._notify("**Commute Voice Debriefs Logged:**\n" + "\n".join(lines))
+            except Exception:
+                pass
+        self._journal.write("phone", action="commute_debrief", id=call_id, captured=len(logged))
+        return logged
 
     async def _handle_twilio_status(self, request: Any) -> Any:
         from aiohttp import web
