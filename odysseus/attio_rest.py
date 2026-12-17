@@ -95,6 +95,7 @@ REST_TOOL_CATALOG: tuple[dict[str, Any], ...] = (
     {"name": "list-attribute-definitions", "title": "List attributes", "labels": _READ_LABELS, "description": "List attribute definitions for an object.", "inputs": {"type": "object", "properties": {"object": {"type": "string"}, "limit": {"type": "integer"}, "offset": {"type": "integer"}}, "required": ["object"]}},
     {"name": "list-list-attribute-definitions", "title": "List list attributes", "labels": _READ_LABELS, "description": "List attribute definitions for a list.", "inputs": {"type": "object", "properties": {"list": {"type": "string"}}, "required": ["list"]}},
     {"name": "search-records", "title": "Search records", "labels": _READ_LABELS, "description": "Search companies, people, or deals in Attio.", "inputs": {"type": "object", "properties": {"object": {"type": "string"}, "query": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["query"]}},
+    {"name": "list-records", "title": "List records", "labels": _READ_LABELS, "description": "List/query records for an Attio object with pagination.", "inputs": {"type": "object", "properties": {"object": {"type": "string"}, "limit": {"type": "integer"}, "offset": {"type": "integer"}}, "required": ["object"]}},
     {"name": "get-record", "title": "Get record", "labels": _READ_LABELS, "description": "Get a single record by object and record_id.", "inputs": {"type": "object", "properties": {"object": {"type": "string"}, "record_id": {"type": "string"}}, "required": ["object", "record_id"]}},
     {"name": "create-record", "title": "Create record", "labels": _ADD_LABELS, "description": "Create a new company, person, or deal record.", "inputs": {"type": "object", "properties": {"object": {"type": "string"}, "values": {"type": "object"}}, "required": ["object", "values"]}},
     {"name": "update-record", "title": "Update record", "labels": {"read_only_hint": False, "destructive_hint": True}, "description": "Update fields on an existing record.", "inputs": {"type": "object", "properties": {"object": {"type": "string"}, "record_id": {"type": "string"}, "values": {"type": "object"}}, "required": ["object", "record_id", "values"]}},
@@ -202,10 +203,19 @@ class DirectRestAttioBackend:
             rid = str(args.get("record_id") or "").strip()
             raw = await self._req("GET", f"/objects/{obj}/records/{rid}")
             return to_attio_text({"record": raw.get("data") or raw})
+        if name == "list-records":
+            obj = str(args.get("object") or "people").strip()
+            lim = max(1, min(100, int(args.get("limit") or 50)))
+            off = max(0, int(args.get("offset") or 0))
+            raw = await self._req("POST", f"/objects/{obj}/records/query", body={"limit": lim, "offset": off})
+            return to_attio_text({"records": raw.get("data") or []})
         if name == "search-records":
             obj = str(args.get("object") or "companies").strip()
             q = str(args.get("query") or "").strip()
             lim = max(1, min(50, int(args.get("limit") or 10)))
+            if not q:
+                raw = await self._req("POST", f"/objects/{obj}/records/query", body={"limit": lim, "offset": 0})
+                return to_attio_text({"results": raw.get("data") or []})
             body: dict[str, Any] = {"q": q, "objects": [obj] if obj else ["companies", "people", "deals"], "limit": lim}
             raw = await self._req("POST", "/objects/records/search", body=body)
             return to_attio_text({"results": raw.get("data") or []})

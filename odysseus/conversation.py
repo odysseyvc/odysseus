@@ -238,6 +238,7 @@ class Conversation:
         self.people_graph: Any = None   # Auto People Graph indexer (people_graph.py); set by the program
         self.reflexion: Any = None      # Episodic Reflexion loop (kernel/reflexion.py); set by the program
         self.group_firewall: Any = None # Isolated group share bridge (kernel/group_firewall.py); set by the program
+        self.nightly_evolution: Any = None  # Nightly self-improvement daemon (kernel/nightly_evolution.py)
         self._shown_goals: str = ""
         self.reading: Any = None        # reading notes for the owner's website (booknotes.py); set by the program when configured
 
@@ -289,6 +290,12 @@ class Conversation:
         command = text.lower()
         if material is None and not background and not images and not command.startswith("/") and command not in STOP_WORDS:
             self._typed.append(text)        # the owner's own words, kept apart from everything code adds below
+            if self.nightly_evolution is not None and self._last_end is not None:
+                try:
+                    gap_s = (self._now() - self._last_end).total_seconds()
+                    self.nightly_evolution.observe_owner_message(text, seconds_since_last_reply=gap_s)
+                except Exception:
+                    pass
 
         # A reaction on the message, at once and beside whatever the message starts (react.py). Only for what the owner
         # typed themselves, and never for a command or a stop.

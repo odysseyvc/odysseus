@@ -278,14 +278,22 @@ _MEETING_FOUNDER_RE = re.compile(
 )
 
 
+def _identity_sets(my_email: str = "", my_emails: set[str] | tuple[str, ...] | list[str] | None = None) -> tuple[set[str], set[str]]:
+    mine_set = {str(e).strip().lower() for e in (my_emails or ()) if str(e).strip()}
+    if str(my_email or "").strip():
+        mine_set.add(str(my_email).strip().lower())
+    home_domains = {_domain(e) for e in mine_set if _domain(e) and _domain(e) not in PUBLIC_MAIL}
+    return mine_set, home_domains
+
+
 def extract_ambient_mail_candidates(
     messages: list[dict[str, Any]],
     *,
     my_email: str = "",
+    my_emails: set[str] | tuple[str, ...] | list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Deterministically filter Gmail messages for high-signal founder/pitch/intro senders."""
-    mine = (my_email or "").strip().lower()
-    home = _domain(mine) if _domain(mine) not in PUBLIC_MAIL else ""
+    mine_set, home_domains = _identity_sets(my_email, my_emails)
     out: list[dict[str, Any]] = []
     seen_refs: set[str] = set()
     for m in messages or ():
@@ -298,7 +306,8 @@ def extract_ambient_mail_candidates(
         if "list-unsubscribe" in headers:
             continue
         name, email = _sender(m.get("sender") or m.get("from"))
-        if not email or email == mine or (home and _domain(email) == home):
+        dom = _domain(email)
+        if not email or email in mine_set or (dom and dom in home_domains):
             continue
         if _MACHINE.match(email.split("@", 1)[0]):
             continue
@@ -306,7 +315,6 @@ def extract_ambient_mail_candidates(
         snippet = _clean(m.get("snippet") or m.get("preview") or m.get("body") or "", 260)
         blob = f"{subject} {snippet}".strip()
         # Require either a startup/founder/intro cue OR a direct person writing from a company domain
-        dom = _domain(email)
         is_corp = bool(dom and dom not in PUBLIC_MAIL)
         if not _FOUNDER_CUE_RE.search(blob) and not (is_corp and name):
             continue
@@ -336,38 +344,38 @@ def extract_ambient_calendar_candidates(
     events: list[dict[str, Any]],
     *,
     my_email: str = "",
+    my_emails: set[str] | tuple[str, ...] | list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Extract external attendees from ended 1:1 or small-group meetings into founder candidates."""
-    mine = (my_email or "").strip().lower()
-    home = _domain(mine) if _domain(mine) not in PUBLIC_MAIL else ""
+    """Extract external attendees from ended 1:1 or group meetings into founder candidates."""
+    mine_set, home_domains = _identity_sets(my_email, my_emails)
     out: list[dict[str, Any]] = []
     seen_refs: set[str] = set()
     for ev in events or ():
         if not isinstance(ev, dict) or str(ev.get("status") or "").lower() == "cancelled":
             continue
         attendees = [a for a in (ev.get("attendees") or []) if isinstance(a, dict) and a.get("email") and not a.get("resource")]
-        if not attendees or len(attendees) > 6:
+        if not attendees or len(attendees) > 12:
             continue
-        ev_home = home
-        if not ev_home:
+        ev_homes = set(home_domains)
+        if not ev_homes:
             org_em = str((ev.get("organizer") or {}).get("email") or "").lower()
             org_d = _domain(org_em)
             if org_d and org_d not in PUBLIC_MAIL:
-                ev_home = org_d
+                ev_homes.add(org_d)
         summary = _clean(ev.get("summary") or "(meeting)", 120)
         start_raw = str((ev.get("start") or {}).get("dateTime") if isinstance(ev.get("start"), dict) else "")
         ev_id = str(ev.get("id") or summary)
         for att in attendees:
             email = str(att.get("email") or "").strip().lower()
-            if not email or att.get("self") or email == mine:
+            if not email or att.get("self") or email in mine_set:
                 continue
             dom = _domain(email)
-            if ev_home and dom == ev_home:
+            if dom and dom in ev_homes:
                 continue
             if _MACHINE.match(email.split("@", 1)[0]) or str(att.get("responseStatus") or "").lower() == "declined":
                 continue
             is_corp = bool(dom and dom not in PUBLIC_MAIL)
-            if not is_corp and not _MEETING_FOUNDER_RE.search(summary):
+            if not is_corp and len(attendees) > 3 and not _MEETING_FOUNDER_RE.search(summary):
                 continue
             sref = f"ambient:cal:{ev_id}:{email}"
             if sref in seen_refs:
@@ -1457,93 +1465,209 @@ class FounderIntelligenceGraph:
             "draft_detail": draft_detail,
         }
 
+    @staticmethod
+    def _parse_attio_person(r: dict[str, Any]) -> dict[str, Any] | None:
+        if not isinstance(r, dict):
+            return None
+        # Supports both Attio REST v2 (`values: {attr: [{...}]}`) and MCP flattened (`attributes: {...}`) shapes.
+        if isinstance(r.get("values"), dict):
+            vals = r["values"]
+            nm = ""
+            nlist = vals.get("name")
+            if isinstance(nlist, list) and nlist:
+                n0 = nlist[0]
+                if isinstance(n0, dict):
+                    nm = str(n0.get("full_name") or f"{n0.get('first_name', '')} {n0.get('last_name', '')}").strip()
+                else:
+                    nm = str(n0).strip()
+            elif isinstance(nlist, str):
+                nm = nlist.strip()
+            em = ""
+            elist = vals.get("email_addresses")
+            if isinstance(elist, list) and elist:
+                e0 = elist[0]
+                em = str(e0.get("email_address") or "") if isinstance(e0, dict) else str(e0 or "")
+            if not nm:
+                return None
+            rid = str((r.get("id") or {}).get("record_id") if isinstance(r.get("id"), dict) else (r.get("record_id") or r.get("id") or nm))
+            return {"name": nm, "email": em.strip().lower(), "channel": "crm_backfill", "status": "watching", "source_ref": f"backfill:attio:{rid}"}
+        attrs = r.get("attributes") if isinstance(r.get("attributes"), dict) else r
+        nm = str(attrs.get("name") or attrs.get("full_name") or "").strip()
+        em_raw = attrs.get("email_addresses") or attrs.get("email") or ""
+        em = em_raw[0] if isinstance(em_raw, list) and em_raw else str(em_raw or "")
+        if isinstance(em, dict):
+            em = str(em.get("email_address") or "")
+        if not nm:
+            return None
+        rid = str((r.get("id") or {}).get("record_id") if isinstance(r.get("id"), dict) else (r.get("id") or nm))
+        return {"name": nm, "email": em.strip().lower(), "channel": "crm_backfill", "status": "watching", "source_ref": f"backfill:attio:{rid}"}
+
     async def backfill_history(
         self,
         *,
         days: int = 180,
         max_mails: int = 100,
         include_attio: bool = True,
-    ) -> dict[str, int]:
+    ) -> dict[str, Any]:
         """Idempotently backfill historical Friday Reviews, founder mail, calendar meetings, and CRM records."""
         look_days = max(7, min(365, int(days or 180)))
         lim = max(10, min(150, int(max_mails or 100)))
+        batch_lim = min(25, lim)
         now_dt = self._now()
-        mine = ""
         cands: list[dict[str, Any]] = []
-        mails_scanned = cal_scanned = attio_scanned = 0
+        mails_scanned = threads_expanded = cal_scanned = attio_scanned = 0
+        errors: list[str] = []
+        accounts_checked: list[str] = []
+        my_emails: set[str] = set()
 
-        if self._apps is not None:
+        async def _scan_mail_account(acct_name: str) -> None:
+            nonlocal mails_scanned, threads_expanded
             try:
-                mine = (await self._apps.my_address()).strip().lower()
-            except Exception:
-                mine = ""
-            q = (
-                f'("Friday Review" OR "Weekly Review" OR "pitch deck" OR "pre-seed" OR "seed" OR "intro") '
-                f"newer_than:{look_days}d -category:promotions -category:social"
-            )
-            try:
-                if hasattr(self._apps, "messages_for_code"):
-                    mails = await self._apps.messages_for_code(q, limit=lim, verbose=True) or []
-                else:
-                    mails = await self._apps.messages(q, limit=lim) or []
-            except Exception:
-                mails = []
-            mails_scanned = len(mails)
-            cands.extend(extract_ambient_mail_candidates(mails, my_email=mine))
-            for m in mails:
-                if not isinstance(m, dict):
+                addr = (await self._apps.my_address()).strip().lower()
+                if addr:
+                    my_emails.add(addr)
+            except Exception as exc:
+                errors.append(f"mail_profile({acct_name}): {type(exc).__name__}")
+
+            q_reviews = f'("Friday Review" OR "Weekly Review") newer_than:{look_days}d'
+            q_deals = f'("pitch deck" OR "pre-seed" OR "seed" OR "intro" OR "founder") newer_than:{look_days}d -category:promotions -category:social'
+            seen_mids: set[str] = set()
+            acct_mails: list[dict[str, Any]] = []
+            review_tids: list[str] = []
+            seen_tids: set[str] = set()
+
+            for tag, q in (("reviews", q_reviews), ("deals", q_deals)):
+                try:
+                    if hasattr(self._apps, "messages_for_code"):
+                        rows = await self._apps.messages_for_code(q, limit=batch_lim, verbose=False) or []
+                    else:
+                        rows = await self._apps.messages(q, limit=batch_lim) or []
+                except Exception as exc:
+                    errors.append(f"mail({acct_name}:{tag}): {type(exc).__name__}: {str(exc)[:110]}")
+                    continue
+                for m in rows:
+                    if not isinstance(m, dict):
+                        continue
+                    mid = str(m.get("messageId") or m.get("message_id") or m.get("id") or "").strip()
+                    tid = str(m.get("threadId") or m.get("thread_id") or "").strip()
+                    sig = mid or tid or str(m.get("subject") or "")[:40]
+                    if sig and sig in seen_mids:
+                        continue
+                    if sig:
+                        seen_mids.add(sig)
+                    acct_mails.append(m)
+                    subj_low = str(m.get("subject") or "").lower()
+                    if tid and (tag == "reviews" or "review" in subj_low or "weekly" in subj_low or "friday" in subj_low):
+                        if tid not in seen_tids:
+                            seen_tids.add(tid)
+                            review_tids.append(tid)
+
+            mails_scanned += len(acct_mails)
+            cands.extend(extract_ambient_mail_candidates(acct_mails, my_emails=my_emails))
+
+            expanded_mids: set[str] = set()
+            if hasattr(self._apps, "_fetch_thread") and review_tids:
+                sem = asyncio.Semaphore(4)
+
+                async def _pull(tid: str) -> list[dict[str, Any]]:
+                    async with sem:
+                        try:
+                            return await self._apps._fetch_thread(tid) or []
+                        except Exception as exc:
+                            errors.append(f"mail_thread({acct_name}:{tid[:12]}): {type(exc).__name__}")
+                            return []
+
+                batches = await asyncio.gather(*(_pull(t) for t in review_tids[:20]))
+                for tmsgs in batches:
+                    if not tmsgs:
+                        continue
+                    threads_expanded += 1
+                    for tm in tmsgs:
+                        if not isinstance(tm, dict):
+                            continue
+                        tmid = str(tm.get("messageId") or tm.get("message_id") or tm.get("id") or "").strip()
+                        if tmid:
+                            expanded_mids.add(tmid)
+                        body = str(tm.get("messageText") or tm.get("body") or tm.get("snippet") or "")
+                        if body:
+                            stamp = _clean(tm.get("messageTimestamp") or tm.get("date") or "", 32)
+                            cands.extend(extract_friday_review_founders(
+                                body,
+                                source_ref=f"backfill:mail:{tmid or len(cands)}",
+                                default_date=stamp[:10] if len(stamp) >= 10 and stamp[:4].isdigit() else "",
+                            ))
+
+            for m in acct_mails:
+                mid = str(m.get("messageId") or m.get("message_id") or m.get("id") or "").strip()
+                if mid and mid in expanded_mids:
                     continue
                 subj = str(m.get("subject") or "")
                 body = str(m.get("messageText") or m.get("body") or m.get("snippet") or "")
                 if ("review" in subj.lower() or "|" in body) and body:
-                    mid = str(m.get("messageId") or m.get("id") or subj[:20])
                     stamp = _clean(m.get("messageTimestamp") or m.get("date") or "", 32)
                     cands.extend(extract_friday_review_founders(
                         body,
-                        source_ref=f"backfill:mail:{mid}",
-                        default_date=stamp[:10] if len(stamp) >= 10 else "",
+                        source_ref=f"backfill:mail:{mid or subj[:20]}",
+                        default_date=stamp[:10] if len(stamp) >= 10 and stamp[:4].isdigit() else "",
                     ))
 
-            cal_days = min(look_days, 90)
+        async def _scan_cal_account(acct_name: str) -> None:
+            nonlocal cal_scanned
+            cal_days = min(look_days, 120)
             for start_off in range(0, cal_days, 30):
                 s_dt = now_dt - timedelta(days=min(cal_days, start_off + 30))
                 e_dt = now_dt - timedelta(days=start_off)
                 try:
                     evs = await self._apps.events_between(s_dt, e_dt) or []
                     cal_scanned += len(evs)
-                    cands.extend(extract_ambient_calendar_candidates(evs, my_email=mine))
-                except Exception:
+                    cands.extend(extract_ambient_calendar_candidates(evs, my_emails=my_emails))
+                except Exception as exc:
+                    errors.append(f"calendar({acct_name}): {type(exc).__name__}: {str(exc)[:100]}")
                     continue
+
+        if self._apps is not None:
+            if hasattr(self._apps, "for_each_account"):
+                async def _mail_runner(acct: dict[str, str]) -> None:
+                    label = str(acct.get("name") or acct.get("id") or "main")
+                    accounts_checked.append(f"mail:{label}")
+                    await _scan_mail_account(label)
+
+                async def _cal_runner(acct: dict[str, str]) -> None:
+                    label = str(acct.get("name") or acct.get("id") or "main")
+                    accounts_checked.append(f"cal:{label}")
+                    await _scan_cal_account(label)
+
+                for acct, _out, err in await self._apps.for_each_account("gmail", _mail_runner):
+                    if err is not None:
+                        errors.append(f"mail_acct({acct.get('name', 'main')}): {type(err).__name__}: {str(err)[:100]}")
+                for acct, _out, err in await self._apps.for_each_account("googlecalendar", _cal_runner):
+                    if err is not None:
+                        errors.append(f"cal_acct({acct.get('name', 'main')}): {type(err).__name__}: {str(err)[:100]}")
+            else:
+                accounts_checked.append("mail:main")
+                await _scan_mail_account("main")
+                accounts_checked.append("cal:main")
+                await _scan_cal_account("main")
 
         if include_attio and self._attio is not None:
             try:
                 from .attio_layout import parse
-                res_a = parse(await self._attio._call(self._attio._b.call("search-records", {"object": "people", "query": "", "limit": 80})))
-                rows_a = res_a.get("results") or res_a.get("records") or []
+                try:
+                    raw_a = await self._attio._call(self._attio._b.call("list-records", {"object": "people", "limit": 100, "offset": 0}))
+                except Exception:
+                    raw_a = await self._attio._call(self._attio._b.call("search-records", {"object": "people", "query": "@", "limit": 50}))
+                res_a = parse(raw_a)
+                rows_a = res_a.get("records") or res_a.get("results") or []
                 attio_scanned = len(rows_a)
                 for r in rows_a:
-                    if not isinstance(r, dict):
-                        continue
-                    attrs = r.get("attributes") if isinstance(r.get("attributes"), dict) else r
-                    nm = str(attrs.get("name") or attrs.get("full_name") or "").strip()
-                    em_raw = attrs.get("email_addresses") or attrs.get("email") or ""
-                    em = em_raw[0] if isinstance(em_raw, list) and em_raw else str(em_raw or "")
-                    if isinstance(em, dict):
-                        em = str(em.get("email_address") or "")
-                    if nm:
-                        rid = str((r.get("id") or {}).get("record_id") if isinstance(r.get("id"), dict) else (r.get("id") or nm))
-                        cands.append({
-                            "name": nm,
-                            "email": em,
-                            "channel": "crm_backfill",
-                            "status": "watching",
-                            "source_ref": f"backfill:attio:{rid}",
-                        })
-            except Exception:
-                pass
+                    parsed = self._parse_attio_person(r)
+                    if parsed is not None:
+                        cands.append(parsed)
+            except Exception as exc:
+                errors.append(f"attio: {type(exc).__name__}: {str(exc)[:110]}")
 
         created = interactions = 0
-        for item in cands[:250]:
+        for item in cands[:400]:
             try:
                 res = await self.capture_async(item, auto_enrich=False)
                 if res.get("created"):
@@ -1556,17 +1680,23 @@ class FounderIntelligenceGraph:
             "founder_graph",
             action="backfill",
             mails=mails_scanned,
+            threads=threads_expanded,
             events=cal_scanned,
             attio=attio_scanned,
             created=created,
             interactions=interactions,
+            accounts=len(accounts_checked),
+            errors=len(errors),
         )
         return {
             "mails_scanned": mails_scanned,
+            "threads_expanded": threads_expanded,
             "calendar_events": cal_scanned,
             "attio_records": attio_scanned,
             "created": created,
             "interactions": interactions,
+            "accounts_checked": accounts_checked,
+            "errors": errors,
         }
 
     def export_rows(self, *, status: str = "", limit: int = 100) -> list[dict[str, Any]]:
@@ -1702,10 +1832,17 @@ class FounderIntelligenceGraph:
                 max_mails=int(args.get("max_mails") or 100),
                 include_attio=bool(args.get("include_attio", True)),
             )
-            return _ok(
-                f"Historical backfill complete ({stats['mails_scanned']} mail(s), {stats['calendar_events']} calendar event(s), "
-                f"{stats['attio_records']} CRM record(s)): +{stats['created']} new founder(s), +{stats['interactions']} new interaction(s)."
+            accts = ", ".join(stats.get("accounts_checked") or []) or "default"
+            msg = (
+                f"Historical backfill complete ({stats['mails_scanned']} mail(s), "
+                f"{stats.get('threads_expanded', 0)} review thread(s) expanded, "
+                f"{stats['calendar_events']} calendar event(s), {stats['attio_records']} CRM record(s); "
+                f"accounts: {accts}): +{stats['created']} new founder(s), +{stats['interactions']} new interaction(s)."
             )
+            errs = stats.get("errors") or []
+            if errs:
+                msg += "\nWarnings/errors: " + "; ".join(str(e) for e in errs[:6])
+            return _ok(msg)
 
         registry.register(CapabilitySpec(
             name="founder_capture",

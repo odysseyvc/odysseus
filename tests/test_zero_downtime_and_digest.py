@@ -142,9 +142,13 @@ async def test_historical_founder_backfill_and_friday_parser(tmp_path: Path):
 
     stats = await fg.backfill_history(days=60, include_attio=False)
     assert stats["created"] >= 4 and stats["interactions"] >= 4
-    assert await fg.backfill_history(days=60, include_attio=False) == {
-        "mails_scanned": 1, "calendar_events": 2, "attio_records": 0, "created": 0, "interactions": 0,
-    }
+    stats2 = await fg.backfill_history(days=60, include_attio=False)
+    assert stats2["mails_scanned"] == 1
+    assert stats2["calendar_events"] == 2
+    assert stats2["attio_records"] == 0
+    assert stats2["created"] == 0
+    assert stats2["interactions"] == 0
+    assert stats2["errors"] == []
     db.close()
 
 

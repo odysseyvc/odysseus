@@ -198,6 +198,7 @@ async def assemble_assistant(
     conversation.event_bus = eng.event_bus
     conversation.workspace = eng.workspace
     conversation.group_firewall = eng.group_firewall_bridge
+    conversation.nightly_evolution = eng.nightly_evolution
     conversation.rules = conn.rules
     conversation.api_health = conn.api_health
 

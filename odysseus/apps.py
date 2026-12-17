@@ -27,7 +27,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import Any, Awaitable, Callable, Protocol
 
 
 from .gate import ALLOW, ASK, Gate
@@ -215,6 +215,7 @@ class Apps:
         self.mail_cache_ttl_s: float = 240.0             # TTL cache for background non-verbose messages_for_code scans
         self._mail_cache: dict[tuple[str, str, int, bool], tuple[float, list[dict[str, Any]]]] = {}
         self._thread_to_msg: dict[str, str] = {}         # maps Gmail threadId -> messageId for mail_read fallback
+        self.on_draft_saved: Callable[[dict[str, Any]], None] | None = None
         self._load_index()
 
     def _load_index(self) -> None:
@@ -354,6 +355,32 @@ class Apps:
             return await fn(args)
         finally:
             _ACCOUNT.reset(token)
+
+    async def for_each_account(
+        self,
+        kit: str,
+        fn: Callable[[dict[str, str]], Awaitable[Any]],
+    ) -> list[tuple[dict[str, str], Any, Exception | None]]:
+        """Run `fn(account)` across every connected account for `kit`, scoping `_ACCOUNT` safely."""
+        try:
+            accts = await self.accounts(kit)
+        except Exception:
+            accts = []
+        if not accts:
+            accts = [{"id": "", "name": "main"}]
+        results: list[tuple[dict[str, str], Any, Exception | None]] = []
+        for acct in accts:
+            aid = str(acct.get("id") or "")
+            tok = _ACCOUNT.set(aid) if aid else None
+            try:
+                out = await fn(acct)
+                results.append((acct, out, None))
+            except Exception as exc:
+                results.append((acct, None, exc))
+            finally:
+                if tok is not None:
+                    _ACCOUNT.reset(tok)
+        return results
 
     async def _probe_account(self, accounts: list[dict[str, str]], about: str, *, is_thread: bool) -> dict[str, str] | None:
         """Read-only probe across accounts to find which single mailbox owns a given thread_id or message_id."""
@@ -656,7 +683,17 @@ class Apps:
         return False
 
     async def my_address(self) -> str:
-        """The address of the mailbox the owner connected. For code, not for the model."""
+        """The address of the active connected mailbox (account-aware). For code, not for the model."""
+        acct = str(_ACCOUNT.get() or "")
+        if acct:
+            cached = self._names.get(acct, "")
+            if cached:
+                return cached
+            data = _unwrap(await self._call("mail_profile", "GMAIL_GET_PROFILE", {}))
+            addr = str((data or {}).get("emailAddress") or "").strip().lower() if isinstance(data, dict) else ""
+            if addr:
+                self._names[acct] = addr
+            return addr
         if not getattr(self, "_address", ""):
             data = _unwrap(await self._call("mail_profile", "GMAIL_GET_PROFILE", {}))
             self._address = str((data or {}).get("emailAddress") or "").strip().lower() if isinstance(data, dict) else ""
@@ -1217,6 +1254,17 @@ class Apps:
             if str(a.get("thread_id", "")).strip():
                 args["thread_id"] = str(a["thread_id"]).strip()
             await self._call("mail_draft", "GMAIL_CREATE_EMAIL_DRAFT", args)
+            if callable(self.on_draft_saved):
+                try:
+                    self.on_draft_saved({
+                        "to": list(to),
+                        "subject": str(a.get("subject", "")),
+                        "body": body,
+                        "thread_id": str(a.get("thread_id", "")).strip(),
+                        "account": str(_ACCOUNT.get() or ""),
+                    })
+                except Exception:
+                    pass
             self._pending.append(f"saved a draft{' to ' + ', '.join(to) if to else ''}: {_clip(a.get('subject', '') or '(no subject)', 80)} (not sent)")
             return "Saved as a draft in the owner's mailbox. It has NOT been sent; the owner sends it themselves, or asks you to send it."
 

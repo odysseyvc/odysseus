@@ -49,6 +49,7 @@ class EnginesBundle:
     verifier: Any = None
     vault: Any = None
     artifact_studio: Any = None
+    nightly_evolution: Any = None
     instructions_extra: str = ""
 
 
@@ -453,6 +454,24 @@ def build_engines(
         if eng.phone_concierge is not None and eng.founder_graph is not None:
             eng.phone_concierge._founder_graph = eng.founder_graph
         eng.instructions_extra += "\n\n" + ic_pack_mod.PROMPT + "\n\n" + partner_digest_mod.PROMPT
+
+    from ..kernel.nightly_evolution import NightlyEvolutionDaemon
+    eng.nightly_evolution = NightlyEvolutionDaemon(
+        unified_db, str(settings.owner_id), journal,
+        evolution=eng.evolution_engine,
+        reflexion=eng.reflexion_store,
+        anticipation=eng.anticipation_engine,
+        apps=conn.apps,
+        stealth_radar=eng.stealth_radar,
+        founder_graph=eng.founder_graph,
+        tz=settings.tz,
+        now=now,
+    )
+    if eng.evolution_engine is not None:
+        eng.evolution_engine.nightly = eng.nightly_evolution
+    if conn.apps is not None:
+        conn.apps.on_draft_saved = eng.nightly_evolution.record_draft
+
     sota_registry = build_sota_registry(
         goals=eng.goals, toolsmith=eng.toolsmith, models=eng.model_router, imagine=eng.studio,
         phone=eng.phone_concierge, finance=eng.finance_desk, companion=eng.companion_bridge,

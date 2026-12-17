@@ -214,6 +214,8 @@ async def start_daemons(
             eng.event_bus.subscribe(lambda evt: proactive_daemon.handle_event(evt, notify))
         if settings.proactive_interval_s > 0:
             me.tasks.append(asyncio.create_task(proactive_daemon.run_forever(notify)))
+    if not firm and getattr(eng, "nightly_evolution", None) is not None:
+        me.tasks.append(asyncio.create_task(eng.nightly_evolution.run_forever(notify)))
 
     if eng.sourcing_engine is not None:
         conversation.sourcing = eng.sourcing_engine

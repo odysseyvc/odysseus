@@ -96,6 +96,7 @@ class EvolutionEngine:
         self._skills = skill_store
         self._run_evals = regression_runner or _default_regression_runner
         self._now = now
+        self.nightly: Any = None
         with self._db._lock:
             self._db._conn.executescript(EVOLVE_SCHEMA_SQL)
             self._db._conn.commit()
@@ -198,6 +199,11 @@ class EvolutionEngine:
 
     def register_into(self, registry: CapabilityRegistry) -> None:
         async def _report(args: dict[str, Any]) -> dict[str, Any]:
+            if args.get("run_nightly") and self.nightly is not None:
+                res = await self.nightly.run_nightly_cycle(force=True)
+                return _ok(self.nightly.format_weekly_scorecard() + f"\n\nSleep-cycle pass: {res.get('run_date')} (promoted={res.get('reflexion', {}).get('promoted', 0)}, drafts_matched={res.get('drafts', {}).get('matched', 0)}).")
+            if args.get("scorecard") and self.nightly is not None:
+                return _ok(self.nightly.format_weekly_scorecard())
             if args.get("synthesize_category"):
                 try:
                     c = self.synthesize_and_verify(str(args["synthesize_category"]))
@@ -208,7 +214,10 @@ class EvolutionEngine:
                 )
             items = self.list_candidates()
             if not items:
-                return _ok("No verified upgrade candidates waiting for approval.")
+                base_msg = "No verified upgrade candidates waiting for approval."
+                if self.nightly is not None:
+                    base_msg += "\n\n" + self.nightly.format_weekly_scorecard()
+                return _ok(base_msg)
             return _ok("\n".join(f"[{c['id']}] {c['name']} (evals={c['eval_score']}): {c['description']}" for c in items))
 
         async def _apply(args: dict[str, Any]) -> dict[str, Any]:
@@ -217,11 +226,13 @@ class EvolutionEngine:
 
         registry.register(CapabilitySpec(
             name="evolution_report",
-            description="List verified self-improvement upgrade candidates (or synthesize and regression-test a new upgrade from recorded owner corrections in a category).",
+            description="List verified self-improvement upgrade candidates, view the 7-day Compounding Scorecard, or synthesize and regression-test a new upgrade from owner corrections.",
             schema={
                 "type": "object",
                 "properties": {
                     "synthesize_category": {"type": "string", "description": "Optional correction category to synthesize and regression-verify now."},
+                    "scorecard": {"type": "boolean", "description": "Return the 7-day Compounding Scorecard health metrics."},
+                    "run_nightly": {"type": "boolean", "description": "Run a bounded sleep-cycle consolidation pass now and return the updated scorecard."},
                 },
             },
             handler=_report,

@@ -816,7 +816,11 @@ async def harvest_cohort_diffs(
 # Triangulation & Scoring Engine
 # ---------------------------------------------------------------------------
 
-def score_stealth_candidate(signals: list[dict[str, Any]]) -> dict[str, Any]:
+def score_stealth_candidate(
+    signals: list[dict[str, Any]],
+    *,
+    weights: dict[str, float] | None = None,
+) -> dict[str, Any]:
     """Compute cross-signal triangulation score (0-100) and lifecycle stage from raw signals."""
     if not signals:
         return {"stealth_score": 0, "stage": "noise", "signal_types": [], "multi_signal": False}
@@ -824,7 +828,9 @@ def score_stealth_candidate(signals: list[dict[str, Any]]) -> dict[str, Any]:
     distinct_types = sorted({str(s.get("signal_type") or "") for s in signals if s.get("signal_type")})
     base = 0.0
     for sig_type in distinct_types:
-        max_for_type = max(float(s.get("strength") or SIGNAL_WEIGHTS.get(sig_type, 15)) for s in signals if s.get("signal_type") == sig_type)
+        base_w = float(SIGNAL_WEIGHTS.get(sig_type, 15))
+        scale = (float(weights[sig_type]) / base_w) if (weights and sig_type in weights and base_w > 0) else 1.0
+        max_for_type = max(float(s.get("strength") or base_w) * scale for s in signals if s.get("signal_type") == sig_type)
         base += max_for_type
 
     convergence_bonus = 0
@@ -883,6 +889,38 @@ class StealthRadarEngine:
 
     def _stamp(self) -> str:
         return self._now().replace(microsecond=0).isoformat()
+
+    def get_signal_weights(self) -> dict[str, float]:
+        """Return calibrated per-signal-type weights merged over defaults."""
+        merged = {k: float(v) for k, v in SIGNAL_WEIGHTS.items()}
+        try:
+            saved = self._db.kv_get(self._tid, "stealth_radar", "signal_weights", {})
+        except Exception:
+            saved = {}
+        if isinstance(saved, dict):
+            for k, v in saved.items():
+                if k in merged:
+                    try:
+                        base_v = float(SIGNAL_WEIGHTS[k])
+                        merged[k] = round(max(0.75 * base_v, min(1.35 * base_v, float(v))), 2)
+                    except (TypeError, ValueError):
+                        continue
+        return merged
+
+    def set_signal_weights(self, overrides: dict[str, float]) -> dict[str, float]:
+        """Persist bounded adaptive signal-weight overrides (`[0.75x, 1.35x]` base)."""
+        cleaned: dict[str, float] = {}
+        for k, v in (overrides or {}).items():
+            if k not in SIGNAL_WEIGHTS:
+                continue
+            try:
+                base_v = float(SIGNAL_WEIGHTS[k])
+                cleaned[k] = round(max(0.75 * base_v, min(1.35 * base_v, float(v))), 2)
+            except (TypeError, ValueError):
+                continue
+        if cleaned:
+            self._db.kv_set(self._tid, "stealth_radar", "signal_weights", cleaned)
+        return self.get_signal_weights()
 
     # -- Watchlist management ------------------------------------------------
 
@@ -1014,9 +1052,10 @@ class StealthRadarEngine:
             d = dict(r)
             by_person.setdefault(str(d["person_key"]), []).append(d)
 
+        weights = self.get_signal_weights()
         ranked: list[dict[str, Any]] = []
         for pkey, sigs in by_person.items():
-            scored = score_stealth_candidate(sigs)
+            scored = score_stealth_candidate(sigs, weights=weights)
             name = next(
                 (s["person_name"] for s in sigs if s.get("person_name") and " " in str(s["person_name"])),
                 next((s["person_name"] for s in sigs if s.get("person_name")), pkey),
