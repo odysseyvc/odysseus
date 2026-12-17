@@ -1097,6 +1097,8 @@ class NativeBrowserEngine:
             handler=lambda a: self.extract(a.get("session_id", ""), str(a.get("kind") or "all")),
             risk=READ,
         ))
+        _safe_press_keys = frozenset({"enter", "escape", "tab", "arrowdown", "arrowup", "pagedown", "pageup", ""})
+
         def _decide_web_act(a: dict[str, Any]) -> str:
             act = str(a.get("action") or "").lower()
             if act in ("scroll", "wait"):
@@ -1104,6 +1106,17 @@ class NativeBrowserEngine:
             if act == "goto" and (self._taint is None or not self._taint.leaked(str(a.get("target") or ""))):
                 return ALLOW
             return ASK
+
+        def _floor_web_act(a: dict[str, Any]) -> bool:
+            act = str((a or {}).get("action") or "").strip().lower()
+            if not act:
+                return True
+            if act == "dismiss_popups":
+                return False
+            val = str((a or {}).get("value") or "").strip()
+            if act == "press" and val.lower() in _safe_press_keys and not (self._taint is not None and self._taint.leaked(val)):
+                return False
+            return True
 
         registry.register(CapabilitySpec(
             name="web_session_act",
@@ -1120,7 +1133,7 @@ class NativeBrowserEngine:
             },
             handler=lambda a: self.act(a.get("session_id", ""), a.get("action", ""), a.get("target", ""), str(a.get("value") or "")),
             risk=REACH,
-            floor=True,
+            floor=_floor_web_act,
             never_cover=True,
             decide=_decide_web_act,
             describe=lambda a: (

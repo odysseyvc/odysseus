@@ -47,7 +47,7 @@ class CapabilitySpec:
     schema: dict[str, Any]
     handler: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
     risk: str = READ
-    floor: bool = False
+    floor: Callable[[dict[str, Any]], bool] | bool = False
     query: bool = False
     decide: str | Callable[[dict[str, Any]], Any] | None = None
     describe: Callable[[dict[str, Any]], Any] | None = None
@@ -60,7 +60,9 @@ class CapabilitySpec:
         return f"mcp__{SERVER}__{self.name}"
 
     @property
-    def effective_floor(self) -> bool:
+    def effective_floor(self) -> Callable[[dict[str, Any]], bool] | bool:
+        if callable(self.floor):
+            return self.floor
         return True if self.risk == REACH else bool(self.floor)
 
     @property

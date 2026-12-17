@@ -470,9 +470,9 @@ class McpApp:
 
     def add_rules(self, gate: Gate) -> None:
         gate.rule(self.find_tool, ALLOW)
-        # On the floor (gate.py). Nothing here says which of another service's changes reach other people (a post, a
-        # message) and which do not, so every one is asked about, as before, and none is put to the authority judge.
-        gate.rule(self.run_tool, self.decide, self.describe, floor=True)
+        # Write/unknown external app actions stay on the floor; verified read-only lookups run off-floor as `query`
+        # so the authority judge can clear task-relevant searches without interrupting the owner.
+        gate.rule(self.run_tool, self.decide, self.describe, floor=lambda a: not self.reads(a), query=self.reads)
 
     # --- the tools --------------------------------------------------------------------
 

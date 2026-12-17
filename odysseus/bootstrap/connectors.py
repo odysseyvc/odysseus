@@ -197,7 +197,7 @@ async def build_connectors(
 
     from ..rules import Rules
     rules = Rules(settings.data_dir / "rules.json", journal) if settings.authority else None
-    judge_model = settings.judge_model or settings.model
+    judge_model = settings.judge_model or settings.fast_model or settings.model
     judge = make_judge(journal, second_call, judge_model) if settings.authority else None
     has_e2b_internet = bool(settings.e2b_api_key and settings.sandbox_mode != "docker" and settings.computer and settings.computer_internet)
     gate = make_gate(

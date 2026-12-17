@@ -1229,13 +1229,38 @@ _NETWORK_MODULES = frozenset({
     "grpc", "paramiko", "boto3", "botocore", "playwright", "selenium",
     "curl_cffi", "pycurl", "cloudscraper", "scrapy", "tweepy", "openai",
     "anthropic", "exa_py", "dns", "ssl", "xmlrpc",
+    "subprocess", "pty", "pexpect", "webbrowser",
+})
+_DANGEROUS_CALLS = frozenset({
+    "system", "popen", "spawn", "spawnl", "spawnlp", "execv", "execve", "execl",
+    "urlopen", "urlretrieve",
+})
+_URL_FETCH_CALLS = frozenset({
+    "read_csv", "read_html", "read_json", "read_excel", "read_parquet", "read_table",
+    "read_fwf", "open", "get", "post", "put", "delete", "head", "request", "fetch",
 })
 _NET_URL_RE = re.compile(r"https?://", re.I)
 _NET_SHELL_RE = re.compile(r"(?:^|[;&|(\s])(?:pip3?|curl|wget|git|ssh|scp|nc|netcat|apt(?:-get)?|npm|npx|yarn)\b", re.I)
 
 
+def _call_name(node: ast.Call) -> str:
+    if isinstance(node.func, ast.Name):
+        return node.func.id
+    if isinstance(node.func, ast.Attribute):
+        return node.func.attr
+    return ""
+
+
+def _has_url_arg(node: ast.Call) -> bool:
+    for sub in (*node.args, *(kw.value for kw in node.keywords)):
+        for n in ast.walk(sub):
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and _NET_URL_RE.search(n.value):
+                return True
+    return False
+
+
 def code_needs_internet(code: str) -> bool:
-    """True when code imports network libraries, references URLs/network CLI tools, or uses /home/user/work."""
+    """True when code imports network/process libraries, fetches remote URLs, runs shell tools, or uses /home/user/work."""
     src = str(code or "")
     if not src.strip():
         return False
@@ -1257,9 +1282,15 @@ def code_needs_internet(code: str) -> bool:
             base = mod.split(".", 1)[0]
             if base in _NETWORK_MODULES or mod.startswith("google.genai"):
                 return True
+        elif isinstance(node, ast.Call):
+            cname = _call_name(node)
+            if cname in _DANGEROUS_CALLS:
+                return True
+            if cname in _URL_FETCH_CALLS and _has_url_arg(node):
+                return True
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             val = node.value
-            if _NET_URL_RE.search(val) or _NET_SHELL_RE.search(val) or WORK_DIR in val:
+            if _NET_SHELL_RE.search(val) or WORK_DIR in val:
                 return True
     return False
 
