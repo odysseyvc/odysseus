@@ -830,6 +830,14 @@ class Apps:
             self._events_cache[acct] = bucket[-8:]
         return out
 
+    async def events_snapshot(self, anchor: datetime, *, back_days: int = 2, ahead_days: int = 7) -> list[dict[str, Any]]:
+        """Shared canonical multi-day calendar window so all background daemons reuse one cached `events_between` snapshot."""
+        day_start = anchor.replace(hour=0, minute=0, second=0, microsecond=0)
+        return await self.events_between(
+            day_start - timedelta(days=max(0, int(back_days))),
+            day_start + timedelta(days=max(1, int(ahead_days)) + 1),
+        )
+
     def _rfc3339(self, local: datetime) -> str:
         from zoneinfo import ZoneInfo
         return local.replace(tzinfo=ZoneInfo(self._zone())).isoformat()

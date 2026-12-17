@@ -297,9 +297,12 @@ async def collect_live_signals(
         except Exception:
             pass
 
-        # 2. Next 7 days calendar events (clashes + unanswered RSVPs)
+        # 2. Next 7 days calendar events (clashes + unanswered RSVPs) using shared daemon snapshot cache
         try:
-            raw_events = await apps.events_between(now_dt, now_dt + timedelta(days=7))
+            if hasattr(apps, "events_snapshot"):
+                raw_events = await apps.events_snapshot(now_dt, back_days=2, ahead_days=7)
+            else:
+                raw_events = await apps.events_between(now_dt, now_dt + timedelta(days=7))
             for ev in raw_events or []:
                 if not isinstance(ev, dict):
                     continue

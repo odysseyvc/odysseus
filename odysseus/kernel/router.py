@@ -62,7 +62,7 @@ CORE_ALWAYS_ON: tuple[str, ...] = (
 # Domain -> (tool-name prefixes or exact names, intent regex patterns)
 DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
     "mail": (
-        ("mail_", "inbox_", "mailbox_", "workspace_stage_mail", "run_code"),
+        ("mail_", "inbox_", "mailbox_", "workspace_stage_mail", "workspace_exec", "run_code"),
         re.compile(r"\b(email|emails|mail|gmail|inbox|reply|draft|thread|unread|cc|bcc|newsletter|sender|subject|forward)\b", re.I),
     ),
     "calendar": (
@@ -118,8 +118,8 @@ DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
         re.compile(r"\b(app|apps|sheet|sheets|doc|docs|notion|slack|linear|jira|hubspot|airtable|spreadsheet|integration|connected)\b", re.I),
     ),
     "crm": (
-        ("attio_", "portfolio_", "round_maths", "vc_", "deal_", "pipeline_", "sourcing_", "scout_", "founder_", "stealth_"),
-        re.compile(r"\b(attio|crm|deal|pipeline|founder|founders|portfolio|investor|round|valuation|cap\s+table|dilution|memo|term\s+sheet|data\s+room|sourcing|startups?|outreach|cohort|yc|combinator|surge|emergent|antler|fellowship|harmonic|scout|github|arxiv|huggingface|show\s+hn|form\s+d|stealth|pre-?stealth|evertrace|spinout|crt\.sh|co-?founder|watchlist|anti-?portfolio|breakout|thesis|market\s+map|dossier|builder|enrich|waterfall|liquidation|preference|saas|nrr|grr|churn|burn\s+multiple|magic\s+number|rule\s+of\s+40|ltv|cac|payback|arr|moic|irr|tvpi|dpi|rvpi|fund\s+return|lp\s+update|revisit|friday\s+review)\b", re.I),
+        ("attio_", "portfolio_", "round_maths", "vc_", "deal_", "pipeline_", "sourcing_", "scout_", "founder_", "stealth_", "ic_pack_", "workspace_stage_mail", "workspace_exec"),
+        re.compile(r"\b(attio|crm|deal|pipeline|founder|founders|portfolio|investor|round|valuation|cap\s+table|dilution|memo|term\s+sheet|data\s+room|ic\s+pack|debrief|sourcing|startups?|outreach|cohort|mca|patent|yc|combinator|surge|emergent|antler|fellowship|harmonic|scout|github|arxiv|huggingface|show\s+hn|form\s+d|stealth|pre-?stealth|evertrace|spinout|crt\.sh|co-?founder|watchlist|anti-?portfolio|breakout|thesis|market\s+map|dossier|builder|enrich|waterfall|liquidation|preference|saas|nrr|grr|churn|burn\s+multiple|magic\s+number|rule\s+of\s+40|ltv|cac|payback|arr|moic|irr|tvpi|dpi|rvpi|fund\s+return|lp\s+update|revisit|friday\s+review)\b", re.I),
     ),
     "places": (
         ("places_",),
@@ -163,7 +163,7 @@ def _matches_prefix(tool_name: str, prefixes: tuple[str, ...]) -> bool:
 class IntentToolRouter:
     """Routes each user turn to a tight, high-signal tool subset with dynamic mid-run expansion."""
 
-    def __init__(self, *, threshold: int = 16, max_tools: int = 16):
+    def __init__(self, *, threshold: int = 16, max_tools: int = 22):
         self.threshold = max(4, int(threshold))
         self.max_tools = max(8, int(max_tools))
 

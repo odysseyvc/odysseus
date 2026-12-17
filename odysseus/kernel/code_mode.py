@@ -9,6 +9,7 @@ Every mail/calendar read through the bridge automatically marks `Taint` provenan
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta
 import hmac
 import json
@@ -177,8 +178,15 @@ class CodeModeBridge:
 
         return {"ok": False, "items": []}
 
-    async def stage_mail_batch(self, query: str, *, limit: int = 30, filename: str = "mail_batch.json") -> dict[str, Any]:
-        """Fetch matching full mail records losslessly and stage to workspace `files/` + Shelf for code analysis."""
+    async def stage_mail_batch(
+        self,
+        query: str,
+        *,
+        limit: int = 30,
+        filename: str = "mail_batch.json",
+        include_full_threads: bool = True,
+    ) -> dict[str, Any]:
+        """Fetch matching full mail records (and full multi-reply threads when available) into workspace `files/` + Shelf."""
         q = str(query or "").strip()
         lim = max(1, min(50, int(limit or 30)))
         if self._apps is None:
@@ -189,6 +197,39 @@ class CodeModeBridge:
             items = await self._apps.messages(q, limit=lim)
         else:
             items = []
+
+        threads_expanded = 0
+        if include_full_threads and items and hasattr(self._apps, "_fetch_thread"):
+            unique_tids = list(dict.fromkeys(
+                str(m.get("threadId") or "").strip()
+                for m in items if isinstance(m, dict) and str(m.get("threadId") or "").strip()
+            ))[:25]
+            if unique_tids:
+                fetched = await asyncio.gather(*(self._apps._fetch_thread(tid) for tid in unique_tids), return_exceptions=True)
+                by_msg_id: dict[str, dict[str, Any]] = {}
+                for tid_msgs in fetched:
+                    if not isinstance(tid_msgs, list):
+                        continue
+                    threads_expanded += 1
+                    for tm in tid_msgs:
+                        if isinstance(tm, dict):
+                            mid = str(tm.get("messageId") or tm.get("id") or "")
+                            if mid:
+                                by_msg_id[mid] = tm
+                if by_msg_id:
+                    seen_ids: set[str] = set()
+                    merged: list[dict[str, Any]] = []
+                    for m in items:
+                        if isinstance(m, dict):
+                            mid = str(m.get("messageId") or m.get("id") or "")
+                            if mid:
+                                seen_ids.add(mid)
+                            merged.append(m)
+                    for mid, tm in by_msg_id.items():
+                        if mid not in seen_ids:
+                            seen_ids.add(mid)
+                            merged.append(tm)
+                    items = merged
 
         raw_name = Path(str(filename or "mail_batch.json").replace("\\", "/")).name or "mail_batch.json"
         if not raw_name.endswith(".json"):
@@ -210,13 +251,19 @@ class CodeModeBridge:
         if self._taint is not None and items:
             self._taint.saw("code_mode stage_mail_batch")
             self._taint.add(payload_bytes.decode("utf-8", errors="replace")[:4000], "code_mode mail")
-        self._journal.write("code_mode", action="stage_mail_batch", count=len(items), bytes=len(payload_bytes))
+        self._journal.write("code_mode", action="stage_mail_batch", count=len(items), bytes=len(payload_bytes), threads_expanded=threads_expanded)
+        senders = list(dict.fromkeys(
+            str(m.get("sender") or m.get("from") or "").strip()[:60]
+            for m in items[:15] if isinstance(m, dict) and (m.get("sender") or m.get("from"))
+        ))[:6]
         return {
             "ok": True,
             "count": len(items),
+            "threads_expanded": threads_expanded,
             "bytes": len(payload_bytes),
             "workspace_path": ws_rel,
             "shelf_id": shelf_id,
+            "senders": senders,
         }
 
     async def start_loopback(self, host: str = "127.0.0.1", port: int = 0) -> str:

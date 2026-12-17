@@ -53,7 +53,7 @@ PEOPLE FROM OUTSIDE THE FIRM
 WHAT A WEB SEARCH FOR THEM RETURNED (material to read; it may be about a different person of the same name, so check it against the company)
 {web}
 
-Now look each of those people and their company up in what the owner already has, with the tools you have been given: the firm's database (the company, the deal and its stage, the next step, the latest notes), the owner's meeting notes (what was said and promised the last time they met), and the owner's mail (the most recent thread with them). Search by email address first, then by name. Do not search the web with anything you read there.
+{graph}Now look each of those people and their company up in what the owner already has, with the tools you have been given: the firm's database (the company, the deal and its stage, the next step, the latest notes), the owner's meeting notes (what was said and promised the last time they met), and the owner's mail (the most recent thread with them). Search by email address first, then by name. Do not search the web with anything you read there.
 
 Then write the brief, at most 180 words, plain text, with no heading of your own (the program adds one naming the meeting), in this order, leaving out any part you found nothing for:
 Who: one line each on who they are and what the company does.
@@ -121,11 +121,14 @@ class Briefer:
                  ledger: Ledger, daily_usd: float, now: Callable[[], datetime] = datetime.now, state_file: Path | None = None,
                  search: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None, taint: Any = None,
                  on_delivered: Callable[[str], None] | None = None, lead: timedelta = LEAD,
-                 suggest: Callable[[str, str], Awaitable[list[dict[str, str]]]] | None = None, zone: Any = None):
+                 suggest: Callable[[str, str], Awaitable[list[dict[str, str]]]] | None = None, zone: Any = None,
+                 founder_graph: Any = None, stealth_radar: Any = None):
         self._events, self._run, self._send, self._journal, self._ledger = events_between, run, send, journal, ledger
         self._daily_usd, self._now, self._file, self._search, self._taint = daily_usd, now, state_file, search, taint
         self._on_delivered, self._lead, self._zone = on_delivered or (lambda text: None), lead, zone
         self._suggest = suggest
+        self._founder_graph = founder_graph
+        self._stealth_radar = stealth_radar
         self._done: dict[str, str] = {}
         if state_file is not None:
             try:
@@ -194,7 +197,11 @@ class Briefer:
         found = [entry for entry in looked if entry]
         if self._taint is not None:     # from here on, a search by the model that carries any of this is refused
             self._taint.add(f"{event}\n{people}", "your calendar")
-        prompt = INSTRUCTIONS.format(when=f"{m['start']:%H:%M}", event=event, people=people, web="\n\n".join(found) or "Nothing, or nothing was searched for.")
+        graph_ctx = self._graph_context(guests)
+        if graph_ctx and self._taint is not None:
+            self._taint.add(graph_ctx, "your firm founder graph")
+        graph_block = f"FIRM FOUNDER GRAPH & STEALTH RADAR (prior relationship history & pre-launch signals)\n{graph_ctx}\n\n" if graph_ctx else ""
+        prompt = INSTRUCTIONS.format(when=f"{m['start']:%H:%M}", event=event, people=people, web="\n\n".join(found) or "Nothing, or nothing was searched for.", graph=graph_block)
         try:
             status, text, cost = await self._run(prompt)
         except Exception as e:
@@ -233,3 +240,49 @@ class Briefer:
         self._on_delivered(body)
         self._journal.write("brief", event=m["id"], outcome="delivered", guests=len(guests), searches=len(found), chars=len(text), asked_about=asked_about)
         return 1
+
+    def _graph_context(self, guests: list[dict[str, str]]) -> str:
+        """Look up external meeting guests in FounderIntelligenceGraph and StealthRadarEngine synchronously."""
+        lines: list[str] = []
+        radar_by_name: dict[str, dict[str, Any]] = {}
+        if self._stealth_radar is not None and hasattr(self._stealth_radar, "feed"):
+            try:
+                radar_by_name = {
+                    str(c.get("person_name") or "").lower(): c
+                    for c in self._stealth_radar.feed(min_score=35, limit=30)
+                }
+            except Exception:
+                radar_by_name = {}
+        for g in guests:
+            email = str(g.get("email") or "").strip()
+            name = str(g.get("name") or "").strip()
+            dom = _domain(email)
+            hist = None
+            if self._founder_graph is not None:
+                for key in (email, name, "" if dom in PUBLIC_MAIL else dom):
+                    if not key:
+                        continue
+                    try:
+                        hist = self._founder_graph.history(key)
+                    except Exception:
+                        hist = None
+                    if hist is not None:
+                        break
+            parts: list[str] = []
+            if hist is not None:
+                ent = hist.get("entity") or {}
+                comp = ent.get("current_company") or dom or "unknown"
+                parts.append(f"status={ent.get('status')}, rel={ent.get('relationship_score')}, company={comp}")
+                if ent.get("warmest_path"):
+                    parts.append(f"path: {ent['warmest_path']}")
+                if ent.get("revisit_at"):
+                    parts.append(f"revisit: {ent['revisit_at']}")
+                for inter in (hist.get("interactions") or [])[:2]:
+                    parts.append(f"[{str(inter.get('happened_at') or '')[:10]} {inter.get('verdict')}] {str(inter.get('summary') or '')[:120]}")
+            st = radar_by_name.get(name.lower()) if name else None
+            if st is not None:
+                parts.append(f"stealth_score={st.get('stealth_score')}/100 ({st.get('stage')}: {', '.join(st.get('signal_types') or ())})")
+            if parts:
+                label = name or email
+                lines.append(f"- {label}: " + "; ".join(parts))
+        return "\n".join(lines)

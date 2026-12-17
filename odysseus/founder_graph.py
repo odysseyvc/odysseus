@@ -1192,7 +1192,10 @@ class FounderIntelligenceGraph:
         except Exception:
             mails = []
         try:
-            events = await self._apps.events_between(since, now_dt) or []
+            if hasattr(self._apps, "events_snapshot"):
+                events = await self._apps.events_snapshot(now_dt, back_days=max(1, int(days)), ahead_days=2) or []
+            else:
+                events = await self._apps.events_between(since, now_dt) or []
         except Exception:
             events = []
 
@@ -1328,6 +1331,56 @@ class FounderIntelligenceGraph:
                 self._journal.write("error", where="founder_graph.loop", error=type(e).__name__)
             await asyncio.sleep(interval_s)
 
+    async def debrief_founder(self, item: dict[str, Any]) -> dict[str, Any]:
+        """Close the loop after a founder/partner call: capture status/revisit/takeaways and optionally stage a Gmail draft."""
+        payload = {
+            "name": item.get("name") or item.get("founder"),
+            "company": item.get("company") or item.get("current_company") or "",
+            "domain": item.get("domain") or "",
+            "email": item.get("email") or item.get("draft_to") or "",
+            "linkedin": item.get("linkedin") or "",
+            "status": item.get("status") or item.get("verdict") or "met",
+            "verdict": item.get("verdict") or item.get("status") or "met",
+            "revisit_at": item.get("revisit_at") or "",
+            "team_member": item.get("team_member") or "",
+            "introducer": item.get("introducer") or "",
+            "channel": item.get("channel") or "call_debrief",
+            "summary": item.get("summary") or item.get("takeaways") or item.get("note") or "",
+            "date": item.get("date") or "",
+            "source_ref": item.get("source_ref") or f"debrief:{self._stamp()[:16]}",
+        }
+        res = await self.capture_async(payload, auto_enrich=bool(item.get("auto_enrich", False)))
+        draft_to = _clean(item.get("draft_to") or item.get("email") or "", 140)
+        draft_sub = _clean(item.get("draft_subject") or "", 180)
+        draft_body = str(item.get("draft_body") or "").strip()
+        draft_created = False
+        draft_detail = ""
+        if draft_to and draft_body and self._apps is not None:
+            try:
+                handlers = self._apps.handlers()
+                md = handlers.get("mail_draft")
+                if md is not None:
+                    if not draft_sub:
+                        comp = res.get("company") or "our chat"
+                        draft_sub = f"Following up — {comp}"
+                    out = await md({"to": draft_to, "subject": draft_sub, "body": draft_body})
+                    draft_created = not bool(out.get("is_error"))
+                    draft_detail = "\n".join(str(c.get("text", "")) for c in (out.get("content") or []) if isinstance(c, dict))[:180]
+            except Exception as e:
+                draft_detail = f"Draft skipped ({type(e).__name__})"
+        self._journal.write("founder_graph", action="debrief", id=res["id"], status=res["status"], draft=draft_created)
+        return {
+            "founder_id": res["id"],
+            "name": res["name"],
+            "company": res["company"],
+            "status": res["status"],
+            "revisit_at": str(payload["revisit_at"] or ""),
+            "relationship_score": res["relationship_score"],
+            "warmest_path": res["warmest_path"],
+            "draft_created": draft_created,
+            "draft_detail": draft_detail,
+        }
+
     def export_rows(self, *, status: str = "", limit: int = 100) -> list[dict[str, Any]]:
         """Export deduplicated canonical founder rows + latest interaction for Google Sheets mirroring."""
         founders = self.recall("", status=status, limit=limit)
@@ -1358,7 +1411,7 @@ class FounderIntelligenceGraph:
         return out
 
     def register_into(self, registry: CapabilityRegistry, *, tainted_fn: Any = None) -> None:
-        """Register all 6 Founder Intelligence Graph tools into the v2 CapabilityRegistry."""
+        """Register all 7 Founder Intelligence Graph tools into the v2 CapabilityRegistry."""
         tcheck = tainted_fn or (lambda _t: [])
 
         async def _capture(args: dict[str, Any]) -> dict[str, Any]:
@@ -1440,6 +1493,20 @@ class FounderIntelligenceGraph:
         async def _export(args: dict[str, Any]) -> dict[str, Any]:
             rows = await asyncio.to_thread(self.export_rows, status=str(args.get("status") or ""), limit=int(args.get("limit") or 50))
             return _ok(json.dumps(rows, ensure_ascii=False))
+
+        async def _debrief(args: dict[str, Any]) -> dict[str, Any]:
+            try:
+                out = await self.debrief_founder(args)
+            except ValueError as e:
+                return _err(str(e))
+            msg = f"Logged debrief for **{out['name']}** ({out['company'] or 'n/a'}) -> `{out['founder_id']}` [{out['status']}, rel={out['relationship_score']}]"
+            if out.get("revisit_at"):
+                msg += f" | revisit {out['revisit_at']}"
+            if out.get("draft_created"):
+                msg += f"\nGmail follow-up draft created ({out['draft_detail']})"
+            elif out.get("draft_detail"):
+                msg += f"\nNote: {out['draft_detail']}"
+            return _ok(msg)
 
         registry.register(CapabilitySpec(
             name="founder_capture",
@@ -1528,4 +1595,29 @@ class FounderIntelligenceGraph:
             schema={"type": "object", "properties": {"status": {"type": "string"}, "limit": {"type": "integer"}}},
             handler=_export,
             risk=READ,
+        ))
+        registry.register(CapabilitySpec(
+            name="founder_debrief",
+            description="Post-call close-loop: log founder call takeaways, verdict, and revisit date into Founder Intelligence Graph and optionally stage a Gmail follow-up draft (never sends email).",
+            schema={
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "company": {"type": "string"},
+                    "email": {"type": "string"},
+                    "status": {"type": "string", "description": "met | diligence | revisit | passed | invested | watching"},
+                    "revisit_at": {"type": "string", "description": "YYYY-MM-DD revisit date"},
+                    "team_member": {"type": "string"},
+                    "introducer": {"type": "string"},
+                    "summary": {"type": "string"},
+                    "draft_to": {"type": "string"},
+                    "draft_subject": {"type": "string"},
+                    "draft_body": {"type": "string"},
+                },
+                "required": ["name"],
+            },
+            handler=_debrief,
+            risk=CHANGE,
+            decide=ALLOW,
+            describe=lambda a: f"Log post-call debrief for {a.get('name', 'founder')}" + (f" and create Gmail draft to {a.get('draft_to')}" if a.get("draft_body") else ""),
         ))

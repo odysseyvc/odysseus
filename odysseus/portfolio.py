@@ -73,6 +73,64 @@ def key_of(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", str(name or "").lower())[:60]
 
 
+def _parse_amount(num_raw: str, suffix: str = "") -> float:
+    val = float(num_raw.replace(",", ""))
+    suf = (suffix or "").strip().lower()
+    if suf in ("b", "bn"):
+        return val * 1_000_000_000.0
+    if suf == "m":
+        return val * 1_000_000.0
+    if suf == "k":
+        return val * 1_000.0
+    return val
+
+
+_METRIC_PATTERNS: tuple[tuple[str, re.Pattern[str], bool], ...] = (
+    ("arr", re.compile(r"\bARR\s*[:=\-]?\s*(?:US\$|\$|USD|INR)?\s*([\d,.]+)\s*([kmb]n?)\b|\b(?:US\$|\$)\s*([\d,.]+)\s*([kmb]n?)\s+ARR\b", re.I), True),
+    ("mrr", re.compile(r"\bMRR\s*[:=\-]?\s*(?:US\$|\$|USD|INR)?\s*([\d,.]+)\s*([kmb]n?)\b|\b(?:US\$|\$)\s*([\d,.]+)\s*([kmb]n?)\s+MRR\b", re.I), True),
+    ("revenue", re.compile(r"\brevenue\s*[:=\-]?\s*(?:US\$|\$|USD|INR)?\s*([\d,.]+)\s*([kmb]n?)\b", re.I), True),
+    ("burn", re.compile(r"\b(?:monthly\s+)?(?:net\s+)?burn\s*[:=\-]?\s*(?:US\$|\$|USD|INR)?\s*([\d,.]+)\s*([kmb]n?)\b", re.I), True),
+    ("cash", re.compile(r"\bcash(?:\s+(?:balance|on\s+hand|in\s+bank))?\s*[:=\-]?\s*(?:US\$|\$|USD|INR)?\s*([\d,.]+)\s*([kmb]n?)\b", re.I), True),
+    ("runway_months", re.compile(r"\brunway\s*[:=\-]?\s*(?:about\s+|~)?([\d.]+)\s*(?:months?|mos?|m)\b", re.I), False),
+    ("nrr_pct", re.compile(r"\bNRR\s*[:=\-]?\s*([\d.]+)\s*%", re.I), False),
+    ("grr_pct", re.compile(r"\bGRR\s*[:=\-]?\s*([\d.]+)\s*%", re.I), False),
+    ("gross_margin_pct", re.compile(r"\bgross\s+margin\s*[:=\-]?\s*([\d.]+)\s*%", re.I), False),
+    ("churn_pct", re.compile(r"\bchurn\s*[:=\-]?\s*([\d.]+)\s*%", re.I), False),
+    ("customers", re.compile(r"\b([\d,]+)\s+(?:paying\s+)?customers\b|\bcustomers\s*[:=\-]\s*([\d,]+)", re.I), False),
+    ("headcount", re.compile(r"\b(?:headcount|team\s+size)\s*[:=\-]?\s*([\d,]+)\b|\b([\d,]+)\s+employees\b", re.I), False),
+)
+_ASK_LINE_RE = re.compile(r"(?im)^[ \t]*(?:[-*]\s*)?(?:ask[s]?|how\s+you\s+can\s+help|intros?\s+needed|hiring|support\s+needed)\s*[:\-]\s*(.+)$")
+
+
+def extract_portfolio_metrics(text: str) -> dict[str, float]:
+    """Deterministically extract plain-unit financial/SaaS metrics from a founder investor update."""
+    src = str(text or "")
+    out: dict[str, float] = {}
+    for metric, pat, has_scale in _METRIC_PATTERNS:
+        m = pat.search(src)
+        if not m:
+            continue
+        groups = [g for g in m.groups() if g is not None]
+        if not groups:
+            continue
+        try:
+            if has_scale:
+                num_s = groups[0]
+                suf_s = groups[1] if len(groups) > 1 else ""
+                out[metric] = round(_parse_amount(num_s, suf_s), 2)
+            else:
+                out[metric] = float(groups[0].replace(",", ""))
+        except ValueError:
+            continue
+    return out
+
+
+def extract_founder_asks(text: str) -> list[str]:
+    """Extract explicit founder asks (`Ask:`, `How you can help:`, `Intros needed:`) from an update."""
+    asks = [" ".join(m.group(1).split())[:180] for m in _ASK_LINE_RE.finditer(str(text or ""))]
+    return [a for a in asks if a][:5]
+
+
 def period_of(value: Any) -> str:
     """A period as it is kept: 2026-10 or 2026-Q3. PortfolioError if it is neither."""
     v = str(value or "").strip().upper().replace("/", "-").replace(" ", "")
@@ -233,6 +291,30 @@ class Portfolio:
         if overdue > _span(last):
             out.append(f"no figures since {last}")
         return out
+
+    def passive_ingest_update(
+        self,
+        company: str,
+        period: str,
+        text: str,
+        *,
+        currency: str = "USD",
+        sender: str = "",
+    ) -> dict[str, Any]:
+        """Extract metrics and asks deterministically from a monthly/quarterly update and record cleanly."""
+        figures = extract_portfolio_metrics(text)
+        asks = extract_founder_asks(text)
+        if not figures:
+            return {"recorded": False, "figures": {}, "flags": [], "asks": asks}
+        rec, flags = self.record(company, period, figures, currency=currency, sender=sender)
+        return {
+            "recorded": True,
+            "company": rec["name"],
+            "period": period_of(period),
+            "figures": figures,
+            "flags": flags,
+            "asks": asks,
+        }
 
     def show(self, company: str = "") -> str:
         data = self._read()

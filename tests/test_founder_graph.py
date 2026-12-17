@@ -228,7 +228,7 @@ async def test_waterfall_enrichment_resurfacing_prefetch_and_security_registry(t
     fg.register_into(reg, tainted_fn=lambda txt: ["PRIVATE_PROJECT"] if "secret" in txt.lower() else [])
     reg.audit()
     tools = {spec.name: spec for spec in reg.all()}
-    assert set(tools) == {"founder_capture", "founder_recall", "founder_history", "founder_merge", "founder_enrich", "founder_export"}
+    assert set(tools) == {"founder_capture", "founder_recall", "founder_history", "founder_merge", "founder_enrich", "founder_export", "founder_debrief"}
     assert tools["founder_enrich"].decide({"founder": "Vikram Bose"}) == "allow"
     assert tools["founder_enrich"].decide({"founder": "secret project"}) == "ask"
     assert isinstance(json.loads((await tools["founder_export"].handler({}))["content"][0]["text"]), list)
@@ -334,7 +334,52 @@ async def test_ambient_capture_breakout_watcher_and_tool_server_wiring(tmp_path:
     try:
         sr = StealthRadarEngine(db, "owner-1", j, founder_graph=fg)
         tools_mod.make_tool_server(FakeSpec(), j, MemoryStore(tmp_path / "m"), founder_graph=fg, stealth_radar=sr)
-        assert {"founder_capture", "founder_recall", "stealth_watch", "stealth_scan", "stealth_radar_feed"} <= captured["names"]
+        assert {"founder_capture", "founder_recall", "founder_debrief", "stealth_watch", "stealth_scan", "stealth_radar_feed", "stealth_outreach_draft"} <= captured["names"]
     finally:
         tools_mod.create_sdk_mcp_server = orig
+
+    # Post-call close-loop debrief captures founder + creates Gmail draft (never sends)
+    drafted = []
+
+    class _DraftApps:
+        def handlers(self):
+            async def _mail_draft(args):
+                drafted.append(args)
+                return {"content": [{"type": "text", "text": "Draft id dr_1"}]}
+            return {"mail_draft": _mail_draft}
+
+    fg._apps = _DraftApps()
+    deb = await fg.debrief_founder({
+        "name": "Devika Sen",
+        "company": "Nova Orbital",
+        "status": "revisit",
+        "revisit_at": "2027-01-15",
+        "summary": "Great propulsion test milestones; reconnect post-Q1.",
+        "draft_to": "devika@novaorbital.example",
+        "draft_body": "Great speaking today — let's reconnect in January.",
+    })
+    assert deb["draft_created"] is True and len(drafted) == 1 and drafted[0]["to"] == "devika@novaorbital.example"
+
+    # Pre-meeting Briefer includes Founder Graph + Stealth Radar context in its prompt
+    from odysseus.brief import Briefer
+    from odysseus.journal import Ledger
+    seen_prompts = []
+
+    async def _run_brief(p):
+        seen_prompts.append(p)
+        return "done", "Who: Devika Sen at Nova Orbital.", 0.01
+
+    br = Briefer(
+        lambda s, e: _FakeApps().events_between(s, e),
+        _run_brief,
+        notify,
+        j,
+        Ledger(j),
+        10.0,
+        now=lambda: now_ref[0],
+        founder_graph=fg,
+        stealth_radar=sr,
+    )
+    gctx = br._graph_context([{"name": "Devika Sen", "email": "devika@novaorbital.example"}])
+    assert "Nova Orbital" in gctx and "revisit" in gctx
     db.close()

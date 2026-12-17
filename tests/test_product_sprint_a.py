@@ -269,8 +269,7 @@ def test_config_tool_routing_toggle():
         "ANTHROPIC_API_KEY": "a",
         "EXA_API_KEY": "e",
     }
-    # Off unless asked for: a list of tools that changes between messages undoes the model's saved reading of its
-    # instructions and the tie between its reasoning and the tools it was produced with.
-    assert load(env=base_env).tool_routing is False
+    # On by default with monotonic session_order KV-cache prefix preservation.
+    assert load(env=base_env).tool_routing is True
     assert load(env={**base_env, "ODYSSEUS_TOOL_ROUTING": "on"}).tool_routing is True
     assert load(env={**base_env, "ODYSSEUS_TOOL_ROUTING": "off"}).tool_routing is False

@@ -402,7 +402,7 @@ def make_tool_server(spec: SearchSpec | None = None, journal: Journal | None = N
                      companion: Any = None, native_browser: Any = None, swarm: Any = None, knowledge: Any = None,
                      canvas_sink: Any = None, bundles: Any = None, anticipation: Any = None, evolution: Any = None,
                      a2a: Any = None, places: Any = None, sourcing: Any = None, founder_graph: Any = None,
-                     stealth_radar: Any = None, reflexion: Any = None,
+                     stealth_radar: Any = None, ic_pack: Any = None, reflexion: Any = None,
                      clarify_broker: Any = None, workspace: Any = None, group_firewall: tuple[Any, int] | None = None,
                      fast_search: Any = None, artifacts: Any = None, api_health: Any = None,
                      pack_bundles: tuple[Any, ...] = (), include_round_maths: bool = True, include_vc_metrics: bool = False,
@@ -571,7 +571,7 @@ def make_tool_server(spec: SearchSpec | None = None, journal: Journal | None = N
         tools += [tool("web_read", web_mod.SCHEMAS["web_read"][0], web_mod.SCHEMAS["web_read"][1])(read),
                   tool("web_search_many", web_mod.SCHEMAS["web_search_many"][0], web_mod.SCHEMAS["web_search_many"][1])(many),
                   tool("research", web_mod.SCHEMAS["research"][0], web_mod.SCHEMAS["research"][1])(research)]
-    if any(x is not None for x in (goals, toolsmith, models, imagine, phone, finance, companion, native_browser, swarm, knowledge, canvas_sink, bundles, anticipation, evolution, a2a, places, sourcing, founder_graph, stealth_radar, reflexion, clarify_broker, workspace, artifacts, group_firewall)):
+    if any(x is not None for x in (goals, toolsmith, models, imagine, phone, finance, companion, native_browser, swarm, knowledge, canvas_sink, bundles, anticipation, evolution, a2a, places, sourcing, founder_graph, stealth_radar, ic_pack, reflexion, clarify_broker, workspace, artifacts, group_firewall)):
         from .kernel.core_capabilities import build_sota_registry
         taint_ref = getattr(gate, "taint", None) if gate is not None else None
         sota_reg = build_sota_registry(
@@ -579,7 +579,7 @@ def make_tool_server(spec: SearchSpec | None = None, journal: Journal | None = N
             phone=phone, finance=finance, companion=companion,
             native_browser=native_browser, swarm=swarm, knowledge=knowledge, canvas_sink=canvas_sink,
             bundles=bundles, anticipation=anticipation, evolution=evolution, a2a=a2a, places=places,
-            sourcing=sourcing, founder_graph=founder_graph, stealth_radar=stealth_radar,
+            sourcing=sourcing, founder_graph=founder_graph, stealth_radar=stealth_radar, ic_pack=ic_pack,
             reflexion=reflexion, clarify_broker=clarify_broker, workspace=workspace,
             artifacts=artifacts, group_firewall=group_firewall,
             tainted_fn=(lambda txt: _after_reading(taint_ref, txt)) if taint_ref is not None else None,

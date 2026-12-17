@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta
 import secrets
+import time
 from typing import Any, Callable
 
 from ..journal import Journal
@@ -41,6 +42,8 @@ class MorningBriefEngine:
         at: str = "08:00",
         tz: str = "",
         people_graph: Any = None,
+        founder_graph: Any = None,
+        stealth_radar: Any = None,
     ):
         self._apps = apps
         self._finance = finance
@@ -51,8 +54,11 @@ class MorningBriefEngine:
         self._at = (at or "08:00").strip()
         self._tz = (tz or "").strip()
         self._people_graph = people_graph
+        self._founder_graph = founder_graph
+        self._stealth_radar = stealth_radar
         self._offers: dict[str, dict[str, Any]] = {}
         self._last_sent_day: str = ""
+        self._retry_after_ts: float = 0.0
 
     def _local_now(self) -> datetime:
         dt = self._now()
@@ -126,6 +132,25 @@ class MorningBriefEngine:
         if open_loops and len(bullets) < 5:
             bullets.append(f"- **Open loops ({len(open_loops)}):** {open_loops[0].get('what') or open_loops[0].get('who') or 'Pending'}")
 
+        if len(bullets) < 5:
+            vc_parts: list[str] = []
+            if self._founder_graph is not None and hasattr(self._founder_graph, "recall"):
+                try:
+                    due = self._founder_graph.recall("", revisit_due=True, limit=2)
+                    if due:
+                        vc_parts.append(f"{len(due)} founder revisit(s) due ({due[0]['canonical_name']})")
+                except Exception:
+                    pass
+            if self._stealth_radar is not None and hasattr(self._stealth_radar, "feed"):
+                try:
+                    top_st = self._stealth_radar.feed(min_score=65, limit=2)
+                    if top_st:
+                        vc_parts.append(f"stealth breakout: {top_st[0]['person_name']} ({top_st[0]['stealth_score']}/100)")
+                except Exception:
+                    pass
+            if vc_parts:
+                bullets.append("- **Deal radar:** " + "; ".join(vc_parts))
+
         bullets = bullets[:5]
         header = f"**Morning Brief — {now_dt.strftime('%a %d %b')}**"
         next_meeting = sorted_today[0] if sorted_today else None
@@ -195,16 +220,19 @@ class MorningBriefEngine:
         return None
 
     async def run_forever(self, chat: Any, every_s: float = 300.0) -> None:
-        """Deliver the Morning Brief once per day at or after `self._at` (HH:MM)."""
+        """Deliver the Morning Brief once per day at or after `self._at` (HH:MM) with transient retry cooldown."""
         while True:
             try:
                 now_dt = self._local_now()
                 today = now_dt.date().isoformat()
-                if self._at != "off" and self._last_sent_day != today and now_dt.strftime("%H:%M") >= self._at:
-                    self._last_sent_day = today
+                now_m = time.monotonic()
+                if self._at != "off" and self._last_sent_day != today and now_dt.strftime("%H:%M") >= self._at and now_m >= self._retry_after_ts:
                     await self.send_brief(chat)
+                    self._last_sent_day = today
+                    self._retry_after_ts = 0.0
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                self._journal.write("error", where="morning_brief.tick", error=type(e).__name__)
+                self._retry_after_ts = time.monotonic() + 3600.0
+                self._journal.write("error", where="morning_brief.tick", error=type(e).__name__, message=str(e)[:200])
             await asyncio.sleep(max(10.0, float(every_s)))

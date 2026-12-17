@@ -90,7 +90,7 @@ CREATE TABLE IF NOT EXISTS stealth_alerts (
 """
 
 PROMPT = """[Pre-Stealth & Stealth Founder Radar (Evertrace-class)]
-Use `stealth_watch` to track target builders, GitHub handles, domain stems, or alumni pools (e.g. OpenAI, DeepMind, Stripe, ISRO, Sarvam, Nvidia). Use `stealth_scan` to run a multi-signal scan across GitHub velocity, co-founder clusters, `crt.sh` SSL certificates, stealth career moves, arXiv spinouts, and Form D / incorporations; use `stealth_radar_feed` to inspect ranked pre-stealth founders and convergence timelines."""
+Use `stealth_watch` to track target builders, GitHub handles, domain stems, or alumni pools (e.g. OpenAI, DeepMind, Stripe, ISRO, Sarvam, Nvidia), or `action="discover_alumni"` to expand the builder watchlist. Use `stealth_scan` to run a multi-signal scan across GitHub velocity, co-founder clusters, `crt.sh` SSL certificates, stealth career moves, arXiv spinouts, Form D, India MCA incorporations, patents, and cohort launches; use `stealth_radar_feed` to inspect ranked candidates and `stealth_outreach_draft` for warm-path & tailored outreach drafts."""
 
 DEFAULT_ALUMNI_POOLS: tuple[str, ...] = (
     "OpenAI", "DeepMind", "Nvidia", "Stripe", "ISRO", "Sarvam", "SpaceX", "Scale AI",
@@ -104,7 +104,15 @@ SIGNAL_WEIGHTS: dict[str, int] = {
     "domain_crt_sh": 20,
     "academic_spinout": 18,
     "registry_form_d": 30,
+    "registry_mca": 26,
+    "patent_filing": 22,
+    "cohort_launch": 26,
 }
+
+_MCA_CIN_RE = re.compile(r"\b([UL]\d{5}[A-Z]{2}\d{4}[A-Z]{3}\d{6})\b")
+_MCA_CORP_RE = re.compile(r"\b([A-Z][A-Za-z0-9&.\- ]{2,55}\s+(?:Private\s+Limited|Pvt\.?\s+Ltd\.?|LLP))\b")
+_PATENT_RE = re.compile(r"\b(?:patent|patented|inventor[s]?|uspto|wo\d{6,}|us\d{7,}|in\d{6,})\b", re.I)
+_COHORT_NAME_RE = re.compile(r"\b(y\s+combinator|yc\s+[wfs]\d{2}|emergent\s+ventures|sequoia\s+surge|peak\s+xv\s+surge|antler|south\s+park\s+commons|spc\s+fellow)\b", re.I)
 
 _STEALTH_BIO_RE = re.compile(
     r"\b(stealth|building something new|exploring what'?s next|new venture|"
@@ -538,6 +546,109 @@ def parse_registry_signals(
     return out
 
 
+def parse_mca_incorporations(hits: list[Any] | None, *, now: datetime | None = None) -> list[dict[str, Any]]:
+    """Parse India MCA / ROC private-limited incorporation signals and director names."""
+    ref_now = _utc_now(now)
+    out: list[dict[str, Any]] = []
+    for h in hits or ():
+        url = str(getattr(h, "url", "") or (h.get("url") if isinstance(h, dict) else "") or "").strip()
+        title = _clean(getattr(h, "title", "") or (h.get("title") if isinstance(h, dict) else "") or "", 180)
+        snippet = _clean(getattr(h, "snippet", "") or (h.get("snippet") if isinstance(h, dict) else "") or "", 320)
+        blob = f"{title} {snippet}".strip()
+        cin_m = _MCA_CIN_RE.search(blob)
+        corp_m = _MCA_CORP_RE.search(blob)
+        if not (cin_m or corp_m or re.search(r"\b(roc|mca|ministry\s+of\s+corporate\s+affairs|director[s]?)\b", blob, re.I)):
+            continue
+        dir_m = re.search(r"(?i:director[s]?\s*(?:are|:|-)?\s*|founded\s+by\s+)([A-Z][a-z'’-]+(?:\s+[A-Z][a-z'’-]+){1,2})", blob)
+        lead_m = _NAME_LEAD_RE.search(title)
+        lead = _clean((dir_m.group(1) if dir_m else (lead_m.group(1) if lead_m else "")), 80)
+        if not lead:
+            continue
+        company = _clean((corp_m.group(1) if corp_m else title.split("-", 1)[0]), 100)
+        cin = cin_m.group(1) if cin_m else ""
+        out.append({
+            "person_key": _person_key(lead),
+            "person_name": lead,
+            "company_hint": company,
+            "signal_type": "registry_mca",
+            "strength": 26.0,
+            "title": f"India MCA incorporation: {company}" + (f" ({cin})" if cin else "") + f" — {lead}",
+            "summary": snippet[:220] or title[:220],
+            "evidence_url": url,
+            "dedup_key": f"mca:{cin or company.lower()}:{lead.lower()}",
+            "observed_at": ref_now.isoformat(),
+        })
+    return out
+
+
+def parse_patent_filings(hits: list[Any] | None, *, now: datetime | None = None) -> list[dict[str, Any]]:
+    """Extract deep-tech USPTO / Google Patents / IPO inventor signals."""
+    ref_now = _utc_now(now)
+    out: list[dict[str, Any]] = []
+    for h in hits or ():
+        url = str(getattr(h, "url", "") or (h.get("url") if isinstance(h, dict) else "") or "").strip()
+        title = _clean(getattr(h, "title", "") or (h.get("title") if isinstance(h, dict) else "") or "", 180)
+        snippet = _clean(getattr(h, "snippet", "") or (h.get("snippet") if isinstance(h, dict) else "") or "", 320)
+        blob = f"{title} {snippet}".strip()
+        if not _PATENT_RE.search(blob):
+            continue
+        inv_m = re.search(r"(?i:inventor[s]?\s*(?::|-)?\s*)([A-Z][a-z'’-]+(?:\s+[A-Z][a-z'’-]+){1,2})", blob)
+        lead_m = _NAME_LEAD_RE.search(title)
+        lead = _clean((inv_m.group(1) if inv_m else (lead_m.group(1) if lead_m else "")), 80)
+        if not lead:
+            continue
+        out.append({
+            "person_key": _person_key(lead),
+            "person_name": lead,
+            "company_hint": _clean(title.split("-", 1)[0], 90),
+            "signal_type": "patent_filing",
+            "strength": 22.0,
+            "title": f"Patent signal: {title[:110]} — inventor {lead}",
+            "summary": snippet[:220],
+            "evidence_url": url,
+            "dedup_key": f"patent:{lead.lower()}:{url[:80].lower()}",
+            "observed_at": ref_now.isoformat(),
+        })
+    return out
+
+
+def parse_cohort_launches(hits: list[Any] | None, *, now: datetime | None = None) -> list[dict[str, Any]]:
+    """Detect founders freshly announced in YC, Emergent Ventures, Surge, Antler, or SPC cohorts."""
+    ref_now = _utc_now(now)
+    out: list[dict[str, Any]] = []
+    for h in hits or ():
+        url = str(getattr(h, "url", "") or (h.get("url") if isinstance(h, dict) else "") or "").strip()
+        title = _clean(getattr(h, "title", "") or (h.get("title") if isinstance(h, dict) else "") or "", 180)
+        snippet = _clean(getattr(h, "snippet", "") or (h.get("snippet") if isinstance(h, dict) else "") or "", 320)
+        blob = f"{title} {snippet}".strip()
+        coh_m = _COHORT_NAME_RE.search(blob)
+        if not coh_m:
+            continue
+        founder_m = re.search(r"(?i:founded\s+by|founder[s]?:|co-?founder)\s*([A-Z][a-z'’-]+(?:\s+[A-Z][a-z'’-]+){1,2})", blob)
+        lead_m = _NAME_LEAD_RE.search(title)
+        lead = _clean((founder_m.group(1) if founder_m else (lead_m.group(1) if lead_m else "")), 80)
+        if not lead:
+            continue
+        cohort = coh_m.group(1).strip()
+        gh_m = _GH_USER_RE.search(f"{url} {blob}")
+        gh_handle = gh_m.group(1) if gh_m and gh_m.group(1).lower() not in MEGA_ORGS else ""
+        out.append({
+            "person_key": _person_key(lead, github_handle=gh_handle),
+            "person_name": lead,
+            "prior_org": cohort,
+            "company_hint": _clean(title.split("-", 1)[0], 90),
+            "github_handle": gh_handle,
+            "signal_type": "cohort_launch",
+            "strength": 26.0,
+            "title": f"Cohort launch ({cohort}): {lead}",
+            "summary": snippet[:220] or title[:220],
+            "evidence_url": url,
+            "dedup_key": f"cohort:{cohort.lower()}:{lead.lower()}",
+            "observed_at": ref_now.isoformat(),
+        })
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Async Network Harvesters (Fault-Isolated)
 # ---------------------------------------------------------------------------
@@ -661,6 +772,42 @@ async def harvest_registry_signals(
     try:
         hits = await asyncio.to_thread(exa.search, q, 6) or []
         return parse_registry_signals([], exa_hits=hits, now=now)
+    except Exception:
+        return []
+
+
+async def harvest_mca_and_patents(
+    exa: Any,
+    *,
+    query: str = "",
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    if exa is None:
+        return []
+    q_mca = f'("Private Limited" OR "LLP") ("incorporated" OR "directors" OR "CIN") ("robotics" OR "AI" OR "space" OR "biotech" OR "{query}") India'.strip()
+    q_pat = f'("patent" OR "inventor") ("propulsion" OR "robotics" OR "LLM" OR "compiler" OR "biotech" OR "{query}") founder'.strip()
+    try:
+        hits_mca, hits_pat = await asyncio.gather(
+            asyncio.to_thread(exa.search, q_mca, 6),
+            asyncio.to_thread(exa.search, q_pat, 6),
+        )
+        return parse_mca_incorporations(hits_mca, now=now) + parse_patent_filings(hits_pat, now=now)
+    except Exception:
+        return []
+
+
+async def harvest_cohort_diffs(
+    exa: Any,
+    *,
+    query: str = "",
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    if exa is None:
+        return []
+    q = f'("Y Combinator" OR "Emergent Ventures" OR "Sequoia Surge" OR "Peak XV Surge" OR "Antler" OR "South Park Commons") ("founder" OR "building") {query}'.strip()
+    try:
+        hits = await asyncio.to_thread(exa.search, q, 8) or []
+        return parse_cohort_launches(hits, now=now)
     except Exception:
         return []
 
@@ -870,7 +1017,10 @@ class StealthRadarEngine:
         ranked: list[dict[str, Any]] = []
         for pkey, sigs in by_person.items():
             scored = score_stealth_candidate(sigs)
-            name = next((s["person_name"] for s in sigs if s.get("person_name")), pkey)
+            name = next(
+                (s["person_name"] for s in sigs if s.get("person_name") and " " in str(s["person_name"])),
+                next((s["person_name"] for s in sigs if s.get("person_name")), pkey),
+            )
             prior_org = next((s["prior_org"] for s in sigs if s.get("prior_org")), "")
             company_hint = next((s["company_hint"] for s in sigs if s.get("company_hint")), "")
             domain_hint = next((s["domain_hint"] for s in sigs if s.get("domain_hint")), "")
@@ -921,6 +1071,8 @@ class StealthRadarEngine:
             harvest_crt_sh(client, stems, now=self._now()),
             harvest_academic_spinouts(client, query=query, now=self._now()),
             harvest_registry_signals(self._exa, query=query, now=self._now()),
+            harvest_mca_and_patents(self._exa, query=query, now=self._now()),
+            harvest_cohort_diffs(self._exa, query=query, now=self._now()),
         ]
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -1037,6 +1189,130 @@ class StealthRadarEngine:
         ]
         return filtered[: max(1, min(50, int(limit or 15)))]
 
+    async def discover_alumni_builders(
+        self,
+        alumni_orgs: list[str] | tuple[str, ...] | None = None,
+        *,
+        limit: int = 12,
+    ) -> list[dict[str, Any]]:
+        """Autonomously discover technical builders from target alumni pools and seed the stealth watchlist."""
+        if self._exa is None:
+            return []
+        pools = tuple(alumni_orgs) if alumni_orgs else DEFAULT_ALUMNI_POOLS[:6]
+        lim = max(1, min(30, int(limit or 12)))
+        q = "(" + " OR ".join(f'"{o}"' for o in pools[:5]) + ') ("staff" OR "researcher" OR "engineer" OR "lead") github.com'
+        try:
+            hits = await asyncio.to_thread(self._exa.search, q, min(20, lim * 2)) or []
+        except Exception:
+            hits = []
+
+        added: list[dict[str, Any]] = []
+        seen_names: set[str] = set()
+        for h in hits:
+            url = str(getattr(h, "url", "") or (h.get("url") if isinstance(h, dict) else "") or "").strip()
+            title = _clean(getattr(h, "title", "") or (h.get("title") if isinstance(h, dict) else "") or "", 180)
+            snippet = _clean(getattr(h, "snippet", "") or (h.get("snippet") if isinstance(h, dict) else "") or "", 280)
+            blob = f"{url} {title} {snippet}"
+            gh_m = _GH_USER_RE.search(blob)
+            if not gh_m:
+                continue
+            gh_handle = gh_m.group(1)
+            if gh_handle.lower() in MEGA_ORGS:
+                continue
+            m_name = _NAME_LEAD_RE.search(title)
+            pname = _clean(m_name.group(1) if m_name else gh_handle, 80)
+            if pname.lower() in seen_names:
+                continue
+            seen_names.add(pname.lower())
+            prior = next((o for o in pools if o.lower() in blob.lower()), pools[0])
+            li_m = _LI_USER_RE.search(blob)
+            row = await asyncio.to_thread(
+                self.watch_add,
+                "person",
+                pname,
+                github_handle=gh_handle,
+                linkedin_url=f"https://www.linkedin.com/in/{li_m.group(1)}" if li_m else "",
+                prior_org=prior,
+                notes=f"Auto-seeded from {prior} alumni pool",
+            )
+            added.append(row)
+            if len(added) >= lim:
+                break
+        self._journal.write("stealth_radar", action="discover_alumni", added=len(added), pools=list(pools[:5]))
+        return added
+
+    def draft_stealth_outreach(self, person_or_key: str) -> dict[str, Any]:
+        """Compute warm intro paths + generate a tailored stealth outreach brief (never sends externally)."""
+        key = _clean(person_or_key, 120).lower()
+        compact = re.sub(r"[\s_-]+", "", key)
+        cands = self.triangulate()
+        match = next(
+            (
+                c for c in cands
+                if key == c["person_key"].lower()
+                or key in c["person_name"].lower()
+                or (c["github_handle"] and (key == c["github_handle"].lower() or compact == c["github_handle"].lower()))
+                or (compact and compact in re.sub(r"[\s_-]+", "", c["person_name"].lower()))
+            ),
+            None,
+        )
+        if match is None:
+            raise ValueError(f"Builder {person_or_key!r} not found in stealth radar feed.")
+
+        warm_paths: list[str] = []
+        if self._founder_graph is not None:
+            try:
+                for qterm in [match["person_name"], match.get("company_hint"), match.get("prior_org")]:
+                    if not qterm:
+                        continue
+                    for fr in self._founder_graph.recall(str(qterm), limit=4):
+                        wp = str(fr.get("warmest_path") or "").strip()
+                        if wp:
+                            warm_paths.append(f"{fr['canonical_name']}: {wp}")
+                        elif fr.get("canonical_name") and str(fr["canonical_name"]).lower() != match["person_name"].lower():
+                            warm_paths.append(f"Prior contact: {fr['canonical_name']} ({fr.get('current_company') or 'same circle'})")
+            except Exception:
+                pass
+        if self._kg is not None:
+            try:
+                for qterm in [match["person_name"], match.get("prior_org")]:
+                    if not qterm:
+                        continue
+                    for edge in self._kg.query(str(qterm), limit=5):
+                        sub, pred, obj = str(edge.get("subject") or ""), str(edge.get("predicate") or ""), str(edge.get("object") or "")
+                        if pred in ("introduced", "worked_at", "met", "founded"):
+                            warm_paths.append(f"{sub} {pred} {obj}")
+            except Exception:
+                pass
+        warm_paths = list(dict.fromkeys(warm_paths))[:4]
+        cited = [s["title"] for s in match.get("signals") or []][:3]
+        mode = "warm_intro" if warm_paths else "cold_signal"
+        first_name = match["person_name"].split()[0]
+        prior_ref = f" following your time at {match['prior_org']}" if match.get("prior_org") else ""
+        sig_ref = cited[0] if cited else "your recent technical work"
+        if warm_paths:
+            subj = f"Quick intro to {match['person_name']} ({match.get('company_hint') or 'new project'})"
+            body = (
+                f"Hey — saw what {match['person_name']} is building{prior_ref} ({sig_ref}). "
+                f"Notice you are connected via {warm_paths[0]}. Would you be open to connecting us for an early coffee?"
+            )
+        else:
+            subj = f"Your recent work on {match.get('company_hint') or 'what comes next'}"
+            body = (
+                f"Hi {first_name}, came across {sig_ref}{prior_ref}. "
+                f"We back technical founders early (pre-seed/seed) — would love to swap notes whenever you are up for a quick chat."
+            )
+        return {
+            "person_name": match["person_name"],
+            "stealth_score": match["stealth_score"],
+            "stage": match["stage"],
+            "warm_paths": warm_paths,
+            "outreach_mode": mode,
+            "subject": subj,
+            "draft_body": body,
+            "cited_signals": cited,
+        }
+
     async def run_forever(self, notify_fn: Any = None, *, interval_s: float = 24 * 3600.0) -> None:
         sender = getattr(notify_fn, "send", notify_fn)
         await asyncio.sleep(600.0)
@@ -1067,6 +1343,14 @@ class StealthRadarEngine:
             if action == "remove":
                 ok = await asyncio.to_thread(self.watch_remove, str(args.get("target") or ""))
                 return _ok("Removed from Stealth Watchlist." if ok else "Target not found on Stealth Watchlist.")
+            if action == "discover_alumni":
+                pools = args.get("alumni_orgs")
+                plist = [str(p).strip() for p in pools if str(p).strip()] if isinstance(pools, list) else None
+                added = await self.discover_alumni_builders(plist, limit=int(args.get("limit") or 12))
+                if not added:
+                    return _ok("No new public GitHub builders extracted from alumni search yet.")
+                lines = [f"- **{r['target']}** (`@{r['github_handle']}`, ex-{r['prior_org']})" for r in added[:12]]
+                return _ok(f"Added {len(added)} alumni builder(s) to Pre-Stealth Watchlist:\n" + "\n".join(lines))
             try:
                 row = await asyncio.to_thread(
                     self.watch_add,
@@ -1117,13 +1401,24 @@ class StealthRadarEngine:
                 lines.append(f"{head}\n  Signals: {ev}")
             return _ok("Pre-Stealth Radar Feed:\n" + "\n".join(lines))
 
+        async def _outreach(args: dict[str, Any]) -> dict[str, Any]:
+            try:
+                out = await asyncio.to_thread(self.draft_stealth_outreach, str(args.get("founder") or args.get("target") or ""))
+            except ValueError as e:
+                return _err(str(e))
+            wp = "\nWarm paths: " + "; ".join(out["warm_paths"]) if out["warm_paths"] else "\nWarm paths: none logged (cold outreach draft)"
+            return _ok(
+                f"Stealth Outreach ({out['outreach_mode']}) for **{out['person_name']}** [score {out['stealth_score']}/100, {out['stage']}]{wp}\n"
+                f"Subject: {out['subject']}\n\n{out['draft_body']}"
+            )
+
         registry.register(CapabilitySpec(
             name="stealth_watch",
-            description="Add, list, or remove high-pedigree people, GitHub handles, domain stems, or alumni pools on the Evertrace-class Pre-Stealth Radar.",
+            description="Add, list, remove, or discover (`action='discover_alumni'`) high-pedigree people, GitHub handles, domain stems, or alumni pools on the Evertrace-class Pre-Stealth Radar.",
             schema={
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "description": "add | list | remove"},
+                    "action": {"type": "string", "description": "add | list | remove | discover_alumni"},
                     "kind": {"type": "string", "description": "person | alumni_pool | domain_stem | thesis"},
                     "target": {"type": "string"},
                     "github_handle": {"type": "string"},
@@ -1132,12 +1427,14 @@ class StealthRadarEngine:
                     "prior_org": {"type": "string"},
                     "domain_hint": {"type": "string"},
                     "notes": {"type": "string"},
+                    "alumni_orgs": {"type": "array", "items": {"type": "string"}},
+                    "limit": {"type": "integer"},
                 },
             },
             handler=_watch,
             risk=CHANGE,
-            decide=ALLOW,
-            describe=lambda a: f"Update Pre-Stealth Radar watchlist ({a.get('action', 'add')}: {a.get('target', '')})",
+            decide=lambda a: ASK if (str(a.get("action") or "").lower() == "discover_alumni" and tcheck(f"{a.get('alumni_orgs', '')} {a.get('target', '')}")) else ALLOW,
+            describe=lambda a: f"Update Pre-Stealth Radar watchlist ({a.get('action', 'add')}: {a.get('target') or a.get('alumni_orgs', 'alumni pools')})",
         ))
         registry.register(CapabilitySpec(
             name="stealth_scan",
@@ -1167,5 +1464,18 @@ class StealthRadarEngine:
                 },
             },
             handler=_feed,
+            risk=READ,
+        ))
+        registry.register(CapabilitySpec(
+            name="stealth_outreach_draft",
+            description="Find warm intro paths and draft a tailored signal-backed outreach or warm-intro note for a pre-stealth founder (read-only draft; never sends externally).",
+            schema={
+                "type": "object",
+                "properties": {
+                    "founder": {"type": "string", "description": "Founder name, GitHub handle, or person_key"},
+                },
+                "required": ["founder"],
+            },
+            handler=_outreach,
             risk=READ,
         ))

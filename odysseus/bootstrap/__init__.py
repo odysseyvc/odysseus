@@ -92,7 +92,7 @@ async def assemble_assistant(
             canvas_sink=(lambda title, html: web_app_box["web"].chat().canvas(title, html)) if (host and settings.web_token) else None,
             bundles=eng.action_bundles, anticipation=eng.anticipation_engine, evolution=eng.evolution_engine,
             a2a=eng.a2a_hub, places=eng.places_engine, sourcing=eng.sourcing_engine, founder_graph=eng.founder_graph,
-            stealth_radar=eng.stealth_radar, reflexion=eng.reflexion_store,
+            stealth_radar=eng.stealth_radar, ic_pack=eng.ic_pack, reflexion=eng.reflexion_store,
             clarify_broker=eng.clarify_broker, workspace=eng.workspace, artifacts=eng.artifact_studio,
             group_firewall=(group_firewall, settings.owner_id) if (firm and group_firewall is not None) else None,
             fast_search=fast_search, api_health=conn.api_health,

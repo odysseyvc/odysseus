@@ -18,8 +18,11 @@ from odysseus.stealth_radar import (
     StealthRadarEngine,
     detect_cofounder_clusters,
     parse_academic_spinout_signals,
+    parse_cohort_launches,
     parse_crt_sh_certs,
     parse_github_stealth_events,
+    parse_mca_incorporations,
+    parse_patent_filings,
     parse_registry_signals,
     parse_stealth_career_hits,
     score_stealth_candidate,
@@ -199,9 +202,47 @@ async def test_stealth_radar_scan_autocapture_dedup_alerts_and_gate(tmp_path: Pa
     radar.register_into(reg, tainted_fn=lambda txt: ["PRIVATE_NOTE"] if "secret" in txt.lower() else [])
     reg.audit()
     tools = {spec.name: spec for spec in reg.all()}
-    assert set(tools) == {"stealth_watch", "stealth_scan", "stealth_radar_feed"}
+    assert set(tools) == {"stealth_watch", "stealth_scan", "stealth_radar_feed", "stealth_outreach_draft"}
     assert tools["stealth_scan"].decide({"query": "robotics"}) == "allow"
     assert tools["stealth_scan"].decide({"query": "secret portfolio"}) == "ask"
     assert "krypton" in (await tools["stealth_radar_feed"].handler({}))["content"][0]["text"].lower()
-    assert tools["stealth_watch"].decide == "allow"
+    assert tools["stealth_watch"].decide({"action": "list"}) == "allow"
+    assert tools["stealth_watch"].decide({"action": "discover_alumni", "target": "secret"}) == "ask"
+
+    # Evertrace+ Moat: MCA, Patents, Cohorts, Autonomous Alumni Builder, and Warm Outreach Draft
+    mca_sigs = parse_mca_incorporations([
+        SimpleNamespace(
+            url="https://mca.example/u72900ka2026ptc123456",
+            title="Aether Propulsion Private Limited - MCA Incorporation",
+            snippet="CIN U72900KA2026PTC123456 incorporated in Bengaluru. Directors: Kabir Malhotra, Sanya Verma.",
+        )
+    ])
+    assert len(mca_sigs) == 1 and mca_sigs[0]["person_name"] == "Kabir Malhotra" and mca_sigs[0]["signal_type"] == "registry_mca"
+
+    pat_sigs = parse_patent_filings([
+        SimpleNamespace(
+            url="https://patents.example/US12345678",
+            title="Hall-effect micro-thruster - Inventor: Sanya Verma",
+            snippet="USPTO patent US12345678 for miniaturized electric spacecraft propulsion.",
+        )
+    ])
+    assert len(pat_sigs) == 1 and pat_sigs[0]["person_name"] == "Sanya Verma"
+
+    coh_sigs = parse_cohort_launches([
+        SimpleNamespace(
+            url="https://cohort.example/yc-w26",
+            title="Y Combinator W26 Batch Highlights",
+            snippet="Co-founder Siddharth Jain launching CryoCore at github.com/sidjain",
+        )
+    ])
+    assert len(coh_sigs) == 1 and coh_sigs[0]["person_name"] == "Siddharth Jain"
+
+    # Autonomous alumni builder adds Exa builders with GitHub handles
+    added_alumni = await radar.discover_alumni_builders(["OpenAI"], limit=5)
+    assert added_alumni and any(a["github_handle"] == "rohanmehta" for a in added_alumni)
+
+    # Warm-path + signal-backed outreach draft
+    fg.capture({"name": "Arjun Kapur", "company": "OpenAI", "introducer": "Ananya Joshi", "summary": "Ex-team"})
+    outreach_txt = (await tools["stealth_outreach_draft"].handler({"founder": "Rohan Mehta"}))["content"][0]["text"]
+    assert "Rohan Mehta" in outreach_txt and "Subject:" in outreach_txt
     db.close()

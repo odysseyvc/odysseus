@@ -36,6 +36,7 @@ class EnginesBundle:
     sourcing_engine: Any = None
     founder_graph: Any = None
     stealth_radar: Any = None
+    ic_pack: Any = None
     clarify_broker: Any = None
     unified_db: Any = None
     memory_consolidator: Any = None
@@ -424,6 +425,18 @@ def build_engines(
         send_file=lambda entry: deliver(conn.shelf, entry, conn.files_go_to()),
         journal=journal,
     )
+    if conn.vc_on:
+        from .. import ic_pack as ic_pack_mod
+        eng.ic_pack = ic_pack_mod.ICPackEngine(
+            founder_graph=eng.founder_graph,
+            stealth_radar=eng.stealth_radar,
+            knowledge=eng.knowledge_graph,
+            exa=getattr(shared, "exa", None),
+            artifacts=eng.artifact_studio,
+            journal=journal,
+            now=now,
+        )
+        eng.instructions_extra += "\n\n" + ic_pack_mod.PROMPT
     sota_registry = build_sota_registry(
         goals=eng.goals, toolsmith=eng.toolsmith, models=eng.model_router, imagine=eng.studio,
         phone=eng.phone_concierge, finance=eng.finance_desk, companion=eng.companion_bridge,
@@ -431,7 +444,7 @@ def build_engines(
         canvas_sink=(lambda title, html: web_app_box["web"].chat().canvas(title, html)) if (host and settings.web_token) else None,
         bundles=eng.action_bundles, anticipation=eng.anticipation_engine, evolution=eng.evolution_engine,
         a2a=eng.a2a_hub, places=eng.places_engine, sourcing=eng.sourcing_engine, founder_graph=eng.founder_graph,
-        stealth_radar=eng.stealth_radar,
+        stealth_radar=eng.stealth_radar, ic_pack=eng.ic_pack,
         reflexion=eng.reflexion_store, clarify_broker=eng.clarify_broker, workspace=eng.workspace,
         artifacts=eng.artifact_studio, tainted_fn=lambda text: _after_reading(conn.gate.taint, text),
     )

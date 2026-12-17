@@ -89,6 +89,8 @@ async def start_daemons(
             on_delivered=conversation.record_delivery,
             suggest=(lambda name, company: conn.leads.find(name, company, reuse_days=SUGGEST_AGAIN_DAYS)) if conn.leads is not None else None,
             zone=__import__("zoneinfo").ZoneInfo(settings.tz) if settings.tz else None,
+            founder_graph=eng.founder_graph,
+            stealth_radar=eng.stealth_radar,
         )
 
     mark("jobs")
@@ -193,6 +195,7 @@ async def start_daemons(
         morning_brief = MorningBriefEngine(
             apps, eng.finance_desk, eng.goals, conn.owed, journal,
             now=now, at=settings.morning_brief_at, tz=settings.tz, people_graph=eng.people_graph,
+            founder_graph=eng.founder_graph, stealth_radar=eng.stealth_radar,
         )
         conversation.morning = morning_brief
         if re.fullmatch(r"\d\d:\d\d", settings.morning_brief_at):
