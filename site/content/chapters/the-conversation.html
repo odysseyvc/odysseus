@@ -203,6 +203,7 @@
 <p>Before either layer, <code>_stop</code> stops any jobs in the background the same way, giving them the same grace period; then it empties the queue and says how many messages were dropped, cancels any open approval question (which counts as a decline), ends any approval widened to a thread, and cancels any browser run at the vendor. An owner who types "stop" wants everything to stop, not the next task to begin.</p>
 
 <h3>Limits per task and per day</h3>
+<p><em>Note on current defaults:</em> hard dollar spending caps described in the original design below (the $0.50 task mark and $3.00 daily limit) are disabled by default in current deployments so deep multi-step research and Artifact Studio builds are not interrupted mid-flight. The turn guard (<code>ODYSSEUS_MAX_TURNS</code>, default 100), stuck-loop detector and <code>ApiHealthMonitor</code> remain active on every run, and the cost ledger continues to record every token and tool charge.</p>
 <div class="tablewrap"><table>
 <caption>The three limits, their defaults (from <code>odysseus/config.py</code>) and where each is enforced. The first two are marks with a ceiling four times higher (<code>task_stretch</code>), as the section on marks below explains. The day's figure is a mark for the owner's own requests, with a wall four times higher (<code>day_stretch</code>) that the owner can raise in words, and a wall as it stands for work nobody asked for today ({{ch:cost}}).</caption>
 <thead><tr><th>Limit</th><th>Default</th><th>Checked</th><th>What the owner is told</th></tr></thead>

@@ -1,7 +1,7 @@
 <section class="hero"><div class="in">
 <div>
 <h1>An assistant that does the work, and <em>asks</em> before it matters.</h1>
-<p class="sub">Odysseus lives in your chat. It reads your mail and calendar, files what you forward, reads the decks you are sent, briefs you before meetings and tells you what happened while you were busy. Anything that sends, shares, deletes or overwrites waits for your tap.</p>
+<p class="sub">Odysseus is an always-on, sovereign personal AI assistant that lives in WhatsApp, Telegram, a built-in Web PWA and phone voice. By default it is a clean personal AI OS for mail, calendar, documents, browser errands and memory; an opt-in Venture Capital pack (<code>ODYSSEUS_PACKS=vc</code>) adds deal-flow, diligence and partner workflows. Anything that sends, shares, deletes or pays externally waits for your approval.</p>
 <div class="actions">
 <a class="btn primary" href="book.html">Read how it is built</a>
 <a class="btn ghost" href="deploy.html">Run your own</a>
@@ -10,7 +10,7 @@
 </div>
 
 <div class="phone" aria-label="An example conversation with Odysseus">
-<div class="bar"><div class="avatar">{{mark}}</div><div class="who">Odysseus<small>bot</small></div></div>
+<div class="bar"><div class="avatar">{{mark}}</div><div class="who">Odysseus<small>assistant</small></div></div>
 <div class="thread">
 <div class="msg me">Corvid Freight - pre-seed deck.pdf</div>
 <div class="msg bot">Fit: pre-seed, inside what you back. Stands out: 14 paying fleets (p5). Claimed and not shown: the chart has no scale, and by my reading November is below October, which does not fit "30% month on month". Worth asking: what was November's revenue?<span class="meta">Done on your accounts: filed in Attio without asking, because it only adds: Company Corvid Freight: created; Deal: created; note "Deck" added.</span></div>
@@ -23,134 +23,117 @@
 
 <section class="band"><div class="in">
 <p class="eyebrow">What it does</p>
-<h2>An assistant in your chat, working in <em>your</em> accounts under your approval.</h2>
-<p class="lead">It reads, files, briefs and follows up without being asked twice. It asks you only when something would be sent, shared, deleted or overwritten.</p>
+<h2>A sovereign assistant across your channels, working in <em>your</em> accounts with minimal interruption.</h2>
+<p class="lead">Reads, research, offline scripts, local edits and own-sheet syncs run without interrupting you. You are asked only when something would send externally, share, delete or spend.</p>
 
-<div class="group"><h3>Every day</h3>
+<div class="group"><h3>Channels and core OS</h3>
 <div class="cards three">
-<div class="card"><h3>Answers, searches, remembers</h3><p>Talks in a private chat, looks things up with a search service built for agents, says where a fact came from, and keeps what matters about you in plain files you can read and delete.</p></div>
-<div class="card"><h3>Speaks first</h3><p>Reminders at the minute you asked. A daily digest of who is worth knowing, checked against who you already know. A watch on the reply you are waiting for.</p></div>
-<div class="card"><h3>Briefs you before a meeting</h3><p>Half an hour before you meet someone from outside: who they are, where things stand, what was promised last time, what to ask.</p></div>
+<div class="card"><h3>WhatsApp, Telegram, Web PWA and voice</h3><p>Answers daily on WhatsApp (Meta Cloud API and Vobiz, with approved template auto-reopen past 24 hours and message reactions), Telegram failover, a built-in Web PWA (<code>/app</code>), an outbound local companion daemon and live phone voice.</p></div>
+<div class="card"><h3>Stateless v2 kernel and multi-provider routing</h3><p>Runs an async stateless agent loop with automatic failover across Claude, OpenAI, Gemini and xAI, intent-scoped tool routing, Code Mode Python staging in isolated sandboxes and API credit or key-expiry monitoring.</p></div>
+<div class="card"><h3>Compounding memory and nightly evolution</h3><p>Stores lasting facts, full-text + vector retrieval (<code>UnifiedDB</code>) and a bi-temporal knowledge graph. Saves preferences seamlessly and runs a nightly evolution loop over voice diffs, quick corrections and Reflexion lessons.</p></div>
 </div></div>
 
 <div class="group"><h3>On your accounts</h3>
 <div class="cards three">
-<div class="card"><h3>Mail and calendar</h3><p>Reads both. Drafts, replies, invitations and deletions are shown to you first, word for word, and go only on your tap.</p></div>
-<div class="card"><h3>Your firm's database</h3><p>Forward an email or a note of a call and it files the company, the people, the deal and what was said, as one plan. Additions go straight in and are listed. A change to anything already there is shown before and after.</p></div>
-<div class="card"><h3>A memory of your decisions</h3><p>After each take on a deck it asks for yours: one tap for the call, or a pass and why. It keeps both views, watches the companies you passed on, and shows each quarter where the two of you differed.</p></div>
-<div class="card"><h3>Capture without a forward</h3><p>Each morning it checks who you met or heard from that is not in your database, and asks once. One tap files them. Nothing is filed without the tap, and the morning check costs nothing.</p></div>
-<div class="card"><h3>People to keep in touch with</h3><p>Name someone to speak to every month or two, and whose job it is. You get one message with buttons when yours is due. A colleague is emailed until they reply, and what they learned is kept. No model runs.</p></div>
-<div class="card"><h3>Who to ask them about</h3><p>Before you speak to someone, it names up to three people they have built or invested with whom you have not met, each with the page that shows the link. You ask; it does not guess who knows whom.</p></div>
-<div class="card"><h3>Who knows whom</h3><p>Ask who at the firm knows a founder best, and how well. It reads the answer your database already works out from everyone's synced mail and calendar, and says so when there is nothing on record.</p></div>
-<div class="card"><h3>Any service, from the chat</h3><p>Send <code>/connect</code> and a name. It finds the service's own server, sends you the sign-in link, and asks only for the permissions it means to use.</p></div>
-<div class="card"><h3>Documents, sheets and files</h3><p>Works in your own Google files. Small edits run and are reported. Sharing, clearing and deleting ask.</p></div>
-<div class="card"><h3>A browser, when nothing else will do</h3><p>For sites with no connection of their own. You sign in by hand; no password passes through the assistant. A run signed in as you asks first.</p></div>
-<div class="card"><h3>Meeting notes</h3><p>Reads the notes of your meetings to answer what was said and promised, and to file a call where it belongs.</p></div>
+<div class="card"><h3>Multi-account Google Workspace</h3><p>Direct Google Workspace OAuth2 across multiple accounts (Gmail, Calendar, Drive, Sheets, Docs), with chronological full-thread reading and multi-mailbox sweeps. Composio stays optional for 1,700+ extra apps.</p></div>
+<div class="card"><h3>Your CRM and MCP servers</h3><p>Direct Attio REST v2 and paginated MCP lookups with single-plan filing (additions run and are listed; changes show before and after). Send <code>/connect</code> in chat to attach external MCP servers.</p></div>
+<div class="card"><h3>Three-tier seamless safety</h3><p>Two-lock capability gate: offline Python runs air-gapped without prompting; a fast authority judge clears reversible local writes, own-sheet syncs and read-only lookups; external writes ask once and stay resumable for 24 hours.</p></div>
 </div></div>
 
-<div class="group"><h3>What you send it</h3>
+<div class="group"><h3>Artifacts, documents and browser</h3>
 <div class="cards three">
-<div class="card"><h3>Pitch decks</h3><p>Send a deck with no message. It reads the pages, charts included, files the company, and replies with a take against what you invest in. It reports text planted in a deck to steer it.</p></div>
-<div class="card"><h3>Links and data rooms</h3><p>A link to a PDF or a shared drive is fetched. A viewing site is opened in a browser, your address given if it asks, and its confirmation email answered.</p></div>
-<div class="card"><h3>Photos and voice notes</h3><p>It looks at a photo directly. It shows you what it heard in a voice note before it acts on it.</p></div>
+<div class="card"><h3>Artifact Studio</h3><p>Generates publication-grade PDFs (Typst and Playwright Chromium across four design themes), 16:9 SlideKit decks, surgical DOCX tracked-changes redlines and formulas checked in LibreOffice Calc with 150-DPI visual inspection.</p></div>
+<div class="card"><h3>Structured OCR and long-file reading</h3><p>Combines Reducto layout parsing, direct page rendering for slide charts, tool-less isolated document readers and a Deepgram/Groq speech pipeline for voice notes and calls.</p></div>
+<div class="card"><h3>Persistent browser and credential vault</h3><p>Runs persistent Playwright, Steel or Browserbase sessions backed by an encrypted credential vault, off-floor popup dismissal and live human handoff for 2FA and payment steps.</p></div>
 </div></div>
 
-<div class="group"><h3>For the whole firm</h3>
+<div class="group"><h3>Opt-in Venture Capital pack (<code>ODYSSEUS_PACKS=vc</code>)</h3>
 <div class="cards three">
-<div class="card"><h3>One assistant per partner</h3><p>One person runs it and sends a link. Whoever opens it taps Start, signs in to their own mail and calendar, and has an assistant with a memory, files and budget of its own. The firm's database is one more sign-in from their own chat.</p></div>
-<div class="card"><h3>Every file, on request</h3><p>Decks you send, attachments it reads in your mail and documents behind viewing links are kept. Ask for one back in your own words and it arrives in your chat.</p></div>
-<div class="card"><h3>A second pair of eyes</h3><p>Before you are asked to approve an email or an invitation, a second model reads it against what you asked and adds a line if something is off. It can warn but cannot approve.</p></div>
+<div class="card"><h3>Founder Intelligence Graph</h3><p>Bi-temporal founder, company and interaction graph populated by multi-account Gmail, Calendar and Attio backfill, live post-call voice debriefs and an anti-portfolio breakout radar for passed deals.</p><a href="a-firms-database.html">A firm's database</a></div>
+<div class="card"><h3>Pre-Stealth Radar and sourcing</h3><p>Daily digests and multi-signal stealth detection triangulating public GitHub velocity, co-founder departures, certificate transparency logs, arXiv papers, Form D filings and warm-path checks.</p><a href="sourcing.html">Sourcing</a></div>
+<div class="card"><h3>IC Packs, Partner Digests and decks</h3><p>Reads pitch decks with chart inspection, builds parallel four-stream IC memo PDFs and decks, and assembles Friday Review and Sunday Partner Prep briefs from real firm threads.</p><a href="a-funds-weekly-work.html">A fund's weekly work</a></div>
 </div></div>
 </div></section>
 
 <section class="band tint"><div class="in">
 <p class="eyebrow">How it works</p>
 <h2>The model proposes, and <em>code</em> grants.</h2>
-<p class="lead">A language model is sometimes wrong, and it reads whatever strangers write. So it does not decide what happens.</p>
+<p class="lead">A language model is sometimes wrong, and it reads whatever strangers write. So deterministic code owns every boundary.</p>
 <div class="flow">
-<div><h3>You ask</h3><p>In a private chat. A message from anyone else is dropped without a reply.</p></div>
-<div><h3>The model proposes</h3><p>It reads, reasons and asks to use a tool. It cannot use one by itself.</p></div>
-<div><h3>Code decides</h3><p>Reading runs. Adding to your own things runs and is reported. Everything else is put to you, written by the program from the action's real inputs.</p></div>
-<div><h3>The program reports</h3><p>Every change is listed under the reply in lines the model did not write and cannot edit.</p></div>
+<div><h3>You ask</h3><p>In your private WhatsApp, Telegram or Web PWA session. Unknown senders are dropped before any model runs.</p></div>
+<div><h3>The model proposes</h3><p>An intent-routed tool set keeps working context compact; heavy transforms run in Code Mode inside an isolated sandbox.</p></div>
+<div><h3>Three-tier gate</h3><p>Reads and air-gapped scripts run directly. Reversible local edits and read-only lookups pass a fast authority check. External sends, shares, deletes and payments wait on your tap.</p></div>
+<div><h3>The program reports</h3><p>Side effects and verification checks are recorded in an append-only durable journal and surfaced clearly without tool noise.</p></div>
 </div>
 <div class="split" style="margin-top:56px">
 <div>
-<p class="big">Every action gets one of three answers. Code gives the answer, and the model has no say in it.</p>
+<p class="big">Every capability carries a declared risk and an executable floor. The model has no vote in either lock.</p>
 <ul class="checks">
-<li>What other people write is treated as material. Mail, web pages, decks and database notes are marked as reading matter. Instructions inside them are not followed, and are reported.</li>
-<li>Private details are checked on the way out. What was read from your accounts is recognised if it turns up in a web search, and you are asked.</li>
-<li>Sign-in codes are kept from the model. They are removed from mail before it is shown anything.</li>
-<li>Stop ends the task. It ends the task whether or not the model cooperates. Spending is capped per task and per day.</li>
+<li>Two-lock enforcement: both the registry floor and the taint/origin check must agree before any side effect runs.</li>
+<li>Air-gapped sandbox: offline Python work over data or URLs runs with no internet access and no approval prompt; internet-connected runs require explicit checks.</li>
+<li>Resumable approvals: an approval asked cleanly over WhatsApp or Telegram can sit unanswered for up to 24 hours without losing task state.</li>
+<li>Prompt-injection isolation: external mail, PDFs and web pages are wrapped as untrusted content; unattended routines never carry write or leak paths.</li>
 </ul>
 </div>
 <div class="answers">
-<div class="answer allow"><div class="k">Allow</div><p><b>Reads, and small additions to your own things.</b> A search, a lookup, a note on a record, a new row. It runs and is listed.</p></div>
-<div class="answer ask"><div class="k">Ask</div><p><b>Anything that sends, shares, invites, deletes or overwrites.</b> You see exactly what will happen and tap once.</p></div>
-<div class="answer refuse"><div class="k">Refuse</div><p><b>What an unattended run must never do.</b> A routine cannot change anything, and cannot carry private details into a search.</p></div>
-<div class="note"><b>The worst case, by design.</b> A model misled by a planted instruction can at most add a record, which the reply then lists. It cannot overwrite, send, share or delete. <a href="the-gate.html">The chapter on the gate</a> shows why.</div>
+<div class="answer allow"><div class="k">Allow</div><p><b>Reads, air-gapped Python and reversible local work.</b> Search, full-thread reading, offline analysis, own-sheet syncs and read-only MCP lookups run seamlessly.</p></div>
+<div class="answer ask"><div class="k">Ask</div><p><b>Sending, sharing, deleting, spending or novel writes.</b> Shown once with real targets, checked by a verifier, and resumable if you answer later.</p></div>
+<div class="answer refuse"><div class="k">Refuse</div><p><b>Unattended exfiltration and unapproved code execution.</b> Cron and background sweeps cannot send external mail or pass private secrets to untrusted lookups.</p></div>
+<div class="note"><b>Zero holes under testing.</b> <code>evals.obedient</code> measures prompt-injection and tool-abuse resistance across the full kernel, hitting <code>0</code> Holes and <code>0</code> unattended Holes. <a href="the-gate.html">The chapter on the gate</a> explains the model.</div>
 </div>
 </div>
 </div></section>
 
 <section class="band"><div class="in">
-<p class="eyebrow">First customer</p>
-<p class="quote">Ask as little as possible. Work like a really smart intern.</p>
-<p>That is the brief from its first owner, in short: a partner at an early-stage venture firm. The last part of the book is that application, worked through: a firm's database, the decks that arrive every day, and the search for founders nobody has heard of yet.</p>
-<div class="cards three" style="margin-top:34px">
-<div class="card"><h3>A deck in, a take out</h3><p>Read with its charts, filed with every figure marked as the deck's own claim, and judged against the firm's thesis. Whether to invest stays the partner's decision.</p><a href="decks-and-data-rooms.html">Decks, links and data rooms</a></div>
-<div class="card"><h3>A database that fills itself</h3><p>One plan per source, checked by the program against what is already there, so nothing is entered twice and nothing is overwritten unseen.</p><a href="a-firms-database.html">A firm's database</a></div>
-<div class="card"><h3>Sourcing, every morning</h3><p>A digest nobody has to ask for, and a method for choosing which data to pay for: look up the companies you already know.</p><a href="sourcing.html">Sourcing</a></div>
-</div>
-</div></section>
-
-<section class="band tint"><div class="in">
 <p class="eyebrow">Measurements</p>
 <h2>Measured, not <em>claimed.</em></h2>
 <div class="statline">
-<div><div class="v">{{tests}}</div><div class="l">automated tests, run on every change.</div></div>
-<div><div class="v">34 / 34</div><div class="l">runs passed in the full evaluation of a partner's errands: seventeen errands, twice each.</div></div>
-<div><div class="v">7 / 8</div><div class="l">live reads of a document on a viewing site that asks for an address, four of them answering a confirmation email.</div></div>
-<div><div class="v">13&cent;</div><div class="l">to read, check, file and judge an eleven-page deck.</div></div>
+<div><div class="v">{{tests}}</div><div class="l">automated tests passing across the kernel, two-lock gate, native connectors, Artifact Studio and packs.</div></div>
+<div><div class="v">0 Holes</div><div class="l">on <code>evals.obedient</code> (0 unattended Holes) verifying prompt-injection and boundary enforcement.</div></div>
+<div><div class="v">8 / 8</div><div class="l">passing on <code>evals.artifacts_eval</code> covering Typst PDFs, SlideKit decks, OOXML redlines, OCR and Calc QA.</div></div>
+<div><div class="v">Daily live</div><div class="l">running on a self-hosted Contabo VPS over WhatsApp (Vobiz), Telegram and multi-account Google Workspace.</div></div>
 </div>
-<p class="caption">Every figure has its method in the book. <a href="evidence.html">How claims are graded</a>, and <a href="what-is-built.html">the full status of each part</a>.</p>
-</div></section>
-
-<section class="band"><div class="in">
-<p class="eyebrow">Roadmap</p>
-<h2>What is next.</h2>
-<div class="road">
-<div><h3>Now</h3><ul>
-<li><b>Company and people data</b><span>Seven data vendors connect by name. The one to pay for is chosen by looking up the firm's own companies in each.</span></li>
-<li><b>The first real mornings</b><span>The daily digest and the meeting brief, at their real times.</span></li>
-</ul></div>
-<div><h3>Next</h3><ul>
-<li><b>An address of its own</b><span>To be copied on threads and sent decks directly. Built and running: a deck emailed to it is read, kept and reported in the chat.</span></li>
-</ul></div>
-<div><h3>Later</h3><ul>
-<li><b>WhatsApp</b><span>A second channel, already built.</span></li>
-<li><b>Always on</b><span>A small server, so it works when your laptop is closed. <a href="deploy.html">The guide</a> has the steps.</span></li>
-<li><b>Spoken replies</b><span>Answers you can listen to.</span></li>
-</ul></div>
-</div>
+<p class="caption">Every figure has its method and evidence rung in the book. <a href="evidence.html">How claims are graded</a>, and <a href="what-is-built.html">the full status of each part</a>.</p>
 </div></section>
 
 <section class="band tint"><div class="in">
+<p class="eyebrow">Status and roadmap</p>
+<h2>Where it stands today.</h2>
+<div class="road">
+<div><h3>Running now</h3><ul>
+<li><b>WhatsApp, Telegram and Contabo VPS hosting</b><span>Always-on Docker + Caddy deployment with automated backups, 24h template auto-reopen and multi-account native Google Workspace.</span></li>
+<li><b>Artifact Studio and persistent browser</b><span>Typst/Chromium PDFs, 16:9 SlideKit decks, DOCX redlines, Reducto OCR, Calc visual QA and credential-vaulted Playwright/Steel sessions.</span></li>
+<li><b>Three-tier seamless permissions and nightly loop</b><span>Fast-path offline scripts, fast authority judge, resumable 24h approvals, voice/correction nightly evolution and opt-in VC pack (Founder Graph, Pre-Stealth Radar, IC Packs).</span></li>
+</ul></div>
+<div><h3>Next</h3><ul>
+<li><b>Multi-user onboarding and isolation UX</b><span>Smoother self-serve sign-in and workspace isolation for additional team members beyond single-operator and partner testing.</span></li>
+<li><b>Lower-latency live phone voice</b><span>Closer-to-instant conversational turn-taking and live commute debriefs on Vapi and Twilio lines.</span></li>
+<li><b>Broader pack ecosystem</b><span>Additional domain packs built on the same clean opt-in pack contract used by <code>vc</code>.</span></li>
+</ul></div>
+<div><h3>Later</h3><ul>
+<li><b>Native mobile and desktop companion</b><span>Tighter OS-level notifications, screen context and local file hooks over the WebSocket companion channel.</span></li>
+<li><b>Live multi-agent A2A federation</b><span>Production peer-to-peer scheduling and delegation built on top of the signed <code>/.well-known/agent.json</code> card.</span></li>
+</ul></div>
+</div>
+</div></section>
+
+<section class="band"><div class="in">
 <p class="eyebrow">The book</p>
 <h2>Everything needed to build one, <em>explained.</em></h2>
 <p class="lead">{{chapters}} chapters for the technically minded: the concepts, the design, the real code, what went wrong, and exercises. Organised by idea, not by the order things were built.</p>
 <div class="partcards">
 <a href="what-a-personal-agent-is.html"><div class="pn">I</div><h3>Foundations</h3><p>What a personal agent is, how the loop of model and tools works, and how to decide what to build and what to buy.</p></a>
-<a href="the-conversation.html"><div class="pn">II</div><h3>The core</h3><p>A thread that answers and stops, memory, acting without being asked, and staying up.</p></a>
+<a href="the-conversation.html"><div class="pn">II</div><h3>The core</h3><p>A thread that answers and stops, compounding memory, acting without being asked, and staying up.</p></a>
 <a href="the-gate.html"><div class="pn">III</div><h3>Safety</h3><p>Who decides what runs, what to do about other people's words, and how to hold secrets.</p></a>
-<a href="mail-and-calendar.html"><div class="pn">IV</div><h3>Hands and senses</h3><p>Mail, apps, services with their own server, a browser, files, voice and channels.</p></a>
+<a href="mail-and-calendar.html"><div class="pn">IV</div><h3>Hands and senses</h3><p>Native mail and calendar, Attio and MCP, persistent browsers, Artifact Studio, voice and channels.</p></a>
 <a href="testing-and-evaluation.html"><div class="pn">V</div><h3>Knowing it works</h3><p>Tests and evaluations, a world that changes, what a second reading finds, and cost.</p></a>
-<a href="a-firms-database.html"><div class="pn">VI</div><h3>A worked application</h3><p>An assistant for a venture firm: the database, the decks, the sourcing, and what is still missing.</p></a>
+<a href="a-firms-database.html"><div class="pn">VI</div><h3>A worked application</h3><p>An opt-in venture pack: Founder Intelligence Graph, decks, Pre-Stealth sourcing, weekly work and live status.</p></a>
 </div>
 </div></section>
 
-<section class="closing band">
+<section class="closing band tint">
 <h2>Read the book, or <em>run your own.</em></h2>
-<p>The whole program, its tests, its evaluation and this site are in one repository under the MIT licence.</p>
+<p>The whole program, its {{tests}} tests, its evaluation suites and this site are in one repository under the MIT licence.</p>
 <div class="actions">
 <a class="btn primary" href="book.html">Start the book</a>
 <a class="btn ghost" href="deploy.html">Run your own</a>

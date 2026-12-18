@@ -1,28 +1,32 @@
 <header>
 <p class="eyebrow">Deploy guide</p>
 <h1>Run your own Odysseus</h1>
-<p class="lede">From nothing to a bot that answers you in Telegram, first on your own computer and then on a small server that stays awake. These steps were followed for real, and where something went wrong, the page says so. They were run on Windows; the macOS and Linux forms shown beside them are the standard equivalents.</p>
+<p class="lede">From nothing to an assistant that answers you in Telegram, WhatsApp or its built-in Web PWA, first on your own computer and then on an always-on Contabo VPS or Fly.io machine. Every command below maps to files in the repository.</p>
 </header>
 
 {{repo_notice}}
 
 <h2>What you will need</h2>
-<p>Three accounts are required. Five more are optional, and each one switches on a capability. You can start with the three and add the rest later by adding a line to one file.</p>
+<p>Four settings start the core assistant. Everything else is optional and turns on a specific capability as soon as you set its key in <code>.env</code>.</p>
 <div class="tablewrap"><table>
 <thead><tr><th>Setting</th><th>Where it comes from</th><th>What it is for</th><th></th></tr></thead>
 <tbody>
-<tr><th><code>TELEGRAM_BOT_TOKEN</code></th><td>In Telegram, message <b>@BotFather</b> and send <code>/newbot</code></td><td>The bot you will talk to</td><td><span class="chip live">Required</span></td></tr>
-<tr><th><code>OWNER_TELEGRAM_ID</code></th><td>Your own numeric Telegram ID; <b>@userinfobot</b> will tell you</td><td>The one account the bot answers. Everyone else is ignored.</td><td><span class="chip live">Required</span></td></tr>
-<tr><th><code>ANTHROPIC_API_KEY</code></th><td>The Claude Console</td><td>The model that does the thinking</td><td><span class="chip live">Required</span></td></tr>
-<tr><th><code>EXA_API_KEY</code></th><td>exa.ai</td><td>Web search</td><td><span class="chip live">Required</span></td></tr>
-<tr><th><code>COMPOSIO_API_KEY</code></th><td>The Composio dashboard</td><td>Mail, calendar, and any other app you connect from the chat</td><td><span class="chip part">Optional</span></td></tr>
-<tr><th><code>BROWSER_USE_API_KEY</code></th><td>Browser Use Cloud</td><td>The browser</td><td><span class="chip part">Optional</span></td></tr>
-<tr><th><code>MISTRAL_API_KEY</code></th><td>The Mistral console</td><td>Reading photos and PDFs you send</td><td><span class="chip part">Optional</span></td></tr>
-<tr><th><code>LANGFUSE_PUBLIC_KEY</code> and <code>LANGFUSE_SECRET_KEY</code></th><td>A Langfuse project, with <code>LANGFUSE_BASE_URL</code> set to its region</td><td>A readable record of every task. Keys are removed, and mail text is replaced by its length.</td><td><span class="chip part">Optional</span></td></tr>
+<tr><th><code>TELEGRAM_BOT_TOKEN</code></th><td>In Telegram, message <b>@BotFather</b> and send <code>/newbot</code></td><td>The Telegram bot (also serves as failover if WhatsApp's 24-hour window is closed without templates)</td><td><span class="chip live">Required</span></td></tr>
+<tr><th><code>OWNER_TELEGRAM_ID</code></th><td>Your numeric Telegram ID from <b>@userinfobot</b></td><td>The primary account the assistant obeys on Telegram. Unlisted senders are ignored.</td><td><span class="chip live">Required</span></td></tr>
+<tr><th><code>ANTHROPIC_API_KEY</code></th><td>Anthropic Console (optional fallback keys: <code>OPENAI_API_KEY</code>, <code>GEMINI_API_KEY</code>, <code>XAI_API_KEY</code>)</td><td>Primary reasoning model, with multi-provider automatic failover when extra keys are set</td><td><span class="chip live">Required</span></td></tr>
+<tr><th><code>EXA_API_KEY</code></th><td>exa.ai</td><td>Semantic web and people search</td><td><span class="chip live">Required</span></td></tr>
+<tr><th><code>GOOGLE_CLIENT_ID</code> and <code>GOOGLE_CLIENT_SECRET</code></th><td>Google Cloud Console OAuth 2.0 Client</td><td>Direct multi-account Google Workspace integration (Gmail, Calendar, Drive, Sheets, Docs) via <code>/connect</code></td><td><span class="chip part">Recommended</span></td></tr>
+<tr><th><code>E2B_API_KEY</code></th><td>e2b.dev</td><td>Cloud sandbox for Code Mode Python scripts, Typst PDF builds and LibreOffice Calc evaluation</td><td><span class="chip part">Optional</span></td></tr>
+<tr><th><code>ATTIO_API_KEY</code></th><td>Attio workspace settings</td><td>Direct Attio REST v2 access alongside MCP for CRM records and notes</td><td><span class="chip part">Optional</span></td></tr>
+<tr><th><code>REDUCTO_API_KEY</code></th><td>reducto.ai</td><td>Structured OCR and table/chart layout extraction on complex PDFs and decks</td><td><span class="chip part">Optional</span></td></tr>
+<tr><th><code>COMPOSIO_API_KEY</code></th><td>Composio dashboard</td><td>Optional third-party connector for 1,700+ extra SaaS apps beyond native Google and Attio</td><td><span class="chip part">Optional</span></td></tr>
+<tr><th><code>BROWSER_USE_API_KEY</code>, <code>STEEL_API_KEY</code> or <code>BROWSERBASE_API_KEY</code></th><td>Local Playwright (default) or managed cloud browser vendor</td><td>Persistent authenticated browser sessions backed by an encrypted credential vault</td><td><span class="chip part">Optional</span></td></tr>
+<tr><th><code>VOBIZ_*</code> or <code>WHATSAPP_*</code></th><td>Vobiz / Meta WhatsApp Business Platform</td><td>WhatsApp as your primary chat channel, including 24-hour template auto-reopen and reactions</td><td><span class="chip part">Optional</span></td></tr>
+<tr><th><code>LANGFUSE_PUBLIC_KEY</code> and <code>LANGFUSE_SECRET_KEY</code></th><td>A Langfuse project plus <code>LANGFUSE_BASE_URL</code></td><td>Trace telemetry with secrets scrubbed before export</td><td><span class="chip part">Optional</span></td></tr>
 </tbody>
 </table></div>
-<p>You also need <b>Python 3.13</b> (the version it is tested on) and, for the server step, a card on a hosting account.</p>
-<div class="callout info"><p><b>What it costs to run.</b> The model and the other services bill you directly, by use. In single measurements made here a question with one web search cost about 1.5 cents and a browser run about 4 cents. The program enforces a limit per task (50 cents by default) and per day (3 dollars by default), and you can change both. A small server is a few dollars a month on top.</p></div>
+<p>You need <b>Python 3.13</b> locally, or Docker for the one-command server setup.</p>
+<div class="callout info"><p><b>Budgets, turn guards and API health.</b> Each vendor bills you directly by usage. Hard dollar spending ceilings are disabled ("there are no spending limits and none can be set" in <code>.env.example</code>) so deep multi-step research and Artifact Studio builds are never cut off mid-flight. You still remain protected by loop/turn guards (<code>ODYSSEUS_MAX_TURNS</code>, default 100, and <code>ODYSSEUS_TASK_STRETCH</code>), the two-lock approval gate, and <code>ApiHealthMonitor</code>, which detects exhausted credits or expired keys cleanly instead of looping on vendor errors.</p></div>
 
 <div class="stage"><div class="num">1</div><div>
 <h2>Get the code and install it</h2>
@@ -40,181 +44,95 @@ pip install -r requirements.txt</code></pre></div>
 <p>Copy the example settings file and put your values after each <code>=</code>.</p>
 <div class="cmd"><div class="lab">macOS and Linux</div><pre><code>cp .env.example .env</code></pre></div>
 <div class="cmd"><div class="lab">Windows (PowerShell)</div><pre><code>Copy-Item .env.example .env</code></pre></div>
-<p>The file <code>.env</code> is ignored by git, is never put into the server image, and is never shown to the model. Fill in the four required lines. Leave the optional ones commented out until you want them.</p>
-<div class="callout"><p><b>Use your own numeric ID, exactly.</b> <code>OWNER_TELEGRAM_ID</code> is the only thing that decides who the bot obeys. A message from any other account gets no reply at all and costs you nothing.</p></div>
+<p>The file <code>.env</code> is ignored by git, excluded from container builds and never placed in model context. Fill in the core keys, set <code>ODYSSEUS_RUNTIME=stateless</code> for the v2 async runner, and optionally enable <code>ODYSSEUS_PACKS=vc</code> if you want Venture Capital workflows (Founder Intelligence Graph, Pre-Stealth Radar, IC Packs, Partner Digests); leave <code>ODYSSEUS_PACKS</code> empty for a pure horizontal personal AI OS.</p>
 </div></div>
 
 <div class="stage"><div class="num">3</div><div>
-<h2>Start it and say hello</h2>
+<h2>Start locally and connect your accounts</h2>
 <div class="cmd"><pre><code>python -m odysseus</code></pre></div>
-<p>Open Telegram, find your bot by the username you gave BotFather, and send it a message. It should answer within a few seconds. Then try these:</p>
+<p>Message your bot on Telegram (or open the Web PWA if <code>ODYSSEUS_WEB_TOKEN</code> is configured). Useful chat commands and HTTP operator endpoints:</p>
 <div class="tablewrap"><table>
-<thead><tr><th>Send</th><th>What it does</th></tr></thead>
+<thead><tr><th>Command or endpoint</th><th>What it does</th></tr></thead>
 <tbody>
-<tr><th><code>stop</code></th><td>Ends whatever it is doing. Handled by the program, never shown to the model.</td></tr>
-<tr><th><code>/status</code></th><td>Whether it is busy</td></tr>
-<tr><th><code>/memory</code> and <code>/forget a1b2</code></th><td>See what it remembers about you, and remove an entry</td></tr>
-<tr><th><code>/schedule</code> and <code>/cancel a1b2</code></th><td>See reminders and routines, and cancel one</td></tr>
-<tr><th><code>/apps</code></th><td>Whether mail and calendar are connected, with a link for any that is not</td></tr>
-<tr><th><code>/browser</code> and <code>/browser done</code></th><td>Open its browser yourself to sign in to sites; then save the sign-ins</td></tr>
+<tr><th><code>stop</code></th><td>Immediately cancels the active task in code without calling the model</td></tr>
+<tr><th><code>/status</code></th><td>Reports runtime mode, active tasks, connected accounts and health</td></tr>
+<tr><th><code>/connect</code> and <code>/apps</code></th><td>Connect Google Workspace accounts natively via OAuth2, Attio or external MCP servers from chat</td></tr>
+<tr><th><code>/memory</code> and <code>/forget &lt;id&gt;</code></th><td>Inspect stored facts, preferences and knowledge-graph entries, or delete an entry</td></tr>
+<tr><th><code>/schedule</code> and <code>/cancel &lt;id&gt;</code></th><td>List or cancel active routines, reminders and watches</td></tr>
+<tr><th><code>/skills</code></th><td>Inspect learned procedural skills and pending Reflexion promotions</td></tr>
+<tr><th><code>/browser</code> and <code>/browser done</code></th><td>Open a supervised sign-in view to authenticate websites into your persistent profile</td></tr>
+<tr><th><code>/health</code></th><td>HTTP liveness check used by Docker, Caddy and uptime monitors (returns <code>200 ok</code>)</td></tr>
 </tbody>
 </table></div>
-<p>To connect mail and calendar, add <code>COMPOSIO_API_KEY</code>, restart, and send <code>/apps</code>. To connect any other app, just ask for work in it: the reply will carry a link.</p>
-<div class="callout"><p><b>Run only one copy.</b> Telegram hands each message to one program. If two copies run with the same bot token, on your laptop and a server for instance, they take messages from each other. Stop one before starting the other.</p></div>
+<div class="callout"><p><b>Run only one Telegram poller per token.</b> If two copies share the same <code>TELEGRAM_BOT_TOKEN</code>, they compete for updates. Stop your local copy before starting the server.</p></div>
 </div></div>
 
 <div class="stage"><div class="num">4</div><div>
-<h2>Give it a server</h2>
-<p>On a laptop, reminders only fire while the laptop is awake. A small always-on server fixes that. These steps use Fly.io, which is what this project used; any host that can run a container with a persistent disk will do.</p>
-<div class="callout bad"><p><b>Add a payment card first. Skipping it cost two failed deployments.</b> On a new Fly.io account with no card, every machine was stopped five minutes after it started. Nothing in the deploy output said so. The bot started, answered for five minutes and went silent. The only trace was one line in the machine's log: "Trial machine stopping". The host's published terms for accounts without a card have changed since; the advice has not.</p></div>
-<div class="callout info"><p><b>What the server costs.</b> One always-on shared machine with 1 GB of memory in Singapore is listed at about $8.50 a month, the 1 GB disk at 15 cents, and the shared address at nothing. Prices differ by region and change; read the host's own list.</p></div>
-<h3>Create the app and its disk</h3>
-<p>Install the <code>fly</code> command from Fly.io, then:</p>
+<h2>Host it always-on: Contabo VPS (recommended) or Fly.io</h2>
+<p>On a laptop, reminders and proactive digests pause when the machine sleeps. Odysseus runs daily in production on a self-hosted VPS via Docker Compose and Caddy with automatic Let's Encrypt TLS, and also ships configuration for Fly.io.</p>
+
+<h3>Option A: Contabo VPS (Docker + Caddy auto-TLS)</h3>
+<p>This is the primary hosting setup used live today. Point an A record (for example <code>bot.yourdomain.com</code>) at your VPS IPv4 address, clone the repo into <code>/opt/odysseus</code>, populate <code>.env</code> with <code>ODYSSEUS_DOMAIN</code> and <code>ODYSSEUS_PUBLIC_URL</code>, and run:</p>
+<div class="cmd"><pre><code>bash deploy/contabo/setup.sh</code></pre></div>
+<p>The bootstrap script configures <code>ufw</code> (ports 22, 80 and 443), enforces <code>chmod 600 .env</code>, builds the container image, starts Odysseus plus Caddy on a persistent <code>odysseus_data</code> volume and checks <code>/health</code> over HTTPS. Updating after subsequent commits takes one command (or <code>scripts/deploy_vps.sh</code> after running the release check):</p>
+<div class="cmd"><pre><code>cd /opt/odysseus &amp;&amp; git pull &amp;&amp; docker compose --env-file .env -f deploy/contabo/docker-compose.yml up -d --build</code></pre></div>
+<p>Your memory, schedules, unified SQLite store, OAuth tokens and journal live on <code>odysseus_data</code> across rebuilds, backed up by <code>restic</code> if configured. See <code>deploy/contabo/README.md</code> for WebSocket companion pairing and surface URLs (<code>/app</code>, <code>/.well-known/agent.json</code>, <code>/whatsapp</code>, <code>/vobiz</code>).</p>
+
+<h3>Option B: Fly.io (single machine + persistent volume)</h3>
+<p>If you prefer a managed PaaS container host, <code>fly.toml</code> is included. Add a payment card on a new Fly.io account before launching so the machine is not stopped after five minutes of trial time.</p>
 <div class="cmd"><pre><code>fly auth login
 fly apps create your-app-name
-fly volumes create odysseus_data --app your-app-name --region sin --size 1</code></pre></div>
-<p>Open <code>fly.toml</code> and change four things: <code>app</code> to the name you just chose, <code>primary_region</code> to a region near you (<code>fly platform regions</code> lists them), <code>ODYSSEUS_TZ</code> to your own time zone, for example <code>Europe/London</code>, and <code>ODYSSEUS_PUBLIC_URL</code> to <code>https://your-app-name.fly.dev</code>.</p>
-<p>Then give the app its public addresses. An app made with <code>fly apps create</code> has none, and the deployment will look healthy from the host's side while its address does not exist for anyone else:</p>
-<div class="cmd"><pre><code>fly ips allocate-v4 --shared --app your-app-name
+fly volumes create odysseus_data --app your-app-name --region sin --size 1
+fly ips allocate-v4 --shared --app your-app-name
 fly ips allocate-v6 --app your-app-name</code></pre></div>
-<div class="callout"><p><b>Do not skip the time zone.</b> A server's clock is UTC. Without <code>ODYSSEUS_TZ</code>, "remind me at 7am" fires at 7am UTC, and nothing reports an error.</p></div>
-<h3>Send your keys as secrets</h3>
-<p>Every filled-in line of <code>.env</code> except the data folder, which on the server is set by <code>fly.toml</code>. A path from your own computer sent along with the rest would override it.</p>
-<div class="cmd"><div class="lab">macOS and Linux</div><pre><code>grep -E '^[A-Z_0-9]+=.+' .env | grep -v '^ODYSSEUS_DATA_DIR=' | fly secrets import --app your-app-name --stage</code></pre></div>
-<div class="cmd"><div class="lab">Windows (PowerShell)</div><pre><code>Get-Content .env | Where-Object { $_ -match '^[A-Z_0-9]+=.+' -and $_ -notmatch '^ODYSSEUS_DATA_DIR=' } | fly secrets import --app your-app-name --stage</code></pre></div>
-<h3>Deploy</h3>
-<p>Stop the copy on your laptop first. Then:</p>
-<div class="cmd"><pre><code>fly deploy --ha=false</code></pre></div>
-<p><code>--ha=false</code> matters: it asks for one machine. Two machines would be two copies of the bot.</p>
-<h3>Check that it stayed up</h3>
-<div class="cmd"><pre><code>fly status
-fly logs</code></pre></div>
-<p>You should see a line reading <code>odysseus start</code>, then one line per step as you use it: statuses and numbers, never the contents of your messages. Message the bot. <b>Then check again after ten minutes.</b> The first deployment was reported as working thirty seconds after launch, and it was switched off four and a half minutes later.</p>
-<p>The host asks the program's <code>/health</code> address every thirty seconds and shows the answer under CHECKS in <code>fly status</code>. That check runs inside the host's network. Ask from outside as well:</p>
-<div class="cmd"><pre><code>curl -i https://your-app-name.fly.dev/health</code></pre></div>
-<p>It should answer <code>200</code> and <code>ok</code>. Every other address answers 404, apart from the sign-in page and WhatsApp's.</p>
-<div class="callout"><p><b>Memory.</b> Measured on this machine size: about 770 MB with one person's agents connected, of 1 GB. <code>fly.toml</code> switches on swap, which costs nothing and keeps the program alive when memory runs short. Before you invite anyone, change <code>memory</code> to <code>"2gb"</code>.</p></div>
-<h3>If your copy is already in use: moving its data</h3>
-<p>A copy that has been running on your computer has a conversation, memory, a schedule and sign-ins in its data folder. To take them along, the server must be built without the bot starting, because a started bot polls Telegram and yours is still running. These are the steps that were run.</p>
-<ol>
-<li>Add two lines above <code>[env]</code> in <code>fly.toml</code>, and <code>processes = ["app"]</code> under <code>[http_service]</code>, so that the machine sleeps:
-<div class="cmd"><pre><code>[processes]
-  app = "sleep infinity"</code></pre></div>
-Take the <code>[[http_service.checks]]</code> section out for now, deploy, and start the machine: <code>fly deploy --ha=false</code>, then <code>fly machine start</code> with the id that <code>fly status</code> shows.</li>
-<li>Wait until your bot is doing nothing, then stop it, and make sure it has stopped.</li>
-<li>Pack the data folder and send it. Leave out the token of any service that runs on your own computer; a server cannot reach it.
-<div class="cmd"><pre><code>tar -czf data.tgz -C /path/to/the/folder/above your-data-folder
-fly ssh sftp put data.tgz /tmp/data.tgz</code></pre></div></li>
-<li>Unpack it on the server, and rename the folder the conversation is filed under. The agent library names that folder after the directory the program was started in, which on the server is <code>/app</code>:
-<div class="cmd"><pre><code>fly ssh console
-tar -xzf /tmp/data.tgz -C /data --strip-components=1
-find /data -type d -path '*/agent/projects/*' -prune    # shows the folder; rename each one to -app with mv
-chown -R app:app /data</code></pre></div></li>
-<li>Take the three lines out of <code>fly.toml</code> again, put the checks back, and run <code>fly deploy --ha=false</code>.</li>
-</ol>
-<div class="callout bad"><p><b>Do not start the old copy again.</b> Its folder still holds the sign-in renewals as they were when you moved. Each is good for one use; the old copy would spend them, and the server's sign-ins would stop at their next renewal. Keep the folder as a backup and leave it alone.</p></div>
-<h3>Optional: WhatsApp as a second channel</h3>
-<div class="callout bad"><p><b>Read Meta's terms first.</b> Section 4.7 of the Meta Terms for WhatsApp Business Platform bars general-purpose AI assistants from the platform where the assistant is the primary thing being offered, as Meta alone determines, directly or through a provider. Some countries have exceptions. Whether an assistant that answers only the person who runs it is covered is not settled by the text, and Meta may suspend access at once. Do not let anything depend on this channel, and do not pay for a number until you have decided what that risk is worth.</p></div>
-<p>Telegram needs nothing to reach your server. WhatsApp does: Meta calls an address you own each time a message arrives. {{ch:channels}} of the book explains what that changes. These steps have been run: a message from the owner's phone was received on the server and answered. A button tap, a file and a voice note have not been tried.</p>
-<ol>
-<li>At developers.facebook.com, create an app and add the WhatsApp product. It gives you a test number, a phone number id, a messaging account id, and under the app's basic settings an app secret. In the business settings, add a system user, assign it the app and the WhatsApp account, and generate a token for it with the two WhatsApp permissions (<code>whatsapp_business_messaging</code> and <code>whatsapp_business_management</code>). Meta may ask you to accept a policy and to confirm your account by an emailed code on the way. The token the set-up page shows lasts a couple of hours: a bot left with that one sends nothing by the next day and does not say so.</li>
-<li>Add your own WhatsApp number as an allowed recipient of the test number.</li>
-<li>Set <code>WHATSAPP_TOKEN</code>, <code>WHATSAPP_PHONE_ID</code>, <code>WHATSAPP_APP_SECRET</code>, <code>OWNER_WHATSAPP</code> (your number with country code) and <code>WHATSAPP_VERIFY_TOKEN</code> (any phrase you choose) as secrets.</li>
-<li>The <code>[http_service]</code> section at the end of <code>fly.toml</code> opens the port; it is already on if you kept it for sign-ins. Deploy.</li>
-<li>In the Meta app, register the webhook address <code>https://your-app-name.fly.dev/whatsapp</code> with the same phrase, and subscribe to <code>messages</code>. Meta calls the address at once and accepts it only if the phrase comes back.</li>
-<li>Subscribe the WhatsApp account to your app. Without this the address shows as active and no message is ever forwarded. Use the messaging account id from the app's own WhatsApp page, not the number the business settings show for the account:
-<div class="cmd"><pre><code>curl -X POST -H "Authorization: Bearer $WHATSAPP_TOKEN" https://graph.facebook.com/v27.0/YOUR_MESSAGING_ACCOUNT_ID/subscribed_apps</code></pre></div>
-The same address with GET lists the apps the account is subscribed to; yours should be among them.</li>
-<li>Send the test number a message from your own WhatsApp. If nothing answers, read the journal: a delivery that arrived and was refused leaves a line, and one that never arrived leaves none.</li>
-</ol>
-<div class="callout"><p><b>WhatsApp's 24-hour rule.</b> The bot can write to you freely only for 24 hours after you last wrote to it. A reminder that falls outside that window is refused by WhatsApp. Reminders and routines are therefore sent on Telegram unless you set <code>ODYSSEUS_NOTIFY_ON=whatsapp</code>.</p></div>
-<h3>Optional: the group's assistant in a WhatsApp group</h3>
-<p>This needs the direct WhatsApp route above, and it needs Meta to have given the number Official Business Account status: a verified business, thirty days on the platform, two-step verification, an approved display name, and Meta's agreement. Without that standing Meta refuses every call (error 131215) and these steps do nothing. They are written from Meta's documentation and have not been run.</p>
-<ol>
-<li>Put the number's id in <code>.env</code> as <code>WHATSAPP_GROUP_PHONE_ID</code>. It may be the direct route's own number or another number of yours. If it is on another WhatsApp account, run <code>python scripts/whatsapp_group.py subscribe ACCOUNT_ID</code> so that Meta delivers that account to your app.</li>
-<li>Where you registered the <code>/whatsapp</code> address, add the four group fields to the app's subscription: <code>group_lifecycle_update</code>, <code>group_participants_update</code>, <code>group_settings_update</code>, <code>group_status_update</code>.</li>
-<li>For each colleague who should be heard, write their WhatsApp number against their id on this copy: <code>WHATSAPP_GROUP_MEMBERS=919800000000=123456789</code>, separated by commas. You need no entry. Restart.</li>
-<li>Run <code>python scripts/whatsapp_group.py create "Deal room"</code>. Meta reports the new group to the running program, which sends you its invite link on Telegram. Up to eight people can join.</li>
-<li>Join the group yourself and send <code>/firm on</code> in it. From then on a message that begins with the assistant's name (<code>ODYSSEUS_GROUP_NAME</code>, "odysseus" unless you change it) is answered in the group.</li>
-</ol>
-<p>The assistant cannot be added to a group you already have, there is one group assistant across Telegram and WhatsApp, and an approval question in the group is answered by typing YES or NO. <code>ODYSSEUS_WHATSAPP_GROUP=off</code> switches it off.</p>
+<p>Set <code>app</code>, <code>primary_region</code>, <code>ODYSSEUS_TZ</code> and <code>ODYSSEUS_PUBLIC_URL</code> in <code>fly.toml</code>, push your secrets (excluding any laptop-local <code>ODYSSEUS_DATA_DIR</code>), and deploy a single instance:</p>
+<div class="cmd"><div class="lab">macOS and Linux</div><pre><code>grep -E '^[A-Z_0-9]+=.+' .env | grep -v '^ODYSSEUS_DATA_DIR=' | fly secrets import --app your-app-name --stage
+fly deploy --ha=false</code></pre></div>
+<div class="cmd"><div class="lab">Windows (PowerShell)</div><pre><code>Get-Content .env | Where-Object { $_ -match '^[A-Z_0-9]+=.+' -and $_ -notmatch '^ODYSSEUS_DATA_DIR=' } | fly secrets import --app your-app-name --stage
+fly deploy --ha=false</code></pre></div>
+<p>Verify both externally with <code>curl -i https://your-app-name.fly.dev/health</code> and via <code>fly logs</code>.</p>
 
-<h3>Optional: iMessage as a third channel</h3>
-<p>iMessage is bought from Linq (linqapp.com), which runs the lines. It uses the same door, at <code>/linq</code>. These steps are written from Linq's documentation and have not been run.</p>
-<ol>
-<li>Create a Linq account. It gives you an API token and a Linq number. On the free line you can write only to a number that has written to yours first, so send your Linq number a message from your own phone.</li>
-<li>Put <code>LINQ_API_TOKEN</code>, <code>LINQ_NUMBER</code> and <code>OWNER_IMESSAGE</code> (your own number with country code) in <code>.env</code>.</li>
-<li>Run <code>python scripts/connect_linq.py</code>. It registers <code>https://your-app-name.fly.dev/linq</code> with Linq and writes the signing secret, which Linq shows once, into <code>.env</code> as <code>LINQ_WEBHOOK_SECRET</code>.</li>
-<li>Send those four lines to the server as secrets, and deploy.</li>
-</ol>
-<p>To switch the channel off and keep its settings, set <code>ODYSSEUS_IMESSAGE=off</code>; remove that line, or set it to <code>on</code>, to switch it back. The channel only answers: reminders and routines stay on Telegram. A question that needs your approval arrives as a poll with Approve and Decline; if the poll cannot be made, you are asked to reply YES or NO.</p>
-<h3>Optional: WhatsApp on a number rented from Vobiz</h3>
-<p>In place of, or beside, the direct route above: Vobiz (vobiz.ai) rents the number and passes messages between Meta and this program. Your WhatsApp account at Meta is still your own. Vobiz keeps a copy of every message on this route. These steps have been run once, for one text each way.</p>
-<ol>
-<li>Create a Vobiz account, complete its identity check, and add money. In its console, rent a WhatsApp-capable number and make a WhatsApp channel for it on your own WhatsApp account (choose "Connect with Provider", which signs you in to Meta in a window of its own). Leave the Vobiz page exactly where it is until that window closes: the window reports back to that page, and if the page has moved the channel is not made and you must run the sign-up again. Meta's code for the number comes by a phone call, since a rented number receives no text messages. To hear it, first make a voice application in Vobiz with the answer address <code>https://audio.vobiz.ai/record-inbound.xml</code> and the method GET, attach the number to it, and play the recording in a second tab. Detach the number afterwards, or every call to it is recorded.</li>
-<li>Put <code>VOBIZ_AUTH_ID</code>, <code>VOBIZ_AUTH_TOKEN</code>, <code>VOBIZ_CHANNEL_ID</code>, <code>VOBIZ_NUMBER</code> and <code>OWNER_WHATSAPP</code> in <code>.env</code>.</li>
-<li>Run <code>python scripts/connect_vobiz.py</code>. It registers <code>https://your-app-name.fly.dev/vobiz</code> with Vobiz under a secret it makes, and writes that secret into <code>.env</code> as <code>VOBIZ_WEBHOOK_SECRET</code>.</li>
-<li>Send those lines to the server as secrets, and deploy. Then message the number from your own WhatsApp.</li>
-</ol>
-<p><code>ODYSSEUS_VOBIZ=off</code> switches the route off and keeps its settings. Vobiz cannot send Approve and Decline buttons, so a question that needs your approval ends with "Reply YES to approve or NO to decline", and only that exact one-word reply, within ten minutes, answers it.</p>
-<h3>Updating later</h3>
-<p>Pull the new code and run <code>fly deploy --ha=false</code> again. Your memory, schedule and log live on the disk and are not touched by an update. The bot is away for under a minute; a task it was in the middle of is announced when it returns, not carried on.</p>
-<h3>Going back</h3>
-<p>To go back to the code as it was, list the earlier images and deploy one:</p>
-<div class="cmd"><pre><code>fly releases --image
-fly deploy --ha=false --image registry.fly.io/your-app-name:deployment-XXXX</code></pre></div>
-<p>The host keeps earlier images for a while and does not promise to. The data does not go back with the code. The host photographs the disk once a day (<code>fly volumes snapshots list</code> with the volume's id), and restoring one means creating a new volume from it. The disk is on one physical machine and nothing else copies it; that is not yet built. Neither of these two steps has been run here.</p>
+<h3>Optional: WhatsApp via Vobiz or Meta Cloud API</h3>
+<p>Odysseus supports both direct Meta WhatsApp Cloud API (<code>/whatsapp</code>) and Vobiz-hosted numbers (<code>/vobiz</code>). When WhatsApp is set as your primary notification channel (<code>ODYSSEUS_NOTIFY_ON=whatsapp</code>), messages outside Meta's 24-hour customer-service window can automatically open a fresh session via an approved Meta template (<code>ODYSSEUS_WA_TEMPLATE</code>) and fall back cleanly to Telegram if template delivery is disabled or unavailable.</p>
+<div class="callout bad"><p><b>Read Meta's platform terms carefully.</b> Review Section 4.7 of Meta's WhatsApp Business Platform Terms for restrictions applicable to general-purpose AI providers before putting mission-critical traffic solely on WhatsApp, and keep Telegram configured as your automatic failover.</p></div>
+<p>For Vobiz, set <code>VOBIZ_AUTH_ID</code>, <code>VOBIZ_AUTH_TOKEN</code>, <code>VOBIZ_CHANNEL_ID</code>, <code>VOBIZ_NUMBER</code>, <code>OWNER_WHATSAPP</code> and (for template/reaction permissions) <code>VOBIZ_META_TOKEN</code>, then run <code>python scripts/connect_vobiz.py</code> to register the <code>/vobiz</code> webhook. When Meta system-user permissions do not cover button payloads on a reseller route, approval prompts end with "Reply YES to approve or NO to decline" (resumable for up to 24 hours).</p>
 </div></div>
 
-<h2>Settings worth knowing</h2>
-<p>All optional. Put them in <code>.env</code> locally, or set them with <code>fly secrets set</code> on a server.</p>
+<h2>Key v2 settings worth knowing</h2>
+<p>All optional. Set them in <code>.env</code> locally or on your server.</p>
 <div class="tablewrap"><table>
 <thead><tr><th>Setting</th><th>Default</th><th>What it changes</th></tr></thead>
 <tbody>
-<tr><th><code>ODYSSEUS_MAX_TURNS</code></th><td>25</td><td>The most steps one task may take</td></tr>
-<tr><th><code>ODYSSEUS_MODEL</code></th><td>claude-opus-5-5</td><td>The model for conversations</td></tr>
-<tr><th><code>ODYSSEUS_BACKGROUND_MODEL</code></th><td>claude-opus-5-5</td><td>The model for unattended routines and the small readings. A smaller model here is the cheaper setting</td></tr>
-<tr><th><code>ODYSSEUS_TZ</code></th><td>the machine's clock</td><td>Your time zone, for reminders and message times. Set it on any server.</td></tr>
-<tr><th><code>ODYSSEUS_BROWSER_ASK_SIGNED_IN</code></th><td>on</td><td>You are asked before every browser run that is signed in as you. Set to <code>0</code> to let such runs start without asking</td></tr>
+<tr><th><code>ODYSSEUS_RUNTIME</code></th><td><code>stateless</code></td><td>Runs the v2 async multi-provider runner with UnifiedDB, IntentToolRouter and Code Mode</td></tr>
+<tr><th><code>ODYSSEUS_FAST_MODEL</code></th><td>unset</td><td>Optional fast model tier for authority judgement and brief chat turns before escalating on deep work</td></tr>
+<tr><th><code>ODYSSEUS_PACKS</code></th><td>empty</td><td>Empty keeps Odysseus a pure personal AI OS; set <code>vc</code> to activate Venture Capital workflows</td></tr>
+<tr><th><code>ODYSSEUS_TOOL_ROUTING</code></th><td><code>on</code></td><td>Cache-safe intent-scoped tool selection (narrows ~160+ capabilities to the ~20 relevant tools plus discovery)</td></tr>
+<tr><th><code>ODYSSEUS_AUTO_REMEMBER</code></th><td><code>on</code></td><td>Saves user preferences and corrections seamlessly without interrupting with memory prompts</td></tr>
+<tr><th><code>ODYSSEUS_TZ</code></th><td>system clock</td><td>Your local time zone for reminders, morning digests and thread timestamps. Always set on a server.</td></tr>
+<tr><th><code>ODYSSEUS_MAX_TURNS</code></th><td>100</td><td>Soft turn guard per task (paired with <code>ODYSSEUS_TASK_STRETCH</code> and loop detection)</td></tr>
+<tr><th><code>ODYSSEUS_WEB_TOKEN</code></th><td>unset</td><td>Bearer secret enabling the built-in Web PWA at <code>/app</code></td></tr>
+<tr><th><code>ODYSSEUS_BROWSER_ASK_SIGNED_IN</code></th><td>on</td><td>Prompts before starting browser sessions authenticated as you</td></tr>
 </tbody>
 </table></div>
-<div class="callout bad"><p><b>Think before turning that last one off.</b> You are asked before a browser run signed in as you starts, but nothing asks before a click inside it. With the setting at <code>0</code> such a run starts without asking and is only reported afterwards. If you sign the browser in to anything that can spend money or speak for you, leave it on. <a href="the-browser.html#door">Chapter 11</a> explains what is at stake.</p></div>
 
 <h2>What you are trusting</h2>
-<p>Running Odysseus yourself means nobody stands between you and your data except the services you choose to connect. Each one sees something:</p>
+<p>Self-hosting keeps your memory graph, journal and OAuth tokens on your own disk. Any external API you connect sees only its slice:</p>
 <div class="tablewrap"><table>
 <thead><tr><th>Service</th><th>What it sees</th></tr></thead>
 <tbody>
-<tr><th>The model maker</th><td>Your conversations, and whatever the tools return into them</td></tr>
-<tr><th>The search service</th><td>The searches the model makes</td></tr>
-<tr><th>The connector (optional)</th><td>It holds the access to your mail, calendar and connected apps, and your mail passes through it</td></tr>
-<tr><th>The browser vendor (optional)</th><td>The tasks you browse, and the sign-ins you save there</td></tr>
-<tr><th>The text-recognition service (optional)</th><td>Every file you send the bot, in full</td></tr>
-<tr><th>The iMessage vendor (optional)</th><td>Every message on that channel, both ways</td></tr>
-<tr><th>The WhatsApp reseller (optional)</th><td>Every message on its number, both ways, kept in readable form, and a token for your WhatsApp account</td></tr>
-<tr><th>Your host</th><td>The disk holding your memory, schedule and log</td></tr>
+<tr><th>Model providers (Anthropic, OpenAI, Gemini, xAI)</th><td>Active conversation context and tool outputs required for reasoning</td></tr>
+<tr><th>Search and data vendors (Exa, Reducto, optional Attio)</th><td>Search queries, complex PDFs sent for OCR and CRM records you store or look up</td></tr>
+<tr><th>E2B Cloud (optional)</th><td>Sandboxed Python scripts and Typst/LibreOffice files staged for Code Mode</td></tr>
+<tr><th>Google OAuth2 (your own app)</th><td>Your own Google Workspace tokens stay encrypted on your server; no third-party middleware is required</td></tr>
+<tr><th>Composio or managed browser vendors (optional)</th><td>Only traffic for apps or cloud browser sessions explicitly routed through them</td></tr>
+<tr><th>Messaging channels (Telegram, Meta/Vobiz, Linq)</th><td>Messages delivered across each channel you enable</td></tr>
+<tr><th>Your VPS or host</th><td>The persistent disk holding UnifiedDB, schedules, tokens and the append-only journal</td></tr>
 </tbody>
 </table></div>
 
-<h2>If something goes wrong</h2>
-<div class="tablewrap"><table>
-<thead><tr><th>What you see</th><th>Likely cause</th></tr></thead>
-<tbody>
-<tr><th>The bot answers for five minutes after a deploy, then nothing</th><td>No payment card on a new Fly.io account. Look for "Trial machine stopping" in <code>fly logs</code>.</td></tr>
-<tr><th><code>fly status</code> shows the check passing, and the app's address does not load</th><td>The app has no public address. Run the two <code>fly ips allocate</code> commands above.</td></tr>
-<tr><th>After a move, "I was restarted and could not pick up our earlier conversation"</th><td>The conversation's folder under <code>/data/agent/projects</code> still has the name it had on your computer. Rename it to <code>-app</code>.</td></tr>
-<tr><th>The machine restarts by itself under load</th><td>Out of memory. Raise <code>memory</code> in <code>fly.toml</code>.</td></tr>
-<tr><th>No reply at all, and you are sure it is running</th><td><code>OWNER_TELEGRAM_ID</code> is not your ID, or a second copy is running somewhere and taking the messages</td></tr>
-<tr><th>"Missing settings: …" at start-up</th><td>A required line in <code>.env</code> is empty. The message names which.</td></tr>
-<tr><th>Reminders arrive hours off</th><td><code>ODYSSEUS_TZ</code> is not set on the server</td></tr>
-<tr><th>It says an app is not connected</th><td>Open the link in its reply and approve, then tell it you have</td></tr>
-</tbody>
-</table></div>
-<p>To see what it actually did, read <code>journal.jsonl</code> in its data folder: one line per step, including every reply sent or lost. On Fly.io:</p>
-<div class="cmd"><pre><code>fly ssh console -C "tail -n 20 /data/journal.jsonl"</code></pre></div>
-
-<h2>Checking your copy</h2>
-<p>The tests run in under a minute and call no outside service.</p>
+<h2>Checking your copy and production logs</h2>
+<p>Run the offline automated test suite in seconds without calling external APIs, and inspect the append-only JSONL journal in your data volume when diagnosing live runs:</p>
 <div class="cmd"><pre><code>pip install -r requirements-dev.txt
-pytest</code></pre></div>
-<p>They prove what the code around the model does. They do not prove that it works with real services; three faults in the first day were found only by running it for real. The scripts in <code>scripts/</code> are the live checks used here, and each one spends a few cents.</p>
+pytest
+tail -n 25 /data/journal.jsonl</code></pre></div>
+<p>For live provider checks and trace health on a running server, use <code>python scripts/doctor.py --live</code> and <code>python scripts/trace_scorecard.py</code>.</p>

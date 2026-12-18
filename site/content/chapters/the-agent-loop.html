@@ -85,7 +85,7 @@ PRICES = {
 <li>done: the model replied with text and no further tool request.</li>
 <li>stopped: the owner sent "stop". This is matched by the shell and never shown to the model ({{ch:the-conversation}}).</li>
 <li>stuck: the task was not getting anywhere. The same call was asked for three times, or four calls in a row failed ({{ch:the-conversation}}).</li>
-<li>budget: the estimated cost of this task's steps reached the most one task may cost: four times its expected cost of $0.50, by default.</li>
+<li>budget: an optional per-task estimated cost ceiling when configured (disabled by default in current deployments, where step counts, loop detection and <code>ApiHealthMonitor</code> stop runaway tasks instead).</li>
 <li>day_budget: the task's estimated cost reached what was left of the day's budget ({{ch:the-conversation}}).</li>
 <li>turn_limit: the task used more steps than the most one task may take, by default four times 25. The count is checked after each step, so the limit is noticed on the step after the last one allowed.</li>
 <li>error: something failed, and the owner is told it could not finish.</li>
@@ -362,6 +362,7 @@ else:
 <li><b>A busy service is tried again.</b> One busy answer ended the owner's task. It is tried three times with a pause, then on the fallback model; an error that arrives inside a reply already under way is treated the same and not as the end of the reply. <span class="g c">Unit tests only</span></li>
 </ul>
 <p>None of this is particular to one runtime. It is what "keep the conversation" means once no library is doing it, and the test for a replacement is the list of what the thing replaced was doing without being asked.</p>
+<p>Built on top of that experience, the v2 stateless runtime (<code>odysseus/kernel/runner.py</code>, enabled via <code>ODYSSEUS_RUNTIME=stateless</code>) separates the loop completely from any single vendor subprocess. It pairs <code>FallbackLLMProvider</code> (automatic failover across Anthropic, OpenAI, Gemini and xAI) with cache-safe <code>IntentToolRouter</code> (narrowing ~164 capabilities down to ~22 intent-matched tools without breaking prompt cache prefixes), <code>SpeculativePrefetcher</code>, <code>CodeModeBridge</code> (staging multi-step data processing into isolated sandboxes) and <code>ApiHealthMonitor</code> (detecting expired keys or exhausted credits cleanly before retrying loops).</p>
 
 <h2 id="wrong">What goes wrong</h2>
 <p><strong>Inheriting tools.</strong> An agent library built for one purpose carries tools for that purpose. Removing them is a matter of configuration, and configuration can silently not take effect. The system therefore removes the built-in tools and, separately, refuses any unlisted tool, so that if one measure fails the other holds. <span class="g v">Verified</span> The library's documentation did not state outright whether <code>tools=[]</code> removes every built-in tool. A live run settled it: the library's own start-up report listed exactly one tool, the search.</p>

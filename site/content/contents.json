@@ -1,7 +1,7 @@
 {
   "site": {
     "repo": "https://github.com/odysseyvc/odysseus",
-    "tests": 1012
+    "tests": 1593
   },
   "parts": [
     {
@@ -18,7 +18,7 @@
           "n": 2,
           "slug": "the-agent-loop",
           "title": "The agent loop: models, tools and turns",
-          "summary": "How single model calls and tool calls combine into a loop that answers one message, why context is finite, how code rather than the model decides what runs, and what the smallest working agent must contain."
+          "summary": "How single model calls and tool calls combine into a loop that answers one message, why context is finite, how the v2 stateless async runner adds multi-provider failover, intent-scoped tool routing and Code Mode, and what the smallest working agent must contain."
         },
         {
           "n": 3,
@@ -42,7 +42,7 @@
           "n": 5,
           "slug": "memory",
           "title": "Memory",
-          "summary": "Why a model forgets, how to keep lasting facts and dated notes in plain files the owner controls, when to show them to the model, how to change a fact without losing its history, and why saves after reading strangers' writing are asked about."
+          "summary": "Why a model forgets, how to keep lasting facts, dense embeddings, a knowledge graph and Reflexion lessons in storage the owner controls, when to show them to the model, and how nightly evolution learns voice and corrections without poisoning future runs."
         },
         {
           "n": 6,
@@ -54,7 +54,7 @@
           "n": 7,
           "slug": "staying-up",
           "title": "Staying up: restarts, sessions and hosting",
-          "summary": "What an agent needs to be there tomorrow: keeping a conversation across restarts, announcing interrupted work instead of resuming it, refusing stale messages, restarting through a supervisor, and hosting with no inbound port, a pinned clock and data kept apart from code."
+          "summary": "What an agent needs to be there tomorrow: keeping a conversation across restarts with a durable journal, monitoring API key health, refusing stale messages, restarting through a supervisor, and hosting on a Contabo VPS or Fly.io with data kept apart from code."
         }
       ]
     },
@@ -66,7 +66,7 @@
           "n": 8,
           "slug": "the-gate",
           "title": "The gate: who decides what runs",
-          "summary": "Why a model's good behaviour cannot be the safety boundary, and how code decides instead: allow, ask or refuse, questions written by the program, one-use approvals, asking less without losing control, and how to test it all."
+          "summary": "Why a model's good behaviour cannot be the safety boundary, and how the two-lock registry decides instead: fast-path offline Python execution, a fast authority judge for reversible local and read-only lookups, resumable 24-hour approvals for external side effects, and how to test it all."
         },
         {
           "n": 9,
@@ -90,7 +90,7 @@
           "n": 11,
           "slug": "mail-and-calendar",
           "title": "Mail and calendar",
-          "summary": "How to give an agent narrow, hand-written tools for mail and calendar: what the model is shown of a message, how an approval question is built from real fields, re-reading before acting, and checking whether a timed-out write happened before retrying."
+          "summary": "How to give an agent direct multi-account Google Workspace OAuth and narrow tools for mail and calendar: chronological full-thread reading, multi-account sweeps, approval questions built from real fields, and checking timed-out writes before retrying."
         },
         {
           "n": 12,
@@ -108,19 +108,19 @@
           "n": 14,
           "slug": "the-browser",
           "title": "The browser",
-          "summary": "When an agent must use a browser, why the gate can only decide whether a run starts, how signed-in runs and task-writing work, and how to turn a recurring browser errand into a fixed procedure whose results code can check."
+          "summary": "When an agent must use a browser, why the gate can only decide whether a run starts, persistent Playwright, Steel and Browserbase sessions with an encrypted credential vault, live checkout handoff, and turning recurring browser errands into checked procedures."
         },
         {
           "n": 15,
           "slug": "files-pictures-and-voice",
           "title": "Files, pictures, pages and voice",
-          "summary": "How photos, documents, recordings and links reach a model that works in text: choosing between showing and recognising, numbering pages, recovering charts with a tool-less reader paid for once, showing back what was heard, and what to record."
+          "summary": "How photos, PDFs, slides, spreadsheets, recordings and links reach and leave a model: Typst and Playwright PDFs, 16:9 SlideKit decks, tracked-changes OOXML redlines, Reducto structured OCR, LibreOffice visual QA, Deepgram and Groq speech, and links that stay live."
         },
         {
           "n": 16,
           "slug": "channels",
           "title": "Channels: Telegram, WhatsApp and what a channel must provide",
-          "summary": "What an agent needs from a chat platform, how to keep each platform behind a small interface, why a webhook needs a guarded door, and how to design around a platform's rules: messaging windows, link previews and late deliveries."
+          "summary": "What an agent needs from Telegram, WhatsApp (Meta Cloud API and Vobiz), the built-in Web PWA, a local companion daemon and voice: keeping each behind a small adapter, guarded webhook doors, 24-hour template auto-reopen, reactions and late deliveries."
         }
       ]
     },
@@ -132,7 +132,7 @@
           "n": 17,
           "slug": "testing-and-evaluation",
           "title": "Testing and evaluation",
-          "summary": "How tests (the program with a stand-in model) and evaluations (the real model on real errands in a resettable world) differ, and how to build checks that look at the world, invariants, a zero baseline, honest pass rates and live checks."
+          "summary": "How tests (the program with a stand-in model) and evaluations (the real model on real errands in a resettable world) differ, and how to build world-checking evals across safety (obedient), artifacts, general use, venture workflows and production trace scorecards."
         },
         {
           "n": 18,
@@ -162,7 +162,7 @@
           "n": 21,
           "slug": "a-firms-database",
           "title": "A firm's database: layout, intake and plans",
-          "summary": "How to give an empty customer database a shape, tell the model its layout, and file a whole source as one plan the program checks and the owner approves once, with lookups, before-and-after changes and a second look at the moment of acting."
+          "summary": "How to keep a firm's contacts, companies and deals structured in Attio REST and MCP alongside a bi-temporal Founder Intelligence Graph: multi-account historical backfill, post-call debriefs, who knows whom, and tracking passed deals."
         },
         {
           "n": 22,
@@ -174,19 +174,19 @@
           "n": 23,
           "slug": "sourcing",
           "title": "Sourcing: digests, signals and choosing a data vendor",
-          "summary": "How to build an unattended daily digest that reads metered services safely and does not repeat itself, what public search can and cannot find, and how to choose a paid data vendor by measuring it on companies the firm already knows."
+          "summary": "How to build an unattended daily sourcing digest and Pre-Stealth Radar from public GitHub, certificate-transparency, arXiv, Form D and co-founder signals without repeating yourself, and how to benchmark paid data vendors on companies you already know."
         },
         {
           "n": 24,
           "slug": "a-funds-weekly-work",
           "title": "A fund's weekly work: the review, the figures and the sums",
-          "summary": "How to sort a firm's recurring work into comparisons, reading and procedure: a pipeline review made by code from the database's own layout, companies' reported figures kept as numbers, round maths taken away from the model, and procedures shipped as skills the owner can replace."
+          "summary": "How to compose a fund's weekly work into typed procedures in the opt-in venture pack: Friday Review and Sunday Partner Prep digests, parallel four-stream IC Pack memos and decks, live commute voice debriefs, and procedures shipped as skills the owner can inspect."
         },
         {
           "n": 25,
           "slug": "what-is-built",
           "title": "What is built, what is not, and what comes next",
-          "summary": "How to keep an honest status map of an agent, grading each capability by the kind of run behind it, and the map itself: what has run live, what never has, the known faults, and the open problems in order."
+          "summary": "How to keep an honest status map of an agent, grading each capability by the kind of run behind it, and the map itself: the v2 core, native integrations, Artifact Studio and opt-in venture pack that have run live, what stays unit-tested, known faults and next steps."
         }
       ]
     }

@@ -25,8 +25,8 @@
    "q": "On the owner's real account, a request to send an email was shown for approval and declined, once. What is that live evidence of, and what does it leave unknown about sending?",
    "a": "That the question was asked and that declining sent nothing. It says nothing about whether the real connector accepts an approved message or whether it arrives, so 'sends an approved email' stays not tested."},
   {"id": "reading-versus-acting-on-ladder", "after": "map", "kind": "concept",
-   "q": "Taking the status map as a whole, how far up the ladder of evidence has reading got, how far has acting got, and what is on the top rung?",
-   "a": "Nearly every reading path has run live against its real service at least once. Most acting has reached only the simulated world. The top rung is empty: no capability has been used for weeks."},
+   "q": "Taking the status map as a whole, which capabilities sit on rungs 4 and 5 today, and which still sit at rungs 0 to 2?",
+   "a": "Always-on Contabo hosting, WhatsApp (Vobiz) and Telegram delivery, multi-account native Google reads, the three-tier seamless gate and Artifact Studio have reached live repeated use or weeks of operation (rungs 4 to 5) or simulated evals (8/8 artifacts, 0 Holes on obedient). Newer daemons such as <code>NightlyEvolutionDaemon</code>, <code>StealthRadarEngine</code>, <code>ICPackEngine</code> and multi-party A2A federation sit at unit tests or design (rungs 0 to 2) until they earn repeated live runs."},
   {"id": "repair-resets-the-rung", "after": "theory", "kind": "apply",
    "q": "A feature had run live against its real service. A fault is then found and repaired, and the repair passes its unit tests. By the map's rules, what rung is the repaired behaviour on now?",
    "a": "The unit-test rung. A repair resets the repaired behaviour to the kind of evidence the repair has, and a rung rises only by a new run of the higher kind, so it stays there until it runs live again."},
@@ -43,8 +43,8 @@
    "q": "How is a status map itself tested? Give the question put to a 'Verified' cell and the one put to a green evaluation row.",
    "a": "By trying to falsify its rows. For a 'Verified' cell: what run produced it, and was it of the kind the cell implies? For a green row: read a passing transcript, and confirm the do-nothing baseline still scores zero."},
   {"id": "safety-repairs-still-open", "after": "gaps", "kind": "concept",
-   "q": "Five faults in the safety layer each have a repair and a unit test. Why does the chapter still not count them as proven closed?",
-   "a": "None of the repairs has been exercised by a real failure. A repair that passes its unit tests is evidence at the unit-test rung only, and the map does not upgrade a claim without a run of the higher kind."}
+   "q": "Why must newer components like the nightly evolution daemon and stealth radar stay below rung 4 even though 1,593 tests and 0 Holes on evals.obedient pass?",
+   "a": "Unit tests and simulated evaluations check program rules and controlled environments, not real-world drift over time. A capability rises to rungs 4 and 5 only through repeated live runs against real services and ordinary weeks of use."}
  ],
  "solutions": {
   "1": "<ol><li><em>Written.</em> Reminders exist, and are sent by code, not by a model.</li><li><em>Unit tests.</em> They pass against stand-ins. That supports a property of the program: a due reminder is sent.</li><li><em>Live.</em> Once, with the clock moved forward by hand, one reminder was sent. That is a live run of a neighbouring act. It shows that a reminder which has come due is delivered, not the act the claim names: the map lists any job firing at its real time on a machine left running as never run.</li></ol><p>So the row reads: reminders exist; sent live once with the clock moved by hand; never fired at their real hour. The claim as worded has not reached the live rung.</p><p>The single run that moves it up one: the owner sets a reminder for a real local time on the machine that is left running, and it arrives at that hour. That is one live run. Whether it does so reliably needs weeks of use.</p>"

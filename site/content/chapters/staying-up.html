@@ -233,7 +233,7 @@ return True</code></pre>
 <tr><th>Volume</th><td>The data folder: memory, schedule, journal, session, transcripts, tokens</td><td>Untouched</td></tr>
 <tr><th>Secrets</th><td>The keys for Telegram, the model and each optional service, and the owner's Telegram identifier</td><td>Untouched</td></tr>
 </tbody></table></div>
-<p>The right-hand column shows what an update touches. Code changes often and can be replaced, data must survive a change of code, and keys belong in neither. Because everything that must last is in one folder, the volume is mounted exactly there, and the image sets <code>ODYSSEUS_DATA_DIR=/data</code>.</p>
+<p>Because everything that must last is in one folder, the volume is mounted exactly there, and the image sets <code>ODYSSEUS_DATA_DIR=/data</code>. In current live deployments Odysseus runs continuously on a Contabo VPS behind Caddy (<code>deploy/contabo/</code>, automatic Let's Encrypt TLS, Docker volume <code>odysseus_data</code>, optional <code>restic</code> backups and clean-export verification via <code>scripts/deploy_vps.sh</code>), while also shipping <code>fly.toml</code> for Fly.io. Across restarts, <code>DurableRunJournal</code> records task step state and <code>ApiHealthMonitor</code> surfaces provider key expiry or quota exhaustion directly instead of looping silently.</p>
 <h3>No inbound port</h3>
 <p>Most programs on servers wait for connections from the internet, so they need an address and an open port, and must be defended against everyone who finds it. For its first channel Odysseus needs none.</p>
 <div class="box definition"><div class="label">Definitions</div>
