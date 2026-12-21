@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 from pathlib import Path
 from typing import Any, Awaitable
 
@@ -337,6 +338,8 @@ class McpApp:
         self.listing_changed: list[str] = []    # tools whose name, description or inputs differ from the last listing seen
         self.sign_ins: Any = None       # set by the program: tells the owner once when this sign-in has lapsed (lapsed.Direct)
         self.api_health: Any = None
+        self._credit_cooldown_until: float = 0.0
+        self.credit_cooldown_s: float = 3600.0  # pause repeated calls after 402 credits depleted
 
     def _kind(self, row: dict[str, Any]) -> str:
         # A connection that cannot write (the server offers only reading tools and the sign-in asked only for reading) needs no
@@ -369,6 +372,10 @@ class McpApp:
                 "and then say in your result that both ways were tried." + extra_fallback)
 
     async def _call(self, what: Awaitable[Any]) -> Any:
+        if self.credit_cooldown_s > 0 and time.monotonic() < self._credit_cooldown_until:
+            if hasattr(what, "close"):
+                what.close()
+            raise AppError(f"{self.title} has no credits left (402 credits depleted; paused until cooldown expires).")
         try:
             got = await asyncio.wait_for(what, CALL_TIMEOUT_S)
         except AppError:
@@ -399,8 +406,11 @@ class McpApp:
                 raise AppError(f"{self.title}'s sign-in has lapsed or was withdrawn. Tell the owner that {self.title} has to be "
                                "connected again; do not retry.") from None
             if credit_out:
+                if self.credit_cooldown_s > 0:
+                    self._credit_cooldown_until = time.monotonic() + self.credit_cooldown_s
                 raise AppError(f"{self.title} has no credits left (402 credits depleted).") from None
             raise AppError(f"{self.title} could not be reached: {type(leaves[0]).__name__}") from None
+        self._credit_cooldown_until = 0.0
         if self.sign_ins is not None:
             self.sign_ins.works(self.slug)
         if self.api_health is not None:

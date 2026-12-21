@@ -212,6 +212,7 @@ class StatelessAgentRunner:
         durable: Any = None,
         verifier: Any = None,
         api_health: Any = None,
+        knowledge: Any = None,
         **_ignored: Any,
     ):
         self._s = settings
@@ -235,6 +236,7 @@ class StatelessAgentRunner:
         self._durable = durable
         self._verifier = verifier
         self.api_health = api_health
+        self._knowledge = knowledge
         self._run_lock = asyncio.Lock()
 
         # AgentRunner-compatible public attributes
@@ -730,6 +732,7 @@ class StatelessAgentRunner:
         tool_failures: dict[str, int] = {}
         had_tool_error = False
         tool_outcomes: list[dict[str, Any]] = []
+        executed_tools: list[str] = []
         critic_retries = 0
         durable_run_id = ""
         durable_step_idx = 0
@@ -1083,6 +1086,8 @@ class StatelessAgentRunner:
                     is_mut = tc.name not in (FIND_CAPABILITY_NAME, "tool_result_read", "session_search") and not only_reads(tc.name)
                     progress.came_back(is_err, is_mutation=is_mut, rate_limited=is_rl)
                     if not is_err:
+                        if tc.name not in (FIND_CAPABILITY_NAME, "tool_result_read", "session_search"):
+                            executed_tools.append(tc.name)
                         deduped = progress.observe_result(f"mcp__{SERVER}__{tc.name}", tc.arguments, res_text)
                         if self._verifier is not None:
                             vr = self._verifier.verify(tc.name, tc.arguments, {"content": deduped, "is_error": False})
@@ -1170,4 +1175,16 @@ class StatelessAgentRunner:
         if status == "done" and recalled_lessons and not had_tool_error and self._reflexion is not None:
             self._reflexion.mark_helpful([str(r["id"]) for r in recalled_lessons if r.get("id")])
         text = last_text or (REFUSED if refused else "")
+        if (
+            status == "done"
+            and not had_tool_error
+            and self._knowledge is not None
+            and len(executed_tools) >= 2
+            and raw_prompt.strip()
+        ):
+            try:
+                cand = self._knowledge.record_trajectory(raw_prompt[:240], executed_tools[:12], text[:400])
+                self._journal.write("trajectory", tools=len(executed_tools), distilled=bool(cand))
+            except Exception:
+                pass
         return Outcome(status, text=text, cost_usd=round(sum(self._calls.values()), 6), turns=len(self._calls), first_word_s=first_word, tokens=totals)

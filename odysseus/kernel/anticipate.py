@@ -85,6 +85,32 @@ class AnticipationEngine:
         with self._db._lock:
             self._db._conn.executescript(ANTICIPATE_SCHEMA_SQL)
             self._db._conn.commit()
+        try:
+            self.prune_old()
+        except Exception:
+            pass
+
+    def prune_old(self, *, max_age_days: int = 14, suppressed_age_days: int = 2) -> int:
+        """Delete stale suppressed proposals, aged resolved proposals, and expired dedup entries."""
+        now_dt = self._now()
+        now_s = self._stamp()
+        sup_cutoff = (now_dt - timedelta(days=max(1, int(suppressed_age_days)))).replace(microsecond=0).isoformat()
+        res_cutoff = (now_dt - timedelta(days=max(1, int(max_age_days)))).replace(microsecond=0).isoformat()
+        with self._db._lock:
+            c1 = self._db._conn.execute(
+                "DELETE FROM anticipation_proposals WHERE tenant_id = ? AND status = 'suppressed' AND created_at < ?",
+                (self._tid, sup_cutoff),
+            ).rowcount
+            c2 = self._db._conn.execute(
+                "DELETE FROM anticipation_proposals WHERE tenant_id = ? AND status IN ('approved', 'dismissed', 'snoozed', 'ignored') AND updated_at < ?",
+                (self._tid, res_cutoff),
+            ).rowcount
+            c3 = self._db._conn.execute(
+                "DELETE FROM anticipation_seen WHERE tenant_id = ? AND expires_at < ?",
+                (self._tid, now_s),
+            ).rowcount
+            self._db._conn.commit()
+        return max(0, int(c1 or 0)) + max(0, int(c2 or 0)) + max(0, int(c3 or 0))
 
     def _stamp(self) -> str:
         return self._now().replace(microsecond=0).isoformat()
@@ -238,6 +264,26 @@ class AnticipationEngine:
             now_dt = self._now()
             last_sup = self._suppressed_recent.get((fp, suppress_reason))
             if last_sup is not None and (now_dt - last_sup) < timedelta(hours=self._suppress_dedup_hours):
+                return {
+                    "id": "",
+                    "category": cat,
+                    "urgency": urg,
+                    "threshold": threshold,
+                    "title": title[:160],
+                    "summary": summary[:500],
+                    "suggested_steps": suggested_steps or [],
+                    "status": "suppressed",
+                    "suppress_reason": suppress_reason,
+                }
+            dedup_cutoff = (now_dt - timedelta(hours=self._suppress_dedup_hours)).replace(microsecond=0).isoformat()
+            with self._db._lock:
+                existing_sup = self._db._conn.execute(
+                    "SELECT id FROM anticipation_proposals "
+                    "WHERE tenant_id = ? AND status = 'suppressed' AND category = ? AND title = ? AND created_at >= ? LIMIT 1",
+                    (self._tid, cat, title[:160], dedup_cutoff),
+                ).fetchone()
+            if existing_sup is not None:
+                self._suppressed_recent[(fp, suppress_reason)] = now_dt
                 return {
                     "id": "",
                     "category": cat,

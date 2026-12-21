@@ -464,6 +464,7 @@ def build_engines(
         apps=conn.apps,
         stealth_radar=eng.stealth_radar,
         founder_graph=eng.founder_graph,
+        knowledge=eng.knowledge_graph,
         tz=settings.tz,
         now=now,
     )

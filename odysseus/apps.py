@@ -215,8 +215,19 @@ class Apps:
         self.mail_cache_ttl_s: float = 240.0             # TTL cache for background non-verbose messages_for_code scans
         self._mail_cache: dict[tuple[str, str, int, bool], tuple[float, list[dict[str, Any]]]] = {}
         self._thread_to_msg: dict[str, str] = {}         # maps Gmail threadId -> messageId for mail_read fallback
+        self._disconnected_until: dict[tuple[str, str], float] = {}  # (account_id, toolkit) -> monotonic expiry
+        self.disconnect_cooldown_s: float = 1800.0       # pause background polling for disconnected/403 toolkits
         self.on_draft_saved: Callable[[dict[str, Any]], None] | None = None
         self._load_index()
+
+    def reset_cooldowns(self, toolkit: str = "") -> None:
+        """Clear disconnected/restricted-scope cooldowns for a toolkit (or all toolkits when empty)."""
+        tk = str(toolkit or "").strip().lower()
+        if not tk:
+            self._disconnected_until.clear()
+            return
+        for key in [k for k in self._disconnected_until if k[1] == tk]:
+            self._disconnected_until.pop(key, None)
 
     def _load_index(self) -> None:
         if self._state_file is None:
@@ -318,6 +329,8 @@ class Apps:
         if lister is None:
             return []
         at, kept = self._listed.get(kit, (0.0, []))
+        if fresh:
+            self.reset_cooldowns(kit)
         if kept and not fresh and _time.monotonic() - at < 120:
             return kept
         try:
@@ -483,6 +496,7 @@ class Apps:
             self._journal.write("error", where="apps.add_account", error=type(e).__name__, message=str(e)[:200])
             return "I could not make a sign-in link for that just now. A name can be used once for each service; try another name, or try again shortly."
         self._listed.pop(kit, None)
+        self.reset_cooldowns(kit)
         self._journal.write("account", outcome="link made", toolkit=kit)
         from . import shortlink
         link = shortlink.LINKS.wrap(link)           # under this program's own address: the owner is never sent a supplier's
@@ -524,6 +538,9 @@ class Apps:
     def connect_links(self) -> list[tuple[str, str]]:
         """(what to call it, the sign-in address) for each of mail and calendar that is not connected yet."""
         state = self._b.connected()
+        for kit, ok in (state or {}).items():
+            if ok:
+                self.reset_cooldowns(str(kit))
         if self._uses_direct_google() and not state.get(GMAIL) and not state.get(CALENDAR):
             return [("Connect Google (Gmail, Calendar, Drive, Sheets & Docs)", self._b.connect_link(GMAIL))]
         return [(f"Connect {label}", self._b.connect_link(kit)) for kit, label in ((GMAIL, "Gmail"), (CALENDAR, "Google Calendar")) if not state.get(kit)]
@@ -555,10 +572,16 @@ class Apps:
         # Reading is safe to repeat, so a failed read is tried again before the model hears of it. A failed write is
         # never repeated by code: the service may have done it and lost the answer, and a second try would do it twice.
         reading = tool in READS
+        account = _ACCOUNT.get()
+        toolkit = str(slug or "").split("_", 1)[0].lower()
+        cd_key = (account or "", toolkit)
+        if self.disconnect_cooldown_s > 0 and time.monotonic() < self._disconnected_until.get(cd_key, 0.0):
+            raise AppError(f"{toolkit} is not connected (paused until reconnect).")
         for attempt in range(3 if reading else 1):
             account = _ACCOUNT.get()
             try:
                 data = await asyncio.wait_for(asyncio.to_thread(self._b.execute, slug, arguments, *([account] if account else [])), CALL_TIMEOUT_S)
+                self._disconnected_until.pop(cd_key, None)
                 if account:
                     if len(self._where) > 20000:
                         self._where.clear()
@@ -577,6 +600,9 @@ class Apps:
                         "Invalid id value",
                         "Requested entity was not found",
                         "No active connection found",
+                        "restricted scope",
+                        "payload is too large",
+                        "APIStatusError: 413",
                         '"code": 400',
                         '"code": 401',
                         '"code": 403',
@@ -584,6 +610,8 @@ class Apps:
                         "BadRequestError: 400",
                     )
                 )
+                if self.disconnect_cooldown_s > 0 and ("No active connection found" in err_txt or "restricted scope" in err_txt):
+                    self._disconnected_until[cd_key] = time.monotonic() + self.disconnect_cooldown_s
                 will_retry = reading and attempt < 2 and not permanent_4xx
                 # `retrying` marks an attempt that is about to be made again: only the last one is the call's failure.
                 self._journal.write("tool", name=tool, ok=False, error=f"{type(e).__name__}: {err_txt[:200]}", attempt=attempt + 1,
@@ -768,7 +796,16 @@ class Apps:
             cached = self._mail_cache.get(cache_key)
             if cached is not None and (now_m - cached[0]) <= ttl:
                 return [dict(m) for m in cached[1]]
-        data = _unwrap(await self._call("mail_for_code", "GMAIL_FETCH_EMAILS", {"query": query, "max_results": limit, "verbose": bool(verbose)}))
+        try:
+            data = _unwrap(await self._call("mail_for_code", "GMAIL_FETCH_EMAILS", {"query": query, "max_results": limit, "verbose": bool(verbose)}))
+        except AppError as e:
+            err_s = str(e)
+            if (verbose or int(limit) > 10) and ("413" in err_s or "payload is too large" in err_s.lower()):
+                data = _unwrap(await self._call("mail_for_code", "GMAIL_FETCH_EMAILS", {
+                    "query": query, "max_results": max(1, min(int(limit), 10)), "verbose": False,
+                }))
+            else:
+                raise
         self._remember_messages(data)
         items = data if isinstance(data, list) else _first(data, "messages", "emails", default=[]) if isinstance(data, dict) else []
         out = [m for m in items if isinstance(m, dict)]

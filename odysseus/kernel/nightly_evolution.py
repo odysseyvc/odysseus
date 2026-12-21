@@ -17,6 +17,7 @@ from difflib import SequenceMatcher
 import hashlib
 import json
 import re
+import secrets
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
@@ -145,6 +146,7 @@ class NightlyEvolutionDaemon:
         apps: Any = None,
         stealth_radar: Any = None,
         founder_graph: Any = None,
+        knowledge: Any = None,
         tz: str = "",
         at: str = "02:00",
         now: Callable[[], datetime] = datetime.now,
@@ -158,6 +160,7 @@ class NightlyEvolutionDaemon:
         self._apps = apps
         self._stealth_radar = stealth_radar
         self._founder_graph = founder_graph
+        self._knowledge = knowledge
         self._tz = (tz or "").strip()
         self._at = at
         self._now = now
@@ -482,6 +485,68 @@ class NightlyEvolutionDaemon:
                 self._journal.write("error", where="nightly.promote", category=cat, error=type(exc).__name__)
         return {"considered": considered, "promoted": len(promoted_ids), "verified_ids": promoted_ids}
 
+    def promote_skill_trajectories(self, *, min_runs: int = 2, max_per_run: int = 2) -> dict[str, Any]:
+        """Distill repeated successful multi-step trajectories into eval-gated Upgrade Candidates."""
+        if self._knowledge is None or self._evolution is None:
+            return {"considered": 0, "promoted": 0, "verified_ids": []}
+        with self._db._read_conn() as conn:
+            if not self._table_exists(conn, "skill_trajectories") or not self._table_exists(conn, "upgrade_candidates"):
+                return {"considered": 0, "promoted": 0, "verified_ids": []}
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT pattern_key, COUNT(*) AS cnt, MAX(intent) AS intent, MAX(tools_json) AS tools_json, MAX(outcome) AS outcome "
+                    "FROM skill_trajectories WHERE tenant_id = ? "
+                    "GROUP BY pattern_key HAVING cnt >= ? ORDER BY cnt DESC LIMIT 10",
+                    (self._tid, max(2, int(min_runs))),
+                ).fetchall()
+            ]
+        promoted_ids: list[str] = []
+        considered = 0
+        for row in rows:
+            if len(promoted_ids) >= max(1, int(max_per_run)):
+                break
+            pattern_key = str(row.get("pattern_key") or "")
+            if not pattern_key:
+                continue
+            considered += 1
+            cat = f"traj-{hashlib.blake2b(pattern_key.encode('utf-8'), digest_size=4).hexdigest()}"
+            with self._db._read_conn() as conn:
+                existing = conn.execute(
+                    "SELECT id FROM upgrade_candidates WHERE tenant_id = ? AND category = ? AND status IN ('verified', 'applied')",
+                    (self._tid, cat),
+                ).fetchone()
+            if existing is not None:
+                continue
+            try:
+                tools_list = json.loads(row.get("tools_json") or "[]")
+                if not isinstance(tools_list, list) or len(tools_list) < 2:
+                    continue
+                cand = self._knowledge.distill_candidate(
+                    str(row.get("intent") or "Repeated workflow"),
+                    tools_list,
+                    str(row.get("outcome") or "Completed cleanly"),
+                )
+                if not cand:
+                    continue
+                ok_evals, score = self._evolution._run_evals()
+                uid = "upg_" + secrets.token_hex(4)
+                ts = self._stamp()
+                status = "verified" if ok_evals else "rejected_regression"
+                with self._db._lock:
+                    self._db._conn.execute(
+                        "INSERT INTO upgrade_candidates(id, tenant_id, category, name, description, body, verified, eval_score, status, created_at, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (uid, self._tid, cat, cand["name"], cand["description"], cand["body"], 1 if ok_evals else 0, score, status, ts, ts),
+                    )
+                    self._db._conn.commit()
+                self._journal.write("evolution", action="verify_trajectory", id=uid, category=cat, verified=ok_evals, eval_score=score)
+                if ok_evals:
+                    promoted_ids.append(uid)
+            except Exception as exc:
+                self._journal.write("error", where="nightly.promote_traj", category=cat, error=type(exc).__name__)
+        return {"considered": considered, "promoted": len(promoted_ids), "verified_ids": promoted_ids}
+
     # --- Sleep-Cycle Runner & Weekly Compounding Scorecard ------------------
 
     def _record_daily_metrics(
@@ -611,13 +676,21 @@ class NightlyEvolutionDaemon:
 
         draft_res = await self.diff_drafts_vs_sent(min_age_minutes=min_draft_age_minutes)
         promo_res = self.promote_reflexion_lessons()
+        traj_res = self.promote_skill_trajectories()
         proactive_res = self.recalibrate_proactive_attention()
+        pruned = 0
+        if self._anticipation is not None and hasattr(self._anticipation, "prune_old"):
+            try:
+                pruned = int(self._anticipation.prune_old() or 0)
+            except Exception:
+                pruned = 0
         stealth_res = self.recalibrate_stealth_weights()
+        total_promoted = int(promo_res.get("promoted") or 0) + int(traj_res.get("promoted") or 0)
         sc = self._record_daily_metrics(
             today_s,
             proactive_pct=proactive_res.get("engagement_pct"),
             draft_edit_distance=draft_res.get("avg_edit_distance"),
-            reflexion_promoted=int(promo_res.get("promoted") or 0),
+            reflexion_promoted=total_promoted,
         )
 
         summary = {
@@ -625,7 +698,9 @@ class NightlyEvolutionDaemon:
             "run_date": today_s,
             "drafts": draft_res,
             "reflexion": promo_res,
+            "trajectories": traj_res,
             "proactive": proactive_res,
+            "anticipation_pruned": pruned,
             "stealth": {"updated": stealth_res.get("updated", 0)},
             "ttft_p50_s": sc.get("ttft_p50_s", 0.0),
             "p90_s": sc.get("p90_s", 0.0),
@@ -641,13 +716,15 @@ class NightlyEvolutionDaemon:
             "nightly_evolution",
             action="sleep_cycle",
             drafts_matched=draft_res.get("matched", 0),
-            promoted=promo_res.get("promoted", 0),
+            promoted=total_promoted,
+            trajectories_promoted=int(traj_res.get("promoted") or 0),
             proactive_expired=proactive_res.get("expired_ignored", 0),
+            anticipation_pruned=pruned,
             stealth_updated=stealth_res.get("updated", 0),
         )
 
         sender = getattr(notify_fn, "send", notify_fn)
-        if sender is not None and (now_dt.weekday() == 6 or promo_res.get("promoted", 0) > 0):
+        if sender is not None and (now_dt.weekday() == 6 or total_promoted > 0):
             try:
                 await sender(self.format_weekly_scorecard())
             except Exception as exc:
