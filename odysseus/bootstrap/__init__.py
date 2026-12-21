@@ -135,7 +135,8 @@ async def assemble_assistant(
                 system_prompt=sys_prompt, db=shared_db, tenant_id=str(settings.owner_id),
                 saas=eng.saas_control, tracing=shared.tracing, reflexion=eng.reflexion_store,
                 prefetcher=eng.prefetcher, slim_prompt=use_slim, durable=eng.durable_journal,
-                verifier=eng.verifier, api_health=conn.api_health, knowledge=eng.knowledge_graph, **more,
+                verifier=eng.verifier, api_health=conn.api_health, knowledge=eng.knowledge_graph,
+                sandbox_warmer=(conn.code_runner.warm if getattr(conn, "code_runner", None) is not None else None), **more,
             )
         else:
             who["agent"] = AgentRunner(settings, journal, tools_for_a_conversation(who), gate=conn.gate, system_prompt=instructions, **more)
@@ -166,6 +167,7 @@ async def assemble_assistant(
         deckview=DeckViewer(conn.browser._b, conn.apps.messages_for_code, viewer_address, journal, NO_LIMIT)
         if conn.vc_on and conn.browser is not None and conn.apps is not None else None,
         no_file_message=None if conn.vc_on else NO_MESSAGE_GENERAL,
+        durable=eng.durable_journal,
     )
     conn.late["c"] = conversation
     conversation.can_raise_day = host

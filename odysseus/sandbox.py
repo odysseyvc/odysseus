@@ -503,7 +503,7 @@ class Backend(Protocol):
     # A backend that can make documents also has `documents = True` and accepts `look=True` (a trial: pictures of the pages).
 
 
-KEEP_S = 90             # a machine is kept this long after a run, for the next run of the same person
+KEEP_S = 300            # a machine is kept this long after a run, for the next run of the same person
 CLEAR_CODE = (f"import os, shutil\nfor d in ({IN_DIR!r}, {OUT_DIR!r}):\n    shutil.rmtree(d, ignore_errors=True)\n    os.makedirs(d, exist_ok=True)\n"
               "os.chdir('/home/user')\n")
 
@@ -512,14 +512,39 @@ class E2B:
     """A machine from E2B's code-interpreter service, with no way out to the internet. One person's runs that follow
     closely share it; it is never used by two runs at once."""
 
-    def __init__(self, api_key: str, template: str = "", keep_s: int = KEEP_S, clock: Any = time.monotonic):
+    def __init__(
+        self,
+        api_key: str,
+        template: str = "",
+        keep_s: int = KEEP_S,
+        clock: Any = time.monotonic,
+        *,
+        state_file: Any = None,
+        owner: str = "",
+    ):
         self._key = api_key
         self._keep_s, self._clock = keep_s, clock
-        self._idle: tuple[Any, float] | None = None      # a machine standing ready, and when the company will destroy it
+        self._idle: tuple[Any, float] | None = None      # a machine standing ready, and when the company will destroy/pause it
+        self._state_file = state_file
+        self._owner = str(owner)
+        self._last_warm: float = -999.0
         # The name of an image of our own, with what making documents needs (scripts/build_sandbox.py). Without one the
         # company's standard image is used, and neither decks, PDFs nor trials are offered.
         self._template = template.strip()
         self.documents = bool(self._template)
+
+    def _known_id(self) -> str:
+        try:
+            return str(json.loads(self._state_file.read_text(encoding="utf-8")).get("id") or "") if self._state_file is not None else ""
+        except (OSError, ValueError, AttributeError):
+            return ""
+
+    def _remember_id(self, sandbox_id: str) -> None:
+        try:
+            if self._state_file is not None and sandbox_id:
+                atomic_write_json(self._state_file, {"id": sandbox_id})
+        except OSError:
+            pass
 
     async def run(self, code: str, files: list[tuple[str, bytes]], seconds: int, look: bool = False) -> Ran:
         from e2b_code_interpreter import AsyncSandbox
@@ -612,15 +637,38 @@ class E2B:
                     box = None                           # it has gone already: a new one, as before
             if box is None:
                 await self._end(waiting[0])
+        if box is None and self._state_file is not None:
+            known = self._known_id()
+            if known:
+                try:
+                    box = await AsyncSandbox.connect(known, timeout=life, api_key=self._key)
+                    fresh = False
+                except Exception:
+                    box = None
         if box is None:
             # No way out, and no way in. The machine runs whatever code is sent to one of its ports, and its address is
             # guessable by anyone who learns the machine's id; by default the sandbox company's newer accounts require a
             # token on every request from outside, and older ones do not. It is asked for outright here, so that the
             # property does not rest on an account's default. Checked against the real service: a request with no token
             # is refused (403) and the program's own runs still work.
-            box = await AsyncSandbox.create(**({"template": self._template} if self._template else {}),
-                                            timeout=life, allow_internet_access=False, network={"allow_public_traffic": False},
-                                            api_key=self._key)
+            create_kw: dict[str, Any] = {
+                **({"template": self._template} if self._template else {}),
+                "timeout": life,
+                "allow_internet_access": False,
+                "network": {"allow_public_traffic": False},
+                "api_key": self._key,
+            }
+            if self._state_file is not None:
+                create_kw["metadata"] = {"odysseus_owner": self._owner}
+                create_kw["lifecycle"] = {"on_timeout": "pause"}
+            box = await AsyncSandbox.create(**create_kw)
+            if self._state_file is not None:
+                self._remember_id(str(getattr(box, "sandbox_id", "") or ""))
+                if self.documents:
+                    try:
+                        await box.commands.run(WARM_CMD, background=True, timeout=0)
+                    except Exception:
+                        pass
         return box, fresh, paid_until
 
     async def _give(self, box: Any, healthy: bool) -> None:
@@ -641,10 +689,36 @@ class E2B:
         except Exception:
             pass            # it ends by itself when its time is up
 
+    async def warm(self) -> bool:
+        """Best-effort, throttled pre-warm so Turn 1 artifact/code execution avoids cold boots."""
+        now = self._clock()
+        if self._idle is not None and now < self._idle[1] - 10:
+            return True
+        if now - self._last_warm < 60.0:
+            return False
+        self._last_warm = now
+        box = None
+        ok = False
+        try:
+            box, _, _ = await self._take(max(self._keep_s, 60))
+            ok = True
+            return True
+        except Exception:
+            return False
+        finally:
+            if box is not None:
+                await self._give(box, ok)
+
     async def close(self) -> None:
         waiting, self._idle = self._idle, None
         if waiting is not None:
-            await self._end(waiting[0])
+            if self._state_file is not None:
+                try:
+                    await waiting[0].pause()
+                except Exception:
+                    pass
+            else:
+                await self._end(waiting[0])
 
 
 WORK_DIR = "/home/user/work"
@@ -875,6 +949,17 @@ class CodeRunner:
     @property
     def _daily_usd(self) -> float:
         return float(self._day() if callable(self._day) else self._day)
+
+    async def warm(self) -> bool:
+        """Pre-warm the preferred sandbox backend (air-gapped offline backend first when present)."""
+        target = self._offline_backend if self._offline_backend is not None else self._backend
+        warmer = getattr(target, "warm", None)
+        if warmer is None:
+            return False
+        try:
+            return bool(await warmer())
+        except Exception:
+            return False
 
     def handlers(self, shelf: Any, send_file: Callable[[dict[str, Any]], Awaitable[str]] | None = None) -> dict[str, Any]:
         async def run_code(args: dict[str, Any]) -> dict[str, Any]:

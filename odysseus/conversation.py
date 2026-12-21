@@ -97,6 +97,10 @@ _HEAVY_REQUEST_RE = re.compile(
     r"\b(deep\s+research|exhaustive|ranked\s+list|top\s+\d{2,}|10\+|20\s+companies|20\s+startups|"
     r"build\s+(?:a\s+)?(?:deck|presentation|spreadsheet|workbook|excel|report|memo)|"
     r"create\s+(?:a\s+)?(?:deck|presentation|spreadsheet|workbook|excel|report|memo)|"
+    r"(?:generate|make)\s+(?:a\s+)?(?:pdf|deck|pptx|docx|xlsx|presentation|spreadsheet|report|memo)|"
+    r"ic\s+(?:pack|memo)|investment\s+memo|partner\s+prep|friday\s+review|weekly\s+review|"
+    r"founder\s+backfill|backfill|stealth\s+radar|scrape|redline|list\s+of\s+startups|diligence\s+on|"
+    r"go\s+through\s+(?:all|my)\s+(?:emails|threads|inbox|reviews)|"
     r"compare\s+.{3,60}\s+(?:and|vs|versus)\s+|full\s+audit|research\s+report)\b",
     re.I,
 )
@@ -117,8 +121,9 @@ class Conversation:
                  ocr: OcrBackend | None = None, anyapp: AnyApp | None = None, tracing: Any = None, voice: VoiceBackend | None = None, watches: Any = None, attio: Any = None,
                  services: Any = (), pages: Any = None, links: Any = None, deckview: Any = None, history: Any = None, closer: Any = None,
                  decisions: Any = None, worker: Any = None, checkins: Any = None, files: Any = None, skills: Any = None, clarify: Any = None,
-                 no_file_message: str | None = None):
+                 no_file_message: str | None = None, durable: Any = None):
         self._s = settings
+        self._durable = durable
         self._no_file_message = no_file_message if no_file_message is not None else NO_MESSAGE
         # More agents, each for one job at a time in the background (see _run): a deck sent with no message, a document read
         # from a link, a filing the owner approved from a question. The owner's conversation stays free meanwhile. How
@@ -426,9 +431,16 @@ class Conversation:
         ):
             free = next((i for i in range(len(self._workers)) if i not in self._bg_tasks or self._bg_tasks[i].done()), None)
             if free is not None:
-                self._journal.write("handoff", slot=free, preview=" ".join(text.split())[:80])
+                durable_id = ""
+                if self._durable is not None:
+                    try:
+                        rec = self._durable.start_run(text[:4000], kind="bg_handoff", metadata={"slot": free})
+                        durable_id = str((rec or {}).get("run_id") or "")
+                    except Exception:
+                        durable_id = ""
+                self._journal.write("handoff", slot=free, preview=" ".join(text.split())[:80], **({"durable_id": durable_id} if durable_id else {}))
                 await chat.send("On it — working on that in the background so you can keep messaging me meanwhile. I'll send it here as soon as it's ready.")
-                self._bg_tasks[free] = asyncio.create_task(self._bg_work(free, text, chat, None))
+                self._bg_tasks[free] = asyncio.create_task(self._bg_work(free, text, chat, None, durable_id=durable_id))
                 return
 
         # The program is waiting for the owner at a site they were sent a link to (browser.py). Whatever they type next
@@ -504,9 +516,47 @@ class Conversation:
         """The jobs running in the background now, by the agent doing each."""
         return {i: t for i, t in self._bg_tasks.items() if not t.done()}
 
-    async def _bg_work(self, slot: int, text: str, chat: Chat, material: str | None) -> None:
+    def recover_interrupted_bg(self) -> list[dict[str, Any]]:
+        """Mark interrupted background handoffs from prior crashes and log them cleanly."""
+        if self._durable is None:
+            return []
+        interrupted: list[dict[str, Any]] = []
+        try:
+            runs = self._durable.incomplete_runs() or []
+        except Exception:
+            return []
+        for run in runs:
+            if str(run.get("kind") or "") != "bg_handoff" or str(run.get("status") or "") != "running":
+                continue
+            rid = str(run.get("run_id") or "")
+            if not rid:
+                continue
+            try:
+                self._durable.complete_run(rid, status="interrupted")
+            except Exception:
+                pass
+            item = {"run_id": rid, "prompt": str(run.get("prompt") or "")[:160]}
+            interrupted.append(item)
+            self._journal.write("bg_interrupted", run_id=rid, preview=item["prompt"][:80])
+        return interrupted
+
+    async def _bg_work(self, slot: int, text: str, chat: Chat, material: str | None, *, durable_id: str = "") -> None:
         """One job in the background on agent `slot`, then whichever were sent while all the agents were busy, in order."""
-        await self._safely(text, chat, None, material, bg=True, slot=slot)
+        bg_status = "done"
+        try:
+            await self._safely(text, chat, None, material, bg=True, slot=slot)
+        except asyncio.CancelledError:
+            bg_status = "stopped"
+            raise
+        except Exception:
+            bg_status = "error"
+            raise
+        finally:
+            if self._durable is not None and durable_id:
+                try:
+                    self._durable.complete_run(durable_id, status=bg_status)
+                except Exception:
+                    pass
         while self._bg_waiting:
             text, chat, material = self._bg_waiting.popleft()
             await self._safely(text, chat, None, material, bg=True, slot=slot)

@@ -213,6 +213,7 @@ class StatelessAgentRunner:
         verifier: Any = None,
         api_health: Any = None,
         knowledge: Any = None,
+        sandbox_warmer: Callable[[], Awaitable[Any]] | None = None,
         **_ignored: Any,
     ):
         self._s = settings
@@ -237,6 +238,8 @@ class StatelessAgentRunner:
         self._verifier = verifier
         self.api_health = api_health
         self._knowledge = knowledge
+        self._sandbox_warmer = sandbox_warmer
+        self._warm_tasks: set[asyncio.Task[Any]] = set()
         self._run_lock = asyncio.Lock()
 
         # AgentRunner-compatible public attributes
@@ -687,6 +690,18 @@ class StatelessAgentRunner:
 
         raw_prompt = prompt
         turn_domains = self._router.classify_domains(raw_prompt) if self._router is not None else IntentToolRouter().classify_domains(raw_prompt)
+        if self._sandbox_warmer is not None and (
+            any(d in ("code", "artifacts", "documents", "vc") for d in turn_domains)
+            or re.search(r"\b(pdf|deck|pptx|xlsx|excel|spreadsheet|python|chart|ic\s+pack|redline|memo)\b", raw_prompt, re.I)
+        ):
+            async def _safe_warm_sandbox() -> None:
+                try:
+                    await self._sandbox_warmer()
+                except Exception:
+                    pass
+            wt = asyncio.create_task(_safe_warm_sandbox())
+            self._warm_tasks.add(wt)
+            wt.add_done_callback(self._warm_tasks.discard)
         if preamble is not None:
             prompt = preamble(self._blank) + prompt
             self._blank = False

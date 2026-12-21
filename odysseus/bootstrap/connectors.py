@@ -348,10 +348,18 @@ async def build_connectors(
                 owner=str(settings.owner_id), internet=settings.computer_internet,
             )
             if settings.computer_internet:
-                offline_machine = E2B(settings.e2b_api_key, settings.sandbox_template)
+                offline_machine = E2B(
+                    settings.e2b_api_key, settings.sandbox_template,
+                    state_file=settings.data_dir / "offline_sandbox.json",
+                    owner=str(settings.owner_id),
+                )
                 me.closers.append(offline_machine.close)
         else:
-            machine = E2B(settings.e2b_api_key, settings.sandbox_template)
+            machine = E2B(
+                settings.e2b_api_key, settings.sandbox_template,
+                state_file=settings.data_dir / "offline_sandbox.json",
+                owner=str(settings.owner_id),
+            )
         me.closers.append(machine.close)
 
     if machine is not None:

@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 import json
 import re
 import secrets
+import time
 from typing import Any, Awaitable, Callable
 
 from ..journal import Journal
@@ -127,6 +128,8 @@ class ProactiveDaemon:
         self._tz = (tz or "").strip()
         self._now = now
         self._on_delivered = on_delivered
+        self._push_last_scan: float = 0.0
+        self.push_debounce_s: float = 15.0
         with self._db._lock:
             self._db._conn.executescript(PROACTIVE_SCHEMA_SQL)
             self._db._conn.commit()
@@ -577,6 +580,16 @@ class ProactiveDaemon:
         """Process one incoming EventBus push event immediately into a gated/deduped proactive offer."""
         etype = str(event.get("event_type") or "").strip().lower()
         payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+        if etype in ("mail_delta", "calendar_delta") and not any(
+            payload.get(k) for k in ("subject", "title", "snippet", "text")
+        ):
+            now_m = time.monotonic()
+            if self._push_last_scan > 0 and (now_m - self._push_last_scan) < self.push_debounce_s:
+                return {"debounced": True, "event_type": etype}
+            self._push_last_scan = now_m
+            self._journal.write("proactive_push_scan", event_type=etype, source=str(event.get("source") or ""))
+            scan_res = await self.scan_once(chat)
+            return {"triggered_scan": True, "event_type": etype, "result": scan_res}
         subject = str(payload.get("subject") or payload.get("title") or etype).strip()
         sender = str(payload.get("sender") or payload.get("from") or "").strip()
         category = "calendar_clash" if "clash" in etype or "calendar" in etype else "mail_urgent"

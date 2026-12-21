@@ -216,6 +216,21 @@ async def start_daemons(
             me.tasks.append(asyncio.create_task(proactive_daemon.run_forever(notify)))
     if not firm and getattr(eng, "nightly_evolution", None) is not None:
         me.tasks.append(asyncio.create_task(eng.nightly_evolution.run_forever(notify)))
+    if not firm and settings.google_push_topic and apps is not None:
+        raw_b = getattr(apps, "_b", None)
+        direct_g = getattr(raw_b, "_direct", raw_b)
+        if direct_g is not None and getattr(direct_g, "configured", False) and hasattr(direct_g, "_list_rows"):
+            from ..kernel.google.triggers import GooglePushRenewalDaemon
+            push_tok = str(getattr(eng.event_bus, "_secret", "") or "")
+            cal_url = f"{settings.public_url.rstrip('/')}/webhook/google-push" if settings.public_url else ""
+            push_renew = GooglePushRenewalDaemon(
+                direct_g,
+                journal,
+                gmail_topic=settings.google_push_topic,
+                calendar_webhook_url=cal_url,
+                channel_token=push_tok,
+            )
+            me.tasks.append(asyncio.create_task(push_renew.run_forever()))
 
     if eng.sourcing_engine is not None:
         conversation.sourcing = eng.sourcing_engine

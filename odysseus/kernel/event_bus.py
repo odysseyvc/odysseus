@@ -10,7 +10,9 @@ Turns proactive behavior from slow polling into instant event-driven reaction:
 from __future__ import annotations
 
 import asyncio
+import base64
 import hmac
+import json
 import re
 import time
 from typing import Any, Awaitable, Callable
@@ -181,16 +183,77 @@ class EventBus:
         async def google_push(request: web.Request) -> web.Response:
             token = (
                 request.headers.get("X-Odysseus-Push-Token", "")
+                or request.headers.get("X-Goog-Channel-Token", "")
                 or request.query.get("token", "")
             )
             if not self._authorized(token):
                 return web.json_response({"error": "unauthorized"}, status=401)
+
+            gcal_state = request.headers.get("X-Goog-Resource-State", "").strip().lower()
+            if gcal_state:
+                if gcal_state == "sync":
+                    return web.json_response({"ok": True, "sync": True})
+                channel_id = request.headers.get("X-Goog-Channel-ID", "")[:120]
+                resource_id = request.headers.get("X-Goog-Resource-ID", "")[:120]
+                msg_num = request.headers.get("X-Goog-Message-Number", "")[:40]
+                dkey = f"gcal:{channel_id}:{msg_num}" if (channel_id or msg_num) else ""
+                res = await self.emit(
+                    "gcal_push",
+                    "calendar_delta",
+                    {
+                        "resource_state": gcal_state,
+                        "channel_id": channel_id,
+                        "resource_id": resource_id,
+                        "message_number": msg_num,
+                    },
+                    dedup_key=dkey,
+                    dispatch_now=True,
+                )
+                return web.json_response({"ok": True, **res})
+
             try:
                 data = await request.json()
             except Exception:
                 return web.json_response({"error": "invalid_json"}, status=400)
             if not isinstance(data, dict):
                 return web.json_response({"error": "invalid_payload"}, status=400)
+
+            msg = data.get("message")
+            if isinstance(msg, dict) and "data" in msg:
+                raw_b64 = str(msg.get("data") or "").strip()
+                inner: dict[str, Any] = {}
+                if raw_b64:
+                    padded = raw_b64 + "=" * (-len(raw_b64) % 4)
+                    try:
+                        decoded = base64.urlsafe_b64decode(padded.encode("ascii"))
+                        parsed = json.loads(decoded.decode("utf-8"))
+                        if isinstance(parsed, dict):
+                            inner = parsed
+                    except Exception:
+                        try:
+                            decoded = base64.b64decode(padded.encode("ascii"))
+                            parsed = json.loads(decoded.decode("utf-8"))
+                            if isinstance(parsed, dict):
+                                inner = parsed
+                        except Exception:
+                            inner = {}
+                email = str(inner.get("emailAddress") or "")[:160]
+                history_id = str(inner.get("historyId") or "")[:80]
+                msg_id = str(msg.get("messageId") or msg.get("message_id") or "")[:80]
+                dkey = f"gmail:{email}:{history_id or msg_id}" if (email or history_id or msg_id) else ""
+                res = await self.emit(
+                    "gmail_push",
+                    "mail_delta",
+                    {
+                        "emailAddress": email,
+                        "historyId": history_id,
+                        "messageId": msg_id,
+                        "subscription": str(data.get("subscription") or "")[:160],
+                    },
+                    dedup_key=dkey,
+                    dispatch_now=True,
+                )
+                return web.json_response({"ok": True, **res})
 
             source = str(data.get("source") or "google_push")[:40]
             etype = str(data.get("event_type") or "mail_delta")[:60]

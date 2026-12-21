@@ -1,6 +1,7 @@
 """Native polling trigger backend for `Watcher` using Gmail History API & Calendar updatedMin."""
 from __future__ import annotations
 
+import asyncio
 import secrets
 import threading
 from datetime import datetime, timezone
@@ -242,3 +243,61 @@ class DirectGoogleTriggers:
                 "expiration": str((resp or {}).get("expiration") or ""),
             })
         return results
+
+
+class GooglePushRenewalDaemon:
+    """Periodically registers/renews Gmail Pub/Sub and Calendar webhook push watches."""
+
+    def __init__(
+        self,
+        direct: DirectGoogleBackend,
+        journal: Journal,
+        *,
+        gmail_topic: str = "",
+        calendar_webhook_url: str = "",
+        channel_token: str = "",
+        renew_interval_s: int = 86400,
+    ):
+        self._triggers = DirectGoogleTriggers(direct, journal)
+        self._journal = journal
+        self._gmail_topic = str(gmail_topic or "").strip()
+        self._calendar_webhook_url = str(calendar_webhook_url or "").strip()
+        self._channel_token = str(channel_token or "").strip()
+        self._interval_s = max(60, int(renew_interval_s or 86400))
+
+    async def renew_once(self) -> dict[str, Any]:
+        gmail_res: list[dict[str, Any]] = []
+        cal_res: list[dict[str, Any]] = []
+        errors: list[str] = []
+        if self._gmail_topic:
+            try:
+                gmail_res = await asyncio.to_thread(self._triggers.register_gmail_watch, self._gmail_topic)
+            except Exception as e:
+                errors.append(f"gmail:{type(e).__name__}")
+        if self._calendar_webhook_url and self._channel_token:
+            try:
+                cal_res = await asyncio.to_thread(
+                    self._triggers.register_calendar_watch,
+                    self._calendar_webhook_url,
+                    self._channel_token,
+                )
+            except Exception as e:
+                errors.append(f"calendar:{type(e).__name__}")
+        self._journal.write(
+            "google_push_renew",
+            gmail=len(gmail_res),
+            calendar=len(cal_res),
+            errors=errors,
+        )
+        return {"gmail": gmail_res, "calendar": cal_res, "errors": errors}
+
+    async def run_forever(self) -> None:
+        await asyncio.sleep(min(10, self._interval_s))
+        while True:
+            try:
+                await self.renew_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                self._journal.write("error", where="google_push_renew", error=type(e).__name__)
+            await asyncio.sleep(self._interval_s)
