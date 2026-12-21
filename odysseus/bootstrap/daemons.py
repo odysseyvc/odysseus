@@ -237,6 +237,10 @@ async def start_daemons(
         if re.fullmatch(r"\d\d:\d\d", settings.sourcing_at):
             me.tasks.append(asyncio.create_task(eng.sourcing_engine.run_forever(notify)))
     if getattr(eng, "founder_graph", None) is not None:
+        if eng.event_bus is not None and hasattr(eng.founder_graph, "handle_push_event"):
+            eng.event_bus.subscribe(eng.founder_graph.handle_push_event)
+            if hasattr(eng.event_bus, "subscribe_silent"):
+                eng.event_bus.subscribe_silent(eng.founder_graph.handle_push_event)
         me.tasks.append(asyncio.create_task(eng.founder_graph.run_forever(notify)))
     if getattr(eng, "stealth_radar", None) is not None:
         me.tasks.append(asyncio.create_task(eng.stealth_radar.run_forever(notify)))

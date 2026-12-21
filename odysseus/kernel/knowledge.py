@@ -245,22 +245,32 @@ class KnowledgeGraph:
         return None
 
     def distill_candidate(self, intent: str, tools_used: list[str], outcome: str) -> dict[str, Any] | None:
-        """Synthesize a clean, secret-checked SKILL.md candidate ready for 1-tap owner approval."""
+        """Synthesize a structured, secret-checked SKILL.md candidate ready for 1-tap owner approval."""
+        clean_tools = [str(t).strip() for t in (tools_used or []) if str(t).strip()][:12]
         slug_base = "-".join(_norm(intent).lower().split()[:4])
         name = "".join(c if c.isalnum() or c == "-" else "-" for c in slug_base).strip("-") or "workflow-skill"
         desc = f"Automated multi-step workflow distilled from repeated successful runs: {_norm(intent)[:180]}."
-        steps = "\n".join(f"{i}. Execute `{t}` cleanly and verify its output before proceeding." for i, t in enumerate(tools_used, start=1))
+        sig = " -> ".join(clean_tools)
+        steps = "\n".join(
+            f"{i}. Execute `{t}` cleanly and verify its post-condition/output before proceeding."
+            for i, t in enumerate(clean_tools, start=1)
+        )
+        batch_hint = ""
+        if any(t in ("run_code", "render_pdf", "build_deck", "edit_artifact") for t in clean_tools):
+            batch_hint = "\n\nCode Mode tip: batch intermediate parsing/filtering in one sandbox script and return only the distilled summary or final artifact."
         body = (
-            f"Distilled procedure for: {_norm(intent)}\n\n"
+            f"Distilled procedure for: {_norm(intent)}\n"
+            f"Pipeline: `{sig}`\n\n"
             f"Steps:\n{steps}\n\n"
-            f"Expected outcome: {_norm(outcome)}\n"
+            f"Expected outcome: {_norm(outcome)}"
+            f"{batch_hint}\n"
             "Always respect approval gates and verify details with the owner if anything is ambiguous."
         )
         try:
             sname, sdesc, sbody = check_skill(name, desc, body)
         except SkillError:
             return None
-        return {"name": sname, "description": sdesc, "body": sbody, "tools": list(tools_used)}
+        return {"name": sname, "description": sdesc, "body": sbody, "tools": clean_tools}
 
     def register_into(self, registry: CapabilityRegistry, tainted_fn: Callable[[str], list[str]] | None = None) -> None:
         tcheck = tainted_fn or (lambda _txt: [])

@@ -24,6 +24,7 @@ import json
 import math
 import re
 import secrets
+import time
 from typing import Any, Awaitable, Callable
 
 from .brief import PUBLIC_MAIL, _domain, _local
@@ -1260,33 +1261,73 @@ class FounderIntelligenceGraph:
         }
 
     async def ingest_ambient_sources(self, *, days: int = 2) -> dict[str, int]:
-        """Passively ingest founder/intro senders from recent Gmail & ended Calendar meetings."""
+        """Passively ingest founder/intro senders from ALL connected Gmail accounts & Calendar meetings."""
         if self._apps is None:
             return {"candidates": 0, "created": 0, "interactions": 0}
-        try:
-            mine = (await self._apps.my_address()).strip().lower()
-        except Exception:
-            mine = ""
+        d = max(1, min(7, int(days)))
         now_dt = self._now()
-        since = now_dt - timedelta(days=max(1, min(7, int(days))))
+        since = now_dt - timedelta(days=d)
+        my_emails: set[str] = set()
         mails: list[dict[str, Any]] = []
+        query = f"newer_than:{d}d in:inbox -from:me"
+
+        if hasattr(self._apps, "for_each_account"):
+            async def _sweep_gmail(_acct: dict[str, str]) -> dict[str, Any]:
+                addr = ""
+                try:
+                    addr = (await self._apps.my_address() or "").strip().lower()
+                except Exception:
+                    addr = ""
+                rows: list[dict[str, Any]] = []
+                try:
+                    if hasattr(self._apps, "messages_for_code"):
+                        rows = await self._apps.messages_for_code(query, limit=25, verbose=False) or []
+                    else:
+                        rows = await self._apps.messages(query, 25) or []
+                except Exception:
+                    rows = []
+                return {"addr": addr, "rows": rows}
+
+            try:
+                per_acct = await self._apps.for_each_account("gmail", _sweep_gmail)
+            except Exception:
+                per_acct = []
+            for entry in per_acct or ():
+                if isinstance(entry, dict):
+                    if entry.get("addr"):
+                        my_emails.add(str(entry["addr"]).lower())
+                    mails.extend([r for r in (entry.get("rows") or ()) if isinstance(r, dict)])
+        if not mails and not my_emails:
+            try:
+                mine = (await self._apps.my_address()).strip().lower()
+                if mine:
+                    my_emails.add(mine)
+            except Exception:
+                pass
+            try:
+                if hasattr(self._apps, "messages_for_code"):
+                    mails = await self._apps.messages_for_code(query, limit=25, verbose=False) or []
+                else:
+                    mails = await self._apps.messages(query, 40) or []
+            except Exception:
+                mails = []
+
         events: list[dict[str, Any]] = []
         try:
-            mails = await self._apps.messages(f"newer_than:{max(1, int(days))}d in:inbox -from:me", 40) or []
-        except Exception:
-            mails = []
-        try:
             if hasattr(self._apps, "events_snapshot"):
-                events = await self._apps.events_snapshot(now_dt, back_days=max(1, int(days)), ahead_days=2) or []
+                events = await self._apps.events_snapshot(now_dt, back_days=d, ahead_days=2) or []
             else:
                 events = await self._apps.events_between(since, now_dt) or []
         except Exception:
             events = []
 
-        cands = extract_ambient_mail_candidates(mails, my_email=mine) + extract_ambient_calendar_candidates(events, my_email=mine)
+        cands = (
+            extract_ambient_mail_candidates(mails, my_emails=my_emails)
+            + extract_ambient_calendar_candidates(events, my_emails=my_emails)
+        )
         created = 0
         interactions = 0
-        for c in cands[:30]:
+        for c in cands[:40]:
             try:
                 res = await self.capture_async(c, auto_enrich=False)
                 if res.get("created"):
@@ -1295,8 +1336,21 @@ class FounderIntelligenceGraph:
                     interactions += 1
             except Exception:
                 continue
-        self._journal.write("founder_graph", action="ambient_ingest", candidates=len(cands), created=created, interactions=interactions)
+        self._journal.write("founder_graph", action="ambient_ingest", accounts=len(my_emails), candidates=len(cands), created=created, interactions=interactions)
         return {"candidates": len(cands), "created": created, "interactions": interactions}
+
+    async def handle_push_event(self, event: dict[str, Any]) -> dict[str, Any] | None:
+        """Debounced real-time ambient ingestion triggered by EventBus Gmail/Calendar push deltas."""
+        etype = str(event.get("event_type") or "").strip().lower()
+        if etype not in ("mail_delta", "calendar_delta", "mail_urgent", "calendar_change"):
+            return None
+        now_m = time.monotonic()
+        last = float(getattr(self, "_push_ingest_last", 0.0) or 0.0)
+        deb = float(getattr(self, "push_ingest_debounce_s", 600.0) or 600.0)
+        if last > 0 and (now_m - last) < deb:
+            return {"debounced": True, "event_type": etype}
+        self._push_ingest_last = now_m
+        return await self.ingest_ambient_sources(days=1)
 
     async def check_deltas(self, notify_fn: Callable[[str], Awaitable[None]] | None = None) -> list[str]:
         """Surface due revisit reminders & anti-portfolio breakout deltas without spamming."""

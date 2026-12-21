@@ -35,6 +35,7 @@ from urllib.parse import urlparse
 from .. import net_safety
 from ..gate import ALLOW, ASK
 from ..journal import Journal
+from ..storage import atomic_write_json
 from ..taint import Taint
 from .registry import CHANGE, REACH, READ, CapabilityRegistry, CapabilitySpec
 
@@ -600,6 +601,131 @@ class NativeBrowserEngine:
         self._idle_ttl_s = float(idle_ttl_s)
         self._clock = clock
         self._active: dict[str, dict[str, Any]] = {}
+        self._procedures_file = self._profiles_root / "procedures.json"
+        self._recording: dict[str, list[dict[str, Any]]] = {}
+
+    def _load_procedures(self) -> dict[str, dict[str, Any]]:
+        try:
+            raw = json.loads(self._procedures_file.read_text(encoding="utf-8"))
+            return raw if isinstance(raw, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _save_procedures(self, data: dict[str, dict[str, Any]]) -> None:
+        self._profiles_root.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(self._procedures_file, data)
+
+    @staticmethod
+    def _scrub_proc_value(val: str) -> str:
+        from ..apps import hide_secrets
+        return hide_secrets(str(val or ""))[:400]
+
+    @staticmethod
+    def _apply_params(template: str, params: dict[str, Any] | None) -> str:
+        out = str(template or "")
+        for k, v in (params or {}).items():
+            key = str(k or "").strip()
+            if key:
+                out = out.replace("{" + key + "}", str(v))
+        return out
+
+    def record_procedure(
+        self,
+        session_id: str,
+        mode: str = "start",
+        name: str = "",
+        description: str = "",
+        params: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Start, cancel, or save a Teach-a-Task reusable browser procedure."""
+        sid = str(session_id or "").strip()
+        op = str(mode or "start").strip().lower()
+        if op == "start":
+            meta = self._active.get(sid)
+            if meta is None:
+                return _err(f"No open browser session `{sid}`.")
+            self._recording[sid] = [{"action": "open", "url": str(meta.get("url") or "")}]
+            return _ok(f"Recording browser procedure on session `{sid}`. Perform your steps, then call `web_procedure_record` with mode='save' and a name.")
+        if op == "cancel":
+            dropped = self._recording.pop(sid, None)
+            return _ok(f"Cancelled recording on `{sid}`." if dropped is not None else f"No active recording on `{sid}`.")
+        if op == "save":
+            steps = self._recording.get(sid)
+            if not steps:
+                return _err(f"No recorded steps on session `{sid}`. Call mode='start' first.")
+            slug = re.sub(r"[^a-z0-9_-]+", "-", str(name or "").strip().lower()).strip("-")[:48]
+            if not slug:
+                return _err("Procedure name must contain letters or digits.")
+            clean_params = [str(p).strip()[:32] for p in (params or ()) if str(p).strip()][:12]
+            data = self._load_procedures()
+            data[slug] = {
+                "name": slug,
+                "description": self._scrub_proc_value(description)[:200],
+                "params": clean_params,
+                "steps": steps[:30],
+                "updated_at": round(time.time(), 3),
+            }
+            self._save_procedures(data)
+            self._recording.pop(sid, None)
+            self._journal.write("browser_procedure", action="save", name=slug, steps=len(steps[:30]))
+            return _ok(f"Saved browser procedure `{slug}` with {len(steps[:30])} step(s)" + (f" (params: {', '.join(clean_params)})." if clean_params else "."))
+        return _err("mode must be 'start', 'save', or 'cancel'.")
+
+    def list_procedures(self) -> dict[str, Any]:
+        """List saved Teach-a-Task browser procedures."""
+        data = self._load_procedures()
+        if not data:
+            return _ok("No saved browser procedures yet.")
+        lines = []
+        for slug, proc in sorted(data.items()):
+            ps = proc.get("params") or []
+            pnote = f" params={ps}" if ps else ""
+            desc = str(proc.get("description") or "").strip()
+            lines.append(f"- `{slug}` ({len(proc.get('steps') or [])} steps{pnote})" + (f": {desc}" if desc else ""))
+        return _ok("Saved browser procedures:\n" + "\n".join(lines))
+
+    async def replay_procedure(
+        self,
+        name: str,
+        profile: str = DEFAULT_PROFILE,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Replay a saved browser procedure with parameter substitution, pausing immediately on human/checkout gates."""
+        slug = re.sub(r"[^a-z0-9_-]+", "-", str(name or "").strip().lower()).strip("-")[:48]
+        proc = self._load_procedures().get(slug)
+        if not proc:
+            return _err(f"Unknown browser procedure `{name}`.")
+        steps = list(proc.get("steps") or [])
+        if not steps:
+            return _err(f"Procedure `{slug}` has no steps.")
+        sid = ""
+        completed = 0
+        last_res: dict[str, Any] = _ok(f"Procedure `{slug}` finished.")
+        for step in steps:
+            act_name = str(step.get("action") or "").strip().lower()
+            if act_name == "open":
+                url = self._apply_params(str(step.get("url") or ""), params)
+                last_res = await self.open(url, profile=profile)
+                if last_res.get("is_error"):
+                    return _err(f"Procedure `{slug}` stopped at step {completed + 1}/{len(steps)} (open): {last_res['content'][0]['text']}")
+                m_sid = re.search(r"session\s+`(web_[a-f0-9]+)`|session:\s*(web_[a-f0-9]+)", str(last_res["content"][0]["text"]), re.I)
+                sid = (m_sid.group(1) or m_sid.group(2)) if m_sid else (list(self._active.keys())[-1] if self._active else "")
+                completed += 1
+            else:
+                if not sid or sid not in self._active:
+                    return _err(f"Procedure `{slug}` lost its browser session at step {completed + 1}/{len(steps)}.")
+                target = self._apply_params(str(step.get("target") or ""), params)
+                value = self._apply_params(str(step.get("value") or ""), params)
+                last_res = await self.act(sid, act_name, target, value)
+                if last_res.get("is_error"):
+                    return _err(f"Procedure `{slug}` stopped at step {completed + 1}/{len(steps)} ({act_name}): {last_res['content'][0]['text']}")
+                completed += 1
+            txt = str(last_res["content"][0]["text"])
+            if "human verification" in txt.lower() or "checkout" in txt.lower() or "takeover" in txt.lower():
+                self._journal.write("browser_procedure", action="replay_paused", name=slug, completed=completed, total=len(steps))
+                return _ok(f"Procedure `{slug}` paused at step {completed}/{len(steps)} on session `{sid}` for human action.\n\n{txt}")
+        self._journal.write("browser_procedure", action="replay_done", name=slug, completed=completed, total=len(steps))
+        return _ok(f"Procedure `{slug}` completed {completed}/{len(steps)} step(s) on session `{sid}`.\n\n{last_res['content'][0]['text']}")
 
     async def _evict_idle(self) -> None:
         if self._idle_ttl_s <= 0:
@@ -908,6 +1034,16 @@ class NativeBrowserEngine:
         meta["title"] = snap.title
         meta["elements"] = list(snap.elements)
         meta["last_used"] = self._clock()
+        if sid in self._recording and action.lower() != "vault_autofill":
+            safe_val = ""
+            if value and not re.search(r"(password|passwd|secret|otp|cvv|card)", f"{target} {self._target_label(sid, target)}", re.I):
+                safe_val = self._scrub_proc_value(value)
+            self._recording[sid].append({
+                "action": str(action).lower(),
+                "target": self._scrub_proc_value(target),
+                "value": safe_val,
+                "url": str(snap.url or "")[:240],
+            })
         self._journal.write(
             "browser_engine",
             action=f"act:{action}",
@@ -1168,6 +1304,61 @@ class NativeBrowserEngine:
             risk=CHANGE,
             decide=ALLOW,
             describe=lambda a: f"Close browser session {a.get('session_id', '')}?",
+        ))
+        registry.register(CapabilitySpec(
+            name="web_procedure_record",
+            description="Record, save, or cancel a reusable Teach-a-Task browser procedure on an open session (passwords are never stored).",
+            schema={
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string"},
+                    "mode": {"type": "string", "enum": ["start", "save", "cancel"]},
+                    "name": {"type": "string", "description": "Slug name when mode='save'."},
+                    "description": {"type": "string"},
+                    "params": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["session_id", "mode"],
+            },
+            handler=lambda a: asyncio.sleep(0, result=self.record_procedure(
+                a.get("session_id", ""),
+                str(a.get("mode") or "start"),
+                str(a.get("name") or ""),
+                str(a.get("description") or ""),
+                a.get("params") if isinstance(a.get("params"), list) else None,
+            )),
+            risk=CHANGE,
+            decide=ALLOW,
+            describe=lambda a: f"Browser procedure record ({a.get('mode')}) on `{a.get('session_id')}`",
+        ))
+        registry.register(CapabilitySpec(
+            name="web_procedure_list",
+            description="List saved Teach-a-Task browser procedures and their parameters.",
+            schema={"type": "object", "properties": {}},
+            handler=lambda _a: asyncio.sleep(0, result=self.list_procedures()),
+            risk=READ,
+        ))
+        registry.register(CapabilitySpec(
+            name="web_procedure_replay",
+            description="Replay a saved Teach-a-Task browser procedure with optional parameter substitution; pauses immediately on 2FA/CAPTCHA/checkout.",
+            schema={
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "profile": {"type": "string"},
+                    "params": {"type": "object"},
+                },
+                "required": ["name"],
+            },
+            handler=lambda a: self.replay_procedure(
+                a.get("name", ""),
+                str(a.get("profile") or DEFAULT_PROFILE),
+                a.get("params") if isinstance(a.get("params"), dict) else None,
+            ),
+            risk=REACH,
+            floor=True,
+            never_cover=True,
+            decide=ASK,
+            describe=lambda a: f"Replay saved browser procedure `{a.get('name', '')}` with params {json.dumps(a.get('params') or {})[:160]}?",
         ))
         if self._vault is not None:
             registry.register(CapabilitySpec(

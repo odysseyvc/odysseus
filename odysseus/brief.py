@@ -245,14 +245,22 @@ class Briefer:
         """Look up external meeting guests in FounderIntelligenceGraph and StealthRadarEngine synchronously."""
         lines: list[str] = []
         radar_by_name: dict[str, dict[str, Any]] = {}
+        radar_by_company: dict[str, dict[str, Any]] = {}
+        radar_by_domain: dict[str, dict[str, Any]] = {}
         if self._stealth_radar is not None and hasattr(self._stealth_radar, "feed"):
             try:
-                radar_by_name = {
-                    str(c.get("person_name") or "").lower(): c
-                    for c in self._stealth_radar.feed(min_score=35, limit=30)
-                }
+                for c in self._stealth_radar.feed(min_score=35, limit=50):
+                    pn = str(c.get("person_name") or "").strip().lower()
+                    cn = str(c.get("company") or c.get("company_name") or "").strip().lower()
+                    dm = str(c.get("domain") or "").strip().lower()
+                    if pn:
+                        radar_by_name[pn] = c
+                    if cn:
+                        radar_by_company[cn] = c
+                    if dm:
+                        radar_by_domain[dm] = c
             except Exception:
-                radar_by_name = {}
+                pass
         for g in guests:
             email = str(g.get("email") or "").strip()
             name = str(g.get("name") or "").strip()
@@ -269,17 +277,27 @@ class Briefer:
                     if hist is not None:
                         break
             parts: list[str] = []
+            comp_key = ""
             if hist is not None:
                 ent = hist.get("entity") or {}
                 comp = ent.get("current_company") or dom or "unknown"
+                comp_key = str(ent.get("current_company") or "").strip().lower()
                 parts.append(f"status={ent.get('status')}, rel={ent.get('relationship_score')}, company={comp}")
+                ped = int(ent.get("pedigree_score") or 0)
+                mom = int(ent.get("momentum_score") or 0)
+                if ped > 0 or mom > 0:
+                    parts.append(f"scores=ped:{ped}/mom:{mom}")
                 if ent.get("warmest_path"):
                     parts.append(f"path: {ent['warmest_path']}")
                 if ent.get("revisit_at"):
                     parts.append(f"revisit: {ent['revisit_at']}")
                 for inter in (hist.get("interactions") or [])[:2]:
                     parts.append(f"[{str(inter.get('happened_at') or '')[:10]} {inter.get('verdict')}] {str(inter.get('summary') or '')[:120]}")
-            st = radar_by_name.get(name.lower()) if name else None
+            st = (
+                (radar_by_name.get(name.lower()) if name else None)
+                or (radar_by_domain.get(dom.lower()) if dom and dom not in PUBLIC_MAIL else None)
+                or (radar_by_company.get(comp_key) if comp_key else None)
+            )
             if st is not None:
                 parts.append(f"stealth_score={st.get('stealth_score')}/100 ({st.get('stage')}: {', '.join(st.get('signal_types') or ())})")
             if parts:

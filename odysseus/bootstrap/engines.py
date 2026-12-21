@@ -109,9 +109,27 @@ def build_engines(
         wa = web_app_box.get("web")
         if wa is not None:
             await wa.chat().takeover(sid, url, reason, png, live_view_url=live_view_url)
+        target_chat = conn.files_go_to()
+        if png and target_chat is not None:
+            try:
+                entry = conn.shelf.add(png, f"takeover_{sid}.png", "image/png", len(png), source="browser_takeover", origin=url[:120])
+                if entry is not None:
+                    await deliver(conn.shelf, entry, target_chat)
+            except Exception as e:
+                journal.write("error", where="browser_takeover.deliver", error=type(e).__name__)
+        live_line = f"\nLive takeover link: {live_view_url}" if live_view_url else ""
+        msg = (
+            f"Browser session `{sid}` needs you ({reason}) on {url}.{live_line}\n\n"
+            'Finish the verification step directly, then reply "done" so I can continue.'
+        )
+        if target_chat is not None:
+            try:
+                await target_chat.send(msg)
+                return
+            except Exception as e:
+                journal.write("error", where="browser_takeover.send", error=type(e).__name__)
         if me.notify is not None:
-            live_line = f"\nLive session: {live_view_url}" if live_view_url else ""
-            await me.notify.send(f"Browser session `{sid}` paused for human verification ({reason}) on {url}.{live_line}")
+            await me.notify.send(msg)
 
     async def _on_checkout_handoff(payload: dict[str, Any], png: bytes) -> None:
         wa = web_app_box.get("web")

@@ -319,6 +319,27 @@ def format_journal_scorecard(report: dict[str, Any], days: int = 7) -> str:
     return "\n".join(lines)
 
 
+def format_scorecard_markdown(
+    report: dict[str, Any],
+    *,
+    days: int = 7,
+    extras: dict[str, Any] | None = None,
+) -> str:
+    """Format a live journal scorecard plus optional compounding-loop counts for WhatsApp/Telegram."""
+    body = format_journal_scorecard(report, days=days)
+    if extras:
+        parts = []
+        if extras.get("trajectories") is not None:
+            parts.append(f"**{int(extras['trajectories'])}** trajectories")
+        if extras.get("verified_candidates") is not None:
+            parts.append(f"**{int(extras['verified_candidates'])}** verified upgrades")
+        if extras.get("founders") is not None:
+            parts.append(f"**{int(extras['founders'])}** founders")
+        if parts:
+            body += "\n- Compounding loop: " + " | ".join(parts)
+    return body
+
+
 def generate_regression_stubs(report: dict[str, Any]) -> str:
     """Generate clean, non-secret pytest regression test skeletons from observed journal failures."""
     cases = report.get("failure_cases") or []

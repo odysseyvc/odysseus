@@ -361,6 +361,33 @@ async def dispatch_command(conv: Any, text: str, command: str, chat: Any) -> boo
         else:
             await chat.send(conv.api_health.format_status(include_healthy=True))
         return True
+    if command == "/scorecard" or command.startswith("/scorecard "):
+        from .kernel.scorecard import compute_journal_scorecard, format_scorecard_markdown
+        conv._journal.write("command", name="/scorecard")
+        arg = text[len("/scorecard"):].strip()
+        try:
+            days = max(1, min(30, int(arg))) if arg else 7
+        except ValueError:
+            days = 7
+        records = conv._journal.read_tail(4000) if hasattr(conv._journal, "read_tail") else conv._journal.read()
+        sc = compute_journal_scorecard(records, days=days)
+        extras: dict[str, Any] = {}
+        db_obj = getattr(conv._runner, "_db", None)
+        if db_obj is not None and hasattr(db_obj, "_read_conn"):
+            try:
+                with db_obj._read_conn() as conn:
+                    tbls = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                    tid = str(getattr(conv._runner, "_tenant_id", getattr(conv._s, "owner_id", "")))
+                    if "skill_trajectories" in tbls:
+                        extras["trajectories"] = conn.execute("SELECT COUNT(*) FROM skill_trajectories WHERE tenant_id = ?", (tid,)).fetchone()[0]
+                    if "upgrade_candidates" in tbls:
+                        extras["verified_candidates"] = conn.execute("SELECT COUNT(*) FROM upgrade_candidates WHERE tenant_id = ? AND status = 'verified'", (tid,)).fetchone()[0]
+                    if "founder_entities" in tbls:
+                        extras["founders"] = conn.execute("SELECT COUNT(*) FROM founder_entities WHERE tenant_id = ? AND merged_into = ''", (tid,)).fetchone()[0]
+            except Exception:
+                pass
+        await chat.send(format_scorecard_markdown(sc, days=days, extras=extras))
+        return True
     if command == "/sweep":
         if conv.onboarding is None:
             await chat.send("Life Sweep is not set up here yet.")
