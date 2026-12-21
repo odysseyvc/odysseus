@@ -820,6 +820,54 @@ class Apps:
         once, when it was set up). Never repeated on failure, like every write."""
         await self._call("mail_send_by_code", "GMAIL_SEND_EMAIL", {"recipient_email": to, "subject": subject, "body": body, "is_html": False})
 
+    async def draft_for_code(
+        self,
+        to: str | list[str],
+        subject: str,
+        body: str,
+        *,
+        thread_id: str = "",
+        cc: list[str] | None = None,
+        account: str = "",
+    ) -> dict[str, Any]:
+        """Save a Gmail draft from code (never sends externally) and record it for Draft-vs-Sent voice learning."""
+        to_list = _emails(to)
+        cc_list = _emails(cc)
+        clean_body = str(body or "").strip()
+        clean_tid = str(thread_id or "").strip()
+        if not clean_body:
+            raise AppError("A draft needs a body.")
+        if not to_list and not clean_tid:
+            raise AppError("A draft needs a recipient in `to`, or the `thread_id` it replies to.")
+        args: dict[str, Any] = {"subject": str(subject or ""), "body": clean_body, "is_html": False}
+        if to_list:
+            args["recipient_email"] = to_list[0]
+        if to_list[1:]:
+            args["extra_recipients"] = to_list[1:]
+        if cc_list:
+            args["cc"] = cc_list
+        if clean_tid:
+            args["thread_id"] = clean_tid
+        acct = str(account or "").strip()
+        tok = _ACCOUNT.set(acct) if acct else None
+        try:
+            await self._call("mail_draft_by_code", "GMAIL_CREATE_EMAIL_DRAFT", args)
+        finally:
+            if tok is not None:
+                _ACCOUNT.reset(tok)
+        if callable(self.on_draft_saved):
+            try:
+                self.on_draft_saved({
+                    "to": list(to_list),
+                    "subject": str(subject or ""),
+                    "body": clean_body,
+                    "thread_id": clean_tid,
+                    "account": acct or str(_ACCOUNT.get() or ""),
+                })
+            except Exception:
+                pass
+        return {"ok": True, "to": to_list, "subject": str(subject or ""), "thread_id": clean_tid, "account": acct}
+
     async def busy_between(self, start: datetime, end: datetime) -> list[tuple[datetime, datetime]]:
         """When the owner is busy in a stretch of time, and nothing else: the calendar service's own free/busy answer,
         which carries no title, guest or place. For code (peers.py: a colleague's assistant asking for common free times)."""

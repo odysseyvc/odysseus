@@ -94,6 +94,8 @@ async def assemble_assistant(
             a2a=eng.a2a_hub, places=eng.places_engine, sourcing=eng.sourcing_engine, founder_graph=eng.founder_graph,
             stealth_radar=eng.stealth_radar, ic_pack=eng.ic_pack, partner_digest=eng.partner_digest, reflexion=eng.reflexion_store,
             clarify_broker=eng.clarify_broker, workspace=eng.workspace, artifacts=eng.artifact_studio,
+            shadow_twin=eng.shadow_twin, skill_compiler=eng.skill_compiler, debate_engine=eng.debate_engine,
+            microapps=eng.microapps, capture_fanout=eng.capture_fanout, counterfactual=eng.counterfactual,
             group_firewall=(group_firewall, settings.owner_id) if (firm and group_firewall is not None) else None,
             fast_search=fast_search, api_health=conn.api_health,
             pack_bundles=conn.pack_bundles,

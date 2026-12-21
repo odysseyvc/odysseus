@@ -50,6 +50,12 @@ class EnginesBundle:
     vault: Any = None
     artifact_studio: Any = None
     nightly_evolution: Any = None
+    shadow_twin: Any = None
+    skill_compiler: Any = None
+    debate_engine: Any = None
+    microapps: Any = None
+    capture_fanout: Any = None
+    counterfactual: Any = None
     instructions_extra: str = ""
 
 
@@ -339,7 +345,15 @@ def build_engines(
     eng.instructions_extra += "\n\n" + bnd_mod.PROMPT
 
     if host:
-        eng.a2a_hub = a2a_mod.A2AHub(settings.data_dir / "a2a_ed25519.pem", journal, public_url=settings.public_url)
+        eng.a2a_hub = a2a_mod.A2AHub(
+            settings.data_dir / "a2a_ed25519.pem",
+            journal,
+            public_url=settings.public_url,
+            db=unified_db,
+            tenant_id=str(settings.owner_id),
+            apps=conn.apps,
+            notify=(lambda text: me.notify.send(text) if me.notify is not None else asyncio.sleep(0)),
+        )
         if getattr(getattr(shared, "door", None), "listening", False):
             me.closers.append(eng.a2a_hub.attach(shared.door))
         eng.instructions_extra += "\n\n" + a2a_mod.PROMPT
@@ -440,9 +454,10 @@ def build_engines(
     )
     eng.clarify_broker = ClarifyBroker()
     from ..artifacts import ArtifactStudio
+    _send_file_cb = lambda entry: deliver(conn.shelf, entry, conn.files_go_to())
     eng.artifact_studio = ArtifactStudio(
         shelf=conn.shelf,
-        send_file=lambda entry: deliver(conn.shelf, entry, conn.files_go_to()),
+        send_file=_send_file_cb,
         journal=journal,
     )
     if conn.vc_on:
@@ -473,6 +488,68 @@ def build_engines(
             eng.phone_concierge._founder_graph = eng.founder_graph
         eng.instructions_extra += "\n\n" + ic_pack_mod.PROMPT + "\n\n" + partner_digest_mod.PROMPT
 
+    if eng.a2a_hub is not None and eng.founder_graph is not None:
+        eng.a2a_hub._founder_graph = eng.founder_graph
+
+    from ..kernel import capture_fanout as capture_fanout_mod
+    from ..kernel import counterfactual as counterfactual_mod
+    from ..kernel import debate as debate_mod
+    from ..kernel import microapps as microapps_mod
+    from ..kernel import shadow_twin as shadow_twin_mod
+    from ..kernel import skill_compiler as skill_compiler_mod
+
+    _notify_cb = lambda text: me.notify.send(text) if me.notify is not None else asyncio.sleep(0)
+    _canvas_cb = (lambda title, html: web_app_box["web"].chat().canvas(title, html)) if (host and settings.web_token) else None
+    _fast_model = settings.fast_model or settings.background_model
+
+    eng.shadow_twin = shadow_twin_mod.ShadowTwinEngine(
+        unified_db, str(settings.owner_id), journal,
+        apps=conn.apps, founder_graph=eng.founder_graph,
+        second_call=shared.second_call, fast_model=_fast_model,
+        notify=_notify_cb, now=now,
+    )
+    eng.skill_compiler = skill_compiler_mod.SkillCompiler(
+        unified_db, str(settings.owner_id), journal,
+        toolsmith=eng.toolsmith, evolution=eng.evolution_engine,
+        knowledge=eng.knowledge_graph, second_call=shared.second_call,
+        fast_model=_fast_model,
+        runner=conn.code_runner.run_snippet if conn.code_runner is not None else None,
+        now=now,
+    )
+    eng.debate_engine = debate_mod.AdversarialDebateEngine(
+        unified_db, str(settings.owner_id), journal,
+        second_call=shared.second_call, model=settings.background_model,
+        founder_graph=eng.founder_graph, stealth_radar=eng.stealth_radar,
+        exa=getattr(shared, "exa", None), taint=conn.gate.taint, now=now,
+    )
+    eng.microapps = microapps_mod.LivingMicroAppEngine(
+        journal, shelf=conn.shelf, founder_graph=eng.founder_graph,
+        stealth_radar=eng.stealth_radar, debate_engine=eng.debate_engine,
+        canvas_sink=_canvas_cb,
+        send_file=_send_file_cb,
+        now=now,
+    )
+    eng.capture_fanout = capture_fanout_mod.MultimodalCaptureEngine(
+        journal, founder_graph=eng.founder_graph, knowledge=eng.knowledge_graph,
+        schedule=conn.schedule, apps=conn.apps, companion=eng.companion_bridge,
+        exa=getattr(shared, "exa", None), shelf=conn.shelf,
+        second_call=shared.second_call, fast_model=_fast_model,
+        taint=conn.gate.taint, now=now,
+    )
+    eng.counterfactual = counterfactual_mod.CounterfactualSpatialEngine(
+        unified_db, str(settings.owner_id), journal,
+        decisions=conn.decisions, founder_graph=eng.founder_graph,
+        stealth_radar=eng.stealth_radar, apps=conn.apps, now=now,
+    )
+    eng.instructions_extra += (
+        "\n\n" + shadow_twin_mod.PROMPT
+        + "\n\n" + skill_compiler_mod.PROMPT
+        + "\n\n" + debate_mod.PROMPT
+        + "\n\n" + microapps_mod.PROMPT
+        + "\n\n" + capture_fanout_mod.PROMPT
+        + "\n\n" + counterfactual_mod.PROMPT
+    )
+
     from ..kernel.nightly_evolution import NightlyEvolutionDaemon
     eng.nightly_evolution = NightlyEvolutionDaemon(
         unified_db, str(settings.owner_id), journal,
@@ -483,6 +560,7 @@ def build_engines(
         stealth_radar=eng.stealth_radar,
         founder_graph=eng.founder_graph,
         knowledge=eng.knowledge_graph,
+        skill_compiler=eng.skill_compiler,
         tz=settings.tz,
         now=now,
     )
@@ -495,12 +573,15 @@ def build_engines(
         goals=eng.goals, toolsmith=eng.toolsmith, models=eng.model_router, imagine=eng.studio,
         phone=eng.phone_concierge, finance=eng.finance_desk, companion=eng.companion_bridge,
         native_browser=eng.native_browser, swarm=eng.subagent_swarm, knowledge=eng.knowledge_graph,
-        canvas_sink=(lambda title, html: web_app_box["web"].chat().canvas(title, html)) if (host and settings.web_token) else None,
+        canvas_sink=_canvas_cb,
         bundles=eng.action_bundles, anticipation=eng.anticipation_engine, evolution=eng.evolution_engine,
         a2a=eng.a2a_hub, places=eng.places_engine, sourcing=eng.sourcing_engine, founder_graph=eng.founder_graph,
         stealth_radar=eng.stealth_radar, ic_pack=eng.ic_pack, partner_digest=eng.partner_digest,
         reflexion=eng.reflexion_store, clarify_broker=eng.clarify_broker, workspace=eng.workspace,
-        artifacts=eng.artifact_studio, tainted_fn=lambda text: _after_reading(conn.gate.taint, text),
+        artifacts=eng.artifact_studio, shadow_twin=eng.shadow_twin, skill_compiler=eng.skill_compiler,
+        debate_engine=eng.debate_engine, microapps=eng.microapps, capture_fanout=eng.capture_fanout,
+        counterfactual=eng.counterfactual,
+        tainted_fn=lambda text: _after_reading(conn.gate.taint, text),
     )
     reg_handlers = {spec.name: spec.handler for spec in sota_registry.all()}
 

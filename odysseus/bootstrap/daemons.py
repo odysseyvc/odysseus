@@ -242,6 +242,11 @@ async def start_daemons(
             if hasattr(eng.event_bus, "subscribe_silent"):
                 eng.event_bus.subscribe_silent(eng.founder_graph.handle_push_event)
         me.tasks.append(asyncio.create_task(eng.founder_graph.run_forever(notify)))
+    if not firm and getattr(eng, "shadow_twin", None) is not None and apps is not None and eng.event_bus is not None:
+        if hasattr(eng.event_bus, "subscribe_silent"):
+            eng.event_bus.subscribe_silent(eng.shadow_twin.handle_push_event)
+        else:
+            eng.event_bus.subscribe(eng.shadow_twin.handle_push_event)
     if getattr(eng, "stealth_radar", None) is not None:
         me.tasks.append(asyncio.create_task(eng.stealth_radar.run_forever(notify)))
     if getattr(eng, "partner_digest", None) is not None:

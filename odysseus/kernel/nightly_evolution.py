@@ -147,6 +147,7 @@ class NightlyEvolutionDaemon:
         stealth_radar: Any = None,
         founder_graph: Any = None,
         knowledge: Any = None,
+        skill_compiler: Any = None,
         tz: str = "",
         at: str = "02:00",
         now: Callable[[], datetime] = datetime.now,
@@ -161,6 +162,7 @@ class NightlyEvolutionDaemon:
         self._stealth_radar = stealth_radar
         self._founder_graph = founder_graph
         self._knowledge = knowledge
+        self._skill_compiler = skill_compiler
         self._tz = (tz or "").strip()
         self._at = at
         self._now = now
@@ -677,6 +679,12 @@ class NightlyEvolutionDaemon:
         draft_res = await self.diff_drafts_vs_sent(min_age_minutes=min_draft_age_minutes)
         promo_res = self.promote_reflexion_lessons()
         traj_res = self.promote_skill_trajectories()
+        compile_res: dict[str, Any] = {"eligible": 0, "compiled": 0, "rejected": 0}
+        if self._skill_compiler is not None and hasattr(self._skill_compiler, "compile_from_trajectories"):
+            try:
+                compile_res = await self._skill_compiler.compile_from_trajectories(min_runs=3, max_per_run=2)
+            except Exception as exc:
+                self._journal.write("error", where="nightly.skill_compiler", error=type(exc).__name__)
         proactive_res = self.recalibrate_proactive_attention()
         pruned = 0
         if self._anticipation is not None and hasattr(self._anticipation, "prune_old"):
@@ -699,6 +707,7 @@ class NightlyEvolutionDaemon:
             "drafts": draft_res,
             "reflexion": promo_res,
             "trajectories": traj_res,
+            "skill_compiler": compile_res,
             "proactive": proactive_res,
             "anticipation_pruned": pruned,
             "stealth": {"updated": stealth_res.get("updated", 0)},

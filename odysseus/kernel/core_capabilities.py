@@ -39,6 +39,12 @@ def build_sota_registry(
     clarify_broker: Any = None,
     workspace: Any = None,
     artifacts: Any = None,
+    shadow_twin: Any = None,
+    skill_compiler: Any = None,
+    debate_engine: Any = None,
+    microapps: Any = None,
+    capture_fanout: Any = None,
+    counterfactual: Any = None,
     group_firewall: tuple[Any, int] | None = None,
     tainted_fn: Any = None,
 ) -> CapabilityRegistry:
@@ -306,6 +312,24 @@ def build_sota_registry(
             schema=artifacts.SCHEMAS["inspect_artifact"][1], handler=ah["inspect_artifact"],
             risk=READ,
         ))
+
+    if shadow_twin is not None:
+        shadow_twin.register_into(reg)
+
+    if skill_compiler is not None:
+        skill_compiler.register_into(reg)
+
+    if debate_engine is not None:
+        debate_engine.register_into(reg)
+
+    if microapps is not None:
+        microapps.register_into(reg)
+
+    if capture_fanout is not None:
+        capture_fanout.register_into(reg, tainted_fn=tainted_fn)
+
+    if counterfactual is not None:
+        counterfactual.register_into(reg)
 
     reg.audit()
     return reg

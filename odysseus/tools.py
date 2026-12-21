@@ -405,6 +405,8 @@ def make_tool_server(spec: SearchSpec | None = None, journal: Journal | None = N
                      stealth_radar: Any = None, ic_pack: Any = None, partner_digest: Any = None, reflexion: Any = None,
                      clarify_broker: Any = None, workspace: Any = None, group_firewall: tuple[Any, int] | None = None,
                      fast_search: Any = None, artifacts: Any = None, api_health: Any = None,
+                     shadow_twin: Any = None, skill_compiler: Any = None, debate_engine: Any = None,
+                     microapps: Any = None, capture_fanout: Any = None, counterfactual: Any = None,
                      pack_bundles: tuple[Any, ...] = (), include_round_maths: bool = True, include_vc_metrics: bool = False,
                      *, config: ToolServerConfig | None = None):
     """Build the full interactive MCP server or (`read_only`) the small unattended routine server."""
@@ -571,7 +573,7 @@ def make_tool_server(spec: SearchSpec | None = None, journal: Journal | None = N
         tools += [tool("web_read", web_mod.SCHEMAS["web_read"][0], web_mod.SCHEMAS["web_read"][1])(read),
                   tool("web_search_many", web_mod.SCHEMAS["web_search_many"][0], web_mod.SCHEMAS["web_search_many"][1])(many),
                   tool("research", web_mod.SCHEMAS["research"][0], web_mod.SCHEMAS["research"][1])(research)]
-    if any(x is not None for x in (goals, toolsmith, models, imagine, phone, finance, companion, native_browser, swarm, knowledge, canvas_sink, bundles, anticipation, evolution, a2a, places, sourcing, founder_graph, stealth_radar, ic_pack, partner_digest, reflexion, clarify_broker, workspace, artifacts, group_firewall)):
+    if any(x is not None for x in (goals, toolsmith, models, imagine, phone, finance, companion, native_browser, swarm, knowledge, canvas_sink, bundles, anticipation, evolution, a2a, places, sourcing, founder_graph, stealth_radar, ic_pack, partner_digest, reflexion, clarify_broker, workspace, artifacts, shadow_twin, skill_compiler, debate_engine, microapps, capture_fanout, counterfactual, group_firewall)):
         from .kernel.core_capabilities import build_sota_registry
         taint_ref = getattr(gate, "taint", None) if gate is not None else None
         sota_reg = build_sota_registry(
@@ -581,7 +583,9 @@ def make_tool_server(spec: SearchSpec | None = None, journal: Journal | None = N
             bundles=bundles, anticipation=anticipation, evolution=evolution, a2a=a2a, places=places,
             sourcing=sourcing, founder_graph=founder_graph, stealth_radar=stealth_radar, ic_pack=ic_pack,
             partner_digest=partner_digest, reflexion=reflexion, clarify_broker=clarify_broker,
-            workspace=workspace, artifacts=artifacts, group_firewall=group_firewall,
+            workspace=workspace, artifacts=artifacts, shadow_twin=shadow_twin, skill_compiler=skill_compiler,
+            debate_engine=debate_engine, microapps=microapps, capture_fanout=capture_fanout,
+            counterfactual=counterfactual, group_firewall=group_firewall,
             tainted_fn=(lambda txt: _after_reading(taint_ref, txt)) if taint_ref is not None else None,
         )
         tools += sota_reg.bind(gate, register_rules=False)
