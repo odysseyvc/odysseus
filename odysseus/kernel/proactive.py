@@ -101,6 +101,7 @@ class ProactiveDaemon:
         owed: Any = None,
         bundles: Any = None,
         people_graph: Any = None,
+        shadow_twin: Any = None,
         signal_collector: Callable[[], Awaitable[dict[str, Any]]] | None = None,
         second_call: Callable[..., Awaitable[tuple[str, Any]]] | None = None,
         triage_model: str = "",
@@ -120,6 +121,7 @@ class ProactiveDaemon:
         self._owed = owed
         self._bundles = bundles
         self._people_graph = people_graph
+        self._shadow_twin = shadow_twin
         self._collect_fn = signal_collector
         self._second_call = second_call
         self._triage_model = (triage_model or "").strip()
@@ -130,6 +132,8 @@ class ProactiveDaemon:
         self._on_delivered = on_delivered
         self._push_last_scan: float = 0.0
         self.push_debounce_s: float = 15.0
+        self._shadow_last_scan: float = 0.0
+        self.shadow_interval_s: float = 1800.0
         with self._db._lock:
             self._db._conn.executescript(PROACTIVE_SCHEMA_SQL)
             self._db._conn.commit()
@@ -552,18 +556,39 @@ class ProactiveDaemon:
             except Exception as e:
                 self._journal.write("error", where="proactive.deliver", error=type(e).__name__)
 
+        shadow_staged = 0
+        if self._shadow_twin is not None and hasattr(self._shadow_twin, "scan_inbox"):
+            now_m = time.monotonic()
+            due_shadow = (self._shadow_last_scan == 0.0) or ((now_m - self._shadow_last_scan) >= self.shadow_interval_s)
+            in_quiet = False
+            qfn = getattr(self._anticipation, "is_quiet_hours", None)
+            if callable(qfn):
+                try:
+                    in_quiet = bool(qfn())
+                except Exception:
+                    in_quiet = False
+            if due_shadow and not in_quiet:
+                self._shadow_last_scan = now_m
+                try:
+                    sres = await self._shadow_twin.scan_inbox(limit=8, notify_owner=False)
+                    shadow_staged = int((sres or {}).get("staged") or 0)
+                except Exception as exc:
+                    self._journal.write("error", where="proactive.shadow_twin", error=type(exc).__name__)
+
         self._journal.write(
             "proactive_scan",
             scanned=len(candidates),
             surfaced=surfaced,
             suppressed=suppressed,
             duplicates=duplicates,
+            shadow_staged=shadow_staged,
         )
         return {
             "scanned": len(candidates),
             "surfaced": surfaced,
             "suppressed": suppressed,
             "duplicates": duplicates,
+            "shadow_staged": shadow_staged,
             "offers": offers,
         }
 

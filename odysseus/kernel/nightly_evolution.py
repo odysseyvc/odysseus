@@ -620,16 +620,24 @@ class NightlyEvolutionDaemon:
                     (self._tid,),
                 ).fetchone()
                 ver_count = int(r_upg["c"]) if r_upg else 0
+            compiled_ver = 0
+            if self._table_exists(conn, "compiled_skill_candidates"):
+                r_cmp = conn.execute(
+                    "SELECT COUNT(*) AS c FROM compiled_skill_candidates WHERE tenant_id = ? AND status = 'verified'",
+                    (self._tid,),
+                ).fetchone()
+                compiled_ver = int(r_cmp["c"]) if r_cmp else 0
 
         def _avg(rows: list[dict[str, Any]], key: str) -> float | None:
             vals = [float(r[key]) for r in rows if r.get(key) is not None]
             return round(sum(vals) / len(vals), 2) if vals else None
 
         if not cur_rows:
+            cmp_line = f"\n- Compiled executable skills awaiting approval: **{compiled_ver}**" if compiled_ver > 0 else ""
             return (
                 "**Compounding Scorecard (last 7d)**\n"
                 "- No nightly consolidation snapshots recorded yet.\n"
-                f"- Verified upgrades awaiting your approval: **{ver_count}**"
+                f"- Verified upgrades awaiting your approval: **{ver_count}**{cmp_line}"
             )
 
         ttft = _avg(cur_rows, "ttft_p50") or 0.0
@@ -642,11 +650,12 @@ class NightlyEvolutionDaemon:
 
         prev_p90 = _avg(prev_rows, "total_p90")
         p90_delta = f" (prev {prev_p90}s)" if prev_p90 is not None else ""
+        cmp_suffix = f" | Compiled skills ready: **{compiled_ver}**" if compiled_ver > 0 else ""
         lines = [
             f"**Compounding Scorecard ({len(cur_rows)} day(s) in window)**",
             f"- Latency: TTFT p50 **{ttft}s** | Total p90 **{p90}s**{p90_delta}",
             f"- Reliability & Friction: Delivery **{deliv if deliv is not None else 100.0}%** | Approvals/task **{app_pt}**",
-            f"- Learning: **{promoted_sum}** Reflexion skill(s) verified | Verified upgrades ready: **{ver_count}**",
+            f"- Learning: **{promoted_sum}** Reflexion skill(s) verified | Verified upgrades ready: **{ver_count}**{cmp_suffix}",
         ]
         extras: list[str] = []
         if eng_pct is not None:

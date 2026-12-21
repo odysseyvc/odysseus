@@ -44,6 +44,8 @@ class MorningBriefEngine:
         people_graph: Any = None,
         founder_graph: Any = None,
         stealth_radar: Any = None,
+        shadow_twin: Any = None,
+        counterfactual: Any = None,
     ):
         self._apps = apps
         self._finance = finance
@@ -56,6 +58,8 @@ class MorningBriefEngine:
         self._people_graph = people_graph
         self._founder_graph = founder_graph
         self._stealth_radar = stealth_radar
+        self._shadow_twin = shadow_twin
+        self._counterfactual = counterfactual
         self._offers: dict[str, dict[str, Any]] = {}
         self._last_sent_day: str = ""
         self._retry_after_ts: float = 0.0
@@ -151,6 +155,34 @@ class MorningBriefEngine:
             if vc_parts:
                 bullets.append("- **Deal radar:** " + "; ".join(vc_parts))
 
+        shadow_drafts_count = 0
+        if self._shadow_twin is not None and hasattr(self._shadow_twin, "list_drafts"):
+            try:
+                staged = self._shadow_twin.list_drafts(status="staged", limit=3) or []
+                shadow_drafts_count = len(staged)
+                if staged and len(bullets) < 5:
+                    top_sd = staged[0]
+                    who = str(top_sd.get("sender_name") or top_sd.get("sender_email") or "Contact").strip()
+                    subj = str(top_sd.get("subject") or "").strip()[:42]
+                    bullets.append(f"- **Shadow drafts ({len(staged)}):** {who} ({subj}) ready in Gmail Drafts.")
+            except Exception:
+                pass
+
+        travel_matches_count = 0
+        if self._counterfactual is not None and all_events:
+            try:
+                from .counterfactual import extract_travel_destinations
+                if extract_travel_destinations(all_events):
+                    tscan = await self._counterfactual.travel_serendipity_scan(events=all_events, limit=3)
+                    tmatches = list((tscan or {}).get("matches") or [])
+                    travel_matches_count = len(tmatches)
+                    if tmatches and len(bullets) < 5:
+                        city = str(tmatches[0].get("city") or "destination")
+                        names = ", ".join(str(m.get("name") or "") for m in tmatches[:2] if m.get("name"))
+                        bullets.append(f"- **Travel radar ({city}):** catch up with {names}.")
+            except Exception:
+                pass
+
         bullets = bullets[:5]
         header = f"**Morning Brief — {now_dt.strftime('%a %d %b')}**"
         next_meeting = sorted_today[0] if sorted_today else None
@@ -162,6 +194,8 @@ class MorningBriefEngine:
             "today_events": len(sorted_today),
             "goals_count": len(active_goals),
             "open_loops_count": len(open_loops),
+            "shadow_drafts_count": shadow_drafts_count,
+            "travel_matches_count": travel_matches_count,
             "date": today_prefix,
         }
 

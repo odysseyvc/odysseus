@@ -62,12 +62,12 @@ CORE_ALWAYS_ON: tuple[str, ...] = (
 # Domain -> (tool-name prefixes or exact names, intent regex patterns)
 DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
     "mail": (
-        ("mail_", "inbox_", "mailbox_", "workspace_stage_mail", "workspace_exec", "run_code"),
-        re.compile(r"\b(email|emails|mail|gmail|inbox|reply|draft|thread|unread|cc|bcc|newsletter|sender|subject|forward)\b", re.I),
+        ("mail_", "inbox_", "mailbox_", "shadow_twin_", "workspace_stage_mail", "workspace_exec", "run_code"),
+        re.compile(r"\b(email|emails|mail|gmail|inbox|reply|draft|thread|unread|cc|bcc|newsletter|sender|subject|forward|shadow\s+drafts?|shadow\s+twin)\b", re.I),
     ),
     "calendar": (
-        ("calendar_", "cal_", "meet_"),
-        re.compile(r"\b(calendar|meeting|meetings|schedule|reschedule|slot|availability|free|busy|invite|zoom|gmeet|clash|conflict|tomorrow|agenda|lunch|dinner|coffee)\b", re.I),
+        ("calendar_", "cal_", "meet_", "travel_serendipity_scan"),
+        re.compile(r"\b(calendar|meeting|meetings|schedule|reschedule|slot|availability|free|busy|invite|zoom|gmeet|clash|conflict|tomorrow|agenda|lunch|dinner|coffee|flying\s+to|trip\s+to|travel(?:l)?ing\s+to|serendipity|who\s+should\s+i\s+(?:meet|catch\s+up))\b", re.I),
     ),
     "browser": (
         ("web_session_", "browser_", "vault_", "web_read", "browse"),
@@ -90,24 +90,24 @@ DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
         re.compile(r"\b(remember|recall|forgot|forget|memory|know\s+about|relationship|who\s+is|prefer|preference|fact|history|graph|learned|habit)\b", re.I),
     ),
     "swarm": (
-        ("spawn_agents", "ask_grok", "ask_specialist", "web_search", "web_search_many", "web_read", "x_find", "x_run"),
-        re.compile(r"\b(research|deep\s+dive|compare|comparison|investigate|analyze|analysis|pros\s+and\s+cons|twitter|x\.com|grok|trending|breaking|news|sentiment|market|competitor|swarm|parallel)\b", re.I),
+        ("spawn_agents", "adversarial_debate", "ask_grok", "ask_specialist", "web_search", "web_search_many", "web_read", "x_find", "x_run"),
+        re.compile(r"\b(research|deep\s+dive|compare|comparison|investigate|analyze|analysis|pros\s+and\s+cons|twitter|x\.com|grok|trending|breaking|news|sentiment|market|competitor|swarm|parallel|debate|red\s*team|stress[- ]?test|bull\s+(?:vs|and)\s+bear|kill[- ]?questions?|short[- ]?seller)\b", re.I),
     ),
     "bundles": (
-        ("bundle_", "anticipat", "evolve_", "reflexion_"),
-        re.compile(r"\b(bundle|rollback|undo|revert|approve|proactive|anticipate|quiet\s+hours|trust|autonomy|evolve|upgrade|mistake|correction)\b", re.I),
+        ("bundle_", "anticipat", "evolve_", "reflexion_", "skill_compile_"),
+        re.compile(r"\b(bundle|rollback|undo|revert|approve|proactive|anticipate|quiet\s+hours|trust|autonomy|evolve|upgrade|mistake|correction|compile\s+skill|compiled\s+skills?|executable\s+skills?)\b", re.I),
     ),
     "a2a": (
         ("a2a_", "peer_"),
-        re.compile(r"\b(a2a|agent-to-agent|other\s+agent|their\s+assistant|negotiate\s+with|agent\s+card|well-known)\b", re.I),
+        re.compile(r"\b(a2a|agent-to-agent|other\s+agent|their\s+assistant|negotiate\s+with|agent\s+card|well-known|double\s+opt[- ]?in|warm\s+intro\s+handshake|firm\s+mesh|mesh\s+sync|trust\s+peer|partner\s+agent)\b", re.I),
     ),
     "device": (
-        ("device_", "companion_"),
+        ("device_", "companion_", "capture_laptop_context"),
         re.compile(r"\b(mac|laptop|desktop|computer|screen|screenshot|clipboard|local\s+file|terminal|window|my\s+pc|device|companion)\b", re.I),
     ),
     "media": (
-        ("image_", "video_", "analyze_media", "canvas_", "page_"),
-        re.compile(r"\b(image|picture|photo|generate\s+an?\s+image|edit\s+image|video|clip|poster|slide|deck|pdf|diagram|chart|dashboard|visual|canvas|itinerary|shareable|page)\b", re.I),
+        ("image_", "video_", "analyze_media", "canvas_", "page_", "build_living_microapp"),
+        re.compile(r"\b(image|picture|photo|generate\s+an?\s+image|edit\s+image|video|clip|poster|slide|deck|pdf|diagram|chart|dashboard|visual|canvas|itinerary|shareable|page|micro-?app|interactive\s+(?:app|board|calculator|simulator|brief)|cap\s+table\s+(?:lab|simulator)|radar\s+board|living\s+(?:app|page))\b", re.I),
     ),
     "files": (
         ("files_", "drive_", "sandbox_", "workspace_", "custom_tool_", "ocr_", "run_code", "drive_put", "kept_file", "template"),
@@ -118,8 +118,8 @@ DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
         re.compile(r"\b(app|apps|sheet|sheets|doc|docs|notion|slack|linear|jira|hubspot|airtable|spreadsheet|integration|connected)\b", re.I),
     ),
     "crm": (
-        ("attio_", "portfolio_", "round_maths", "vc_", "deal_", "pipeline_", "sourcing_", "scout_", "founder_", "stealth_", "ic_pack_", "partner_digest_", "workspace_stage_mail", "workspace_exec"),
-        re.compile(r"\b(attio|crm|deal|pipeline|founder|founders|portfolio|investor|round|valuation|cap\s+table|dilution|memo|term\s+sheet|data\s+room|ic\s+pack|partner\s+prep|sunday\s+prep|weekly\s+digest|debrief|sourcing|startups?|outreach|cohort|mca|patent|yc|combinator|surge|emergent|antler|fellowship|harmonic|scout|github|arxiv|huggingface|show\s+hn|form\s+d|stealth|pre-?stealth|evertrace|spinout|crt\.sh|co-?founder|watchlist|anti-?portfolio|breakout|thesis|market\s+map|dossier|builder|enrich|waterfall|liquidation|preference|saas|nrr|grr|churn|burn\s+multiple|magic\s+number|rule\s+of\s+40|ltv|cac|payback|arr|moic|irr|tvpi|dpi|rvpi|fund\s+return|lp\s+update|revisit|friday\s+review)\b", re.I),
+        ("attio_", "portfolio_", "round_maths", "vc_", "deal_", "pipeline_", "sourcing_", "scout_", "founder_", "stealth_", "ic_pack_", "partner_digest_", "adversarial_debate", "build_living_microapp", "capture_brain_dump", "capture_photo_intel", "anti_portfolio_audit", "travel_serendipity_scan", "workspace_stage_mail", "workspace_exec"),
+        re.compile(r"\b(attio|crm|deal|pipeline|founder|founders|portfolio|investor|round|valuation|cap\s+table|dilution|memo|term\s+sheet|data\s+room|ic\s+pack|partner\s+prep|sunday\s+prep|weekly\s+digest|debrief|sourcing|startups?|outreach|cohort|mca|patent|yc|combinator|surge|emergent|antler|fellowship|harmonic|scout|github|arxiv|huggingface|show\s+hn|form\s+d|stealth|pre-?stealth|evertrace|spinout|crt\.sh|co-?founder|watchlist|anti-?portfolio|breakout|thesis|thesis\s+drift|blindspot|brain\s*dump|voice\s+note|business\s+card|conference\s+badge|whiteboard|serendipity|coffee\s+ping|market\s+map|dossier|builder|enrich|waterfall|liquidation|preference|saas|nrr|grr|churn|burn\s+multiple|magic\s+number|rule\s+of\s+40|ltv|cac|payback|arr|moic|irr|tvpi|dpi|rvpi|fund\s+return|lp\s+update|revisit|friday\s+review)\b", re.I),
     ),
     "places": (
         ("places_",),

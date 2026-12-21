@@ -196,6 +196,7 @@ async def start_daemons(
             apps, eng.finance_desk, eng.goals, conn.owed, journal,
             now=now, at=settings.morning_brief_at, tz=settings.tz, people_graph=eng.people_graph,
             founder_graph=eng.founder_graph, stealth_radar=eng.stealth_radar,
+            shadow_twin=eng.shadow_twin, counterfactual=eng.counterfactual,
         )
         conversation.morning = morning_brief
         if re.fullmatch(r"\d\d:\d\d", settings.morning_brief_at):
@@ -205,6 +206,7 @@ async def start_daemons(
             eng.unified_db, str(settings.owner_id), eng.anticipation_engine, journal,
             apps=apps, finance=eng.finance_desk, goals=eng.goals, owed=conn.owed,
             bundles=eng.action_bundles, people_graph=eng.people_graph, second_call=shared.second_call,
+            shadow_twin=eng.shadow_twin,
             triage_model=settings.fast_model or settings.background_model,
             interval_s=settings.proactive_interval_s or 900, tz=settings.tz, now=now,
             on_delivered=conversation.record_delivery,
