@@ -70,8 +70,8 @@ DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
         re.compile(r"\b(calendar|meeting|meetings|schedule|reschedule|slot|availability|free|busy|invite|zoom|gmeet|clash|conflict|tomorrow|agenda|lunch|dinner|coffee|flying\s+to|trip\s+to|travel(?:l)?ing\s+to|serendipity|who\s+should\s+i\s+(?:meet|catch\s+up))\b", re.I),
     ),
     "browser": (
-        ("web_session_", "browser_", "vault_", "web_read", "browse"),
-        re.compile(r"\b(browse|browser|website|webpage|site|portal|login|sign\s*in|checkout|book|booking|reserve|reservation|ticket|flight|hotel|restaurant|form|click|fill|scrape|open\s+https?://|https?://)\b", re.I),
+        ("web_session_", "browser_", "vault_", "web_read", "browse", "web_watch_"),
+        re.compile(r"\b(browse|browser|website|webpage|site|portal|login|sign\s*in|checkout|book|booking|reserve|reservation|ticket|flight|hotel|restaurant|form|click|fill|scrape|open\s+https?://|https?://|price\s+watch(?:es)?|price\s+drop|monitors?\s+(?:url|page|price)|web\s+watch(?:er|ers|es)?|watch\s+(?:this|url|page|price|flight|hotel|slot))\b", re.I),
     ),
     "phone": (
         ("phone_", "voice_copilot_"),
@@ -82,8 +82,8 @@ DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
         re.compile(r"\b(card|virtual\s+card|pay|payment|spend|budget|bill|bills|subscription|subscriptions|charge|charges|invoice|bank|balance|transaction|transactions|refund|expense|money|\$|usd|inr)\b", re.I),
     ),
     "commitments": (
-        ("goal_", "workflow_", "task_plan_", "owed_", "schedule", "routine", "checkin_", "list_schedule", "rule_keep"),
-        re.compile(r"\b(goal|goals|project|track|remind|reminder|routine|follow\s*up|follow-up|open\s+loop|owed|promised|deadline|multi-day|plan|workflow|watch|task\s+graph|multi-?step\s+plan|checkpoint|escalat\w*)\b", re.I),
+        ("goal_", "workflow_", "task_plan_", "web_watch_", "owed_", "schedule", "routine", "checkin_", "list_schedule", "rule_keep"),
+        re.compile(r"\b(goal|goals|project|track|remind|reminder|routine|follow\s*up|follow-up|open\s+loop|owed|promised|deadline|multi-day|plan|workflow|watch(?:er|ers|es)?|price\s+watch(?:es)?|price\s+drop|monitors?\s+(?:url|page|price)|task\s+graph|multi-?step\s+plan|checkpoint|escalat\w*)\b", re.I),
     ),
     "memory": (
         ("kg_", "reflexion_", "contact_", "remember", "recall", "note", "forget", "record_trajectory", "skill_"),
@@ -94,8 +94,8 @@ DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
         re.compile(r"\b(research|deep\s+dive|compare|comparison|investigate|analyze|analysis|pros\s+and\s+cons|twitter|x\.com|grok|trending|breaking|news|sentiment|market|competitor|swarm|parallel|debate|red\s*team|stress[- ]?test|bull\s+(?:vs|and)\s+bear|kill[- ]?questions?|short[- ]?seller)\b", re.I),
     ),
     "bundles": (
-        ("bundle_", "anticipat", "evolve_", "reflexion_", "skill_compile_", "execution_receipt"),
-        re.compile(r"\b(bundle|rollback|undo|revert|approve|proactive|anticipate|quiet\s+hours|trust|autonomy|evolve|upgrade|mistake|correction|compile\s+skill|compiled\s+skills?|executable\s+skills?|receipt|receipts|proof|tamper|audit\s+trail|verify\s+(?:chain|execution))\b", re.I),
+        ("bundle_", "anticipat", "evolve_", "reflexion_", "skill_compile_", "teach_task_", "execution_receipt"),
+        re.compile(r"\b(bundle|rollback|undo|revert|approve|proactive|anticipate|quiet\s+hours|trust|autonomy|evolve|upgrade|mistake|correction|compile\s+skill|compiled\s+skills?|executable\s+skills?|teach[- ]a[- ]task|teach\s+(?:you|odysseus)|record\s+(?:workflow|demo|demonstration)|demonstration|learn\s+this\s+workflow|receipt|receipts|proof|tamper|audit\s+trail|verify\s+(?:chain|execution))\b", re.I),
     ),
     "a2a": (
         ("a2a_", "peer_"),

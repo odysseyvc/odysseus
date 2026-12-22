@@ -98,6 +98,7 @@ async def assemble_assistant(
             microapps=eng.microapps, capture_fanout=eng.capture_fanout, counterfactual=eng.counterfactual,
             life_graph=eng.life_graph, task_graph=eng.task_graph, doc_auditor=eng.doc_auditor,
             receipts=eng.receipts, voice_broker=eng.voice_broker,
+            web_watchers=eng.web_watchers, teach_task=eng.teach_task,
             group_firewall=(group_firewall, settings.owner_id) if (firm and group_firewall is not None) else None,
             fast_search=fast_search, api_health=conn.api_health,
             pack_bundles=conn.pack_bundles,

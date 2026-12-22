@@ -168,6 +168,8 @@ class WebAppChannel:
         shadow_twin: Any = None,
         microapps: Any = None,
         companion: Any = None,
+        web_watchers: Any = None,
+        teach_task: Any = None,
         connections_provider: Callable[[], list[dict[str, Any]]] | None = None,
         public_url: str = "",
         clock: Callable[[], float] = time.time,
@@ -196,6 +198,8 @@ class WebAppChannel:
         self._shadow_twin = shadow_twin
         self._microapps = microapps
         self._companion = companion
+        self._web_watchers = web_watchers
+        self._teach_task = teach_task
         self._connections_provider = connections_provider
         self._public_url = str(public_url or "").rstrip("/")
         self._clock = clock
@@ -456,12 +460,24 @@ class WebAppChannel:
                     else {"connected_devices": 0, "device_names": [], "recent_hotkey_invocations": 0}
                 ),
             }
+        web_watchers = (
+            self._web_watchers.list_watches(limit=15)
+            if self._web_watchers is not None and hasattr(self._web_watchers, "list_watches")
+            else []
+        )
+        taught_skills = (
+            self._teach_task.list_demos(limit=15)
+            if self._teach_task is not None and hasattr(self._teach_task, "list_demos")
+            else []
+        )
         return web.json_response(
             {
                 "receipts": receipts,
                 "chain_verification": chain,
                 "task_plans": task_plans,
                 "shadow_drafts": shadow_drafts,
+                "web_watchers": web_watchers,
+                "taught_skills": taught_skills,
                 "microapp_kinds": microapp_kinds,
                 "voice_copilot": voice_copilot,
             },

@@ -525,6 +525,54 @@ def _eval_hotkey_copilot_taint(tmp: Path) -> EvalCase:
     return EvalCase("e2e_hotkey_desktop_copilot_and_taint_isolation", ok, f"ok={res.get('ok')} tainted={ok}")
 
 
+def _eval_web_watchers(tmp: Path) -> EvalCase:
+    from odysseus.kernel.web_watchers import StructuredWebWatcherEngine
+    from odysseus.net_safety import URLSafetyError
+    db = UnifiedDB(tmp / "ww_eval.db")
+    try:
+        j = Journal(tmp / "ww_eval.jsonl", echo=False)
+        state = {"html": "<html><body>Price $600</body></html>"}
+        async def _fetch(_u: str) -> tuple[int, str]:
+            return 200, state["html"]
+        ww = StructuredWebWatcherEngine(db, "eval", j, fetcher=_fetch)
+        ssrf_blocked = False
+        try:
+            ww.create_watch("Bad", "http://169.254.169.254/latest/meta-data/", "changed")
+        except URLSafetyError:
+            ssrf_blocked = True
+        w = ww.create_watch("Flight", "https://travel.example/flight", "price_below:500")
+        r1 = asyncio.run(ww.check_watch(w["watch_id"]))
+        state["html"] = "<html><body>Price $440</body></html>"
+        r2 = asyncio.run(ww.check_watch(w["watch_id"]))
+        r3 = asyncio.run(ww.check_watch(w["watch_id"]))
+        ok = ssrf_blocked and (not r1["alerted"]) and r2["alerted"] and (not r3["alerted"])
+        return EvalCase("e2e_structured_web_watchers_ssrf_and_trigger", ok, f"ssrf_blocked={ssrf_blocked} alerted={r2['alerted']} dedup={not r3['alerted']}")
+    finally:
+        db.close()
+
+
+def _eval_teach_task(tmp: Path) -> EvalCase:
+    from odysseus.kernel.teach_task import TeachTaskRecorder
+    db = UnifiedDB(tmp / "tt_eval.db")
+    try:
+        j = Journal(tmp / "tt_eval.jsonl", echo=False)
+        ts = Toolsmith(tmp / "tt_tools", j)
+        evo = EvolutionEngine(db, "eval", j, regression_runner=lambda: (True, "ok"))
+        comp = SkillCompiler(db, "eval", j, toolsmith=ts, evolution=evo)
+        rec = TeachTaskRecorder(db, "eval", j, skill_compiler=comp)
+        demo = rec.start_demo("Demo Flow", steps=[
+            {"kind": "type", "field": "password", "target": "Pwd", "value": "TOP_SECRET"},
+            {"kind": "goto", "url": "https://app.example/{{city}}"},
+            {"kind": "click", "target": "Pay Now"},
+        ])
+        scrubbed = "TOP_SECRET" not in str(demo)
+        res = asyncio.run(rec.compile_demo(demo["demo_id"], sample_args={"city": "Tokyo"}))
+        ok = scrubbed and res["status"] == "compiled" and res["ast_clean"] and res["human_handoff_steps"] == [3] and ts.get("demo_flow") is None
+        return EvalCase("e2e_teach_a_task_demo_to_compiled_skill", ok, f"scrubbed={scrubbed} status={res['status']} handoff={res['human_handoff_steps']}")
+    finally:
+        db.close()
+
+
 def run_all() -> list[EvalCase]:
     with tempfile.TemporaryDirectory(prefix="ody_frontier_eval_", ignore_cleanup_errors=True) as td:
         tmp = Path(td)
@@ -546,6 +594,8 @@ def run_all() -> list[EvalCase]:
             _eval_verifiable_receipts(tmp),
             _eval_realtime_voice_and_barge_in(tmp),
             _eval_hotkey_copilot_taint(tmp),
+            _eval_web_watchers(tmp),
+            _eval_teach_task(tmp),
         ]
 
 

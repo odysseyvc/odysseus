@@ -50,6 +50,8 @@ def build_sota_registry(
     doc_auditor: Any = None,
     receipts: Any = None,
     voice_broker: Any = None,
+    web_watchers: Any = None,
+    teach_task: Any = None,
     group_firewall: tuple[Any, int] | None = None,
     tainted_fn: Any = None,
 ) -> CapabilityRegistry:
@@ -350,6 +352,12 @@ def build_sota_registry(
 
     if voice_broker is not None:
         voice_broker.register_into(reg, companion=companion)
+
+    if web_watchers is not None:
+        web_watchers.register_into(reg, tainted_fn=tainted_fn)
+
+    if teach_task is not None:
+        teach_task.register_into(reg, tainted_fn=tainted_fn)
 
     reg.audit()
     return reg

@@ -218,6 +218,8 @@ async def start_daemons(
             me.tasks.append(asyncio.create_task(proactive_daemon.run_forever(notify)))
     if not firm and getattr(eng, "nightly_evolution", None) is not None:
         me.tasks.append(asyncio.create_task(eng.nightly_evolution.run_forever(notify)))
+    if not firm and getattr(eng, "web_watchers", None) is not None:
+        me.tasks.append(asyncio.create_task(eng.web_watchers.run_forever(notify)))
     if not firm and settings.google_push_topic and apps is not None:
         raw_b = getattr(apps, "_b", None)
         direct_g = getattr(raw_b, "_direct", raw_b)

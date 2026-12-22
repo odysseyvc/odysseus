@@ -124,6 +124,8 @@ def build_channels(
             shadow_twin=eng.shadow_twin,
             microapps=eng.microapps,
             companion=eng.companion_bridge,
+            web_watchers=eng.web_watchers,
+            teach_task=eng.teach_task,
             public_url=settings.public_url,
             connections_provider=lambda: [
                 {"name": "Telegram", "connected": True, "detail": "Primary chat channel"},

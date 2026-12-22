@@ -61,6 +61,8 @@ class EnginesBundle:
     doc_auditor: Any = None
     receipts: Any = None
     voice_broker: Any = None
+    web_watchers: Any = None
+    teach_task: Any = None
     instructions_extra: str = ""
 
 
@@ -551,6 +553,8 @@ def build_engines(
     from ..kernel import microapps as microapps_mod
     from ..kernel import shadow_twin as shadow_twin_mod
     from ..kernel import skill_compiler as skill_compiler_mod
+    from ..kernel import teach_task as teach_task_mod
+    from ..kernel import web_watchers as web_watchers_mod
 
     _notify_cb = lambda text: me.notify.send(text) if me.notify is not None else asyncio.sleep(0)
     _canvas_cb = (lambda title, html: web_app_box["web"].chat().canvas(title, html)) if (host and settings.web_token) else None
@@ -601,6 +605,16 @@ def build_engines(
         decisions=conn.decisions, founder_graph=eng.founder_graph, life_graph=eng.life_graph,
         stealth_radar=eng.stealth_radar, apps=conn.apps, now=now,
     )
+    eng.web_watchers = web_watchers_mod.StructuredWebWatcherEngine(
+        unified_db, str(settings.owner_id), journal,
+        microapps=eng.microapps, bundles=eng.action_bundles, receipts=eng.receipts,
+        taint=conn.gate.taint, now=now,
+    )
+    eng.teach_task = teach_task_mod.TeachTaskRecorder(
+        unified_db, str(settings.owner_id), journal,
+        skill_compiler=eng.skill_compiler, task_graph=eng.task_graph,
+        receipts=eng.receipts, now=now,
+    )
     eng.instructions_extra += (
         "\n\n" + shadow_twin_mod.PROMPT
         + "\n\n" + skill_compiler_mod.PROMPT
@@ -610,6 +624,8 @@ def build_engines(
         + "\n\n" + counterfactual_mod.PROMPT
         + "\n\n" + TASK_GRAPH_PROMPT
         + "\n\n" + doc_audit_mod.PROMPT
+        + "\n\n" + web_watchers_mod.PROMPT
+        + "\n\n" + teach_task_mod.PROMPT
     )
 
     from ..kernel.nightly_evolution import NightlyEvolutionDaemon
@@ -644,6 +660,7 @@ def build_engines(
         debate_engine=eng.debate_engine, microapps=eng.microapps, capture_fanout=eng.capture_fanout,
         counterfactual=eng.counterfactual, life_graph=eng.life_graph, task_graph=eng.task_graph,
         doc_auditor=eng.doc_auditor, receipts=eng.receipts, voice_broker=eng.voice_broker,
+        web_watchers=eng.web_watchers, teach_task=eng.teach_task,
         tainted_fn=lambda text: _after_reading(conn.gate.taint, text),
     )
     reg_handlers = {spec.name: spec.handler for spec in sota_registry.all()}

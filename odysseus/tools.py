@@ -409,6 +409,7 @@ def make_tool_server(spec: SearchSpec | None = None, journal: Journal | None = N
                      microapps: Any = None, capture_fanout: Any = None, counterfactual: Any = None,
                      life_graph: Any = None, task_graph: Any = None, doc_auditor: Any = None,
                      receipts: Any = None, voice_broker: Any = None,
+                     web_watchers: Any = None, teach_task: Any = None,
                      pack_bundles: tuple[Any, ...] = (), include_round_maths: bool = True, include_vc_metrics: bool = False,
                      *, config: ToolServerConfig | None = None):
     """Build the full interactive MCP server or (`read_only`) the small unattended routine server."""
@@ -575,7 +576,7 @@ def make_tool_server(spec: SearchSpec | None = None, journal: Journal | None = N
         tools += [tool("web_read", web_mod.SCHEMAS["web_read"][0], web_mod.SCHEMAS["web_read"][1])(read),
                   tool("web_search_many", web_mod.SCHEMAS["web_search_many"][0], web_mod.SCHEMAS["web_search_many"][1])(many),
                   tool("research", web_mod.SCHEMAS["research"][0], web_mod.SCHEMAS["research"][1])(research)]
-    if any(x is not None for x in (goals, toolsmith, models, imagine, phone, finance, companion, native_browser, swarm, knowledge, canvas_sink, bundles, anticipation, evolution, a2a, places, sourcing, founder_graph, stealth_radar, ic_pack, partner_digest, reflexion, clarify_broker, workspace, artifacts, shadow_twin, skill_compiler, debate_engine, microapps, capture_fanout, counterfactual, life_graph, task_graph, doc_auditor, receipts, voice_broker, group_firewall)):
+    if any(x is not None for x in (goals, toolsmith, models, imagine, phone, finance, companion, native_browser, swarm, knowledge, canvas_sink, bundles, anticipation, evolution, a2a, places, sourcing, founder_graph, stealth_radar, ic_pack, partner_digest, reflexion, clarify_broker, workspace, artifacts, shadow_twin, skill_compiler, debate_engine, microapps, capture_fanout, counterfactual, life_graph, task_graph, doc_auditor, receipts, voice_broker, web_watchers, teach_task, group_firewall)):
         from .kernel.core_capabilities import build_sota_registry
         taint_ref = getattr(gate, "taint", None) if gate is not None else None
         sota_reg = build_sota_registry(
@@ -589,6 +590,7 @@ def make_tool_server(spec: SearchSpec | None = None, journal: Journal | None = N
             debate_engine=debate_engine, microapps=microapps, capture_fanout=capture_fanout,
             counterfactual=counterfactual, life_graph=life_graph, task_graph=task_graph,
             doc_auditor=doc_auditor, receipts=receipts, voice_broker=voice_broker,
+            web_watchers=web_watchers, teach_task=teach_task,
             group_firewall=group_firewall,
             tainted_fn=(lambda txt: _after_reading(taint_ref, txt)) if taint_ref is not None else None,
         )

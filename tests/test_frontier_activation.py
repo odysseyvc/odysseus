@@ -15,7 +15,7 @@ def test_frontier_eval_suite_all_pass():
     results = run_frontier_eval()
     failed = [r for r in results if not r.passed]
     assert not failed, f"Frontier eval failures: {failed}"
-    assert len(results) == 17
+    assert len(results) == 19
 
 
 def test_proactive_daemon_runs_throttled_shadow_twin_fallback(tmp_path: Path):

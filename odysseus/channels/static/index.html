@@ -167,6 +167,10 @@
       <div id="mTasksList" style="display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--muted)"></div>
       <div class="sec-head">Staged Shadow Drafts (Zero-Risk)</div>
       <div id="mDraftsList" style="display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--muted)"></div>
+      <div class="sec-head">Active Web Watchers</div>
+      <div id="mWatchersList" style="display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--muted)"></div>
+      <div class="sec-head">Taught Workflows</div>
+      <div id="mTaughtList" style="display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--muted)"></div>
     </div>
     <div id="mTabApps" style="display:none;flex-direction:column;gap:8px">
       <div class="conn-grid" id="mAppsGrid"></div>
@@ -705,6 +709,10 @@ async function openMissionControl(tab='receipts'){
         $('mDraftsList').appendChild(row);
       });
     }
+    const wl=d.web_watchers||[];
+    if($('mWatchersList')) $('mWatchersList').innerHTML=wl.length ? wl.map(w=>`<div class="meet-row"><span><strong>${escHtml(w.title)}</strong> · ${escHtml(w.condition_rule)}</span><span class="pill ${w.status==='active'?'on':''}">${escHtml(w.status)}${w.last_price!=null?' · '+Number(w.last_price).toFixed(2):''}</span></div>`).join('') : '<span>No structured web watchers configured.</span>';
+    const ts=d.taught_skills||[];
+    if($('mTaughtList')) $('mTaughtList').innerHTML=ts.length ? ts.map(t=>`<div class="meet-row"><span><strong>${escHtml(t.name)}</strong> (${(t.steps||[]).length} steps)</span><span class="pill ${t.status==='compiled'?'on':''}">${escHtml(t.status)}</span></div>`).join('') : '<span>No taught workflows recorded yet.</span>';
     const ag=$('mAppsGrid');
     if(ag){
       ag.innerHTML='';
