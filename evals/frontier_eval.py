@@ -326,6 +326,64 @@ def _eval_proactive_hooks(tmp: Path) -> EvalCase:
         db.close()
 
 
+def _eval_generalist_life_graph_no_vc(tmp: Path) -> EvalCase:
+    from odysseus.kernel.life_graph import LifeGraph
+    from odysseus.kernel.prefetch import SpeculativePrefetcher
+    db = UnifiedDB(tmp / "gen_lg.db")
+    try:
+        journal = Journal(tmp / "gen_lg.jsonl", echo=False)
+        lg = LifeGraph(db, "eval", journal)
+        lg.upsert_contact({
+            "name": "Elena Morris",
+            "email": "elena@studio.example",
+            "organization": "Studio One",
+            "city": "Tokyo",
+            "relation": "friend",
+            "importance_score": 85,
+        })
+        events = [{"summary": "Flight SFO -> HND", "start": {"dateTime": "2026-12-27T09:00:00"}, "end": {"dateTime": "2026-12-27T13:00:00"}}]
+        apps = _FakeApps(events=events)
+        pre = SpeculativePrefetcher(db, "eval", life_graph=lg, founder_graph=None)
+        pr = asyncio.run(pre.prefetch("Check my note from Elena Morris", timeout_ms=250.0))
+        twin = ShadowTwinEngine(db, "eval", journal, apps=apps, founder_graph=None, life_graph=lg, cooldown_s=0.0)
+        st = asyncio.run(twin.process_messages([
+            {"messageId": "g1", "threadId": "gt1", "sender": "Elena Morris <elena@studio.example>", "subject": "Catch up", "messageText": "Would love to say hello when you land."}
+        ]))
+        cf = CounterfactualSpatialEngine(db, "eval", journal, founder_graph=None, life_graph=lg, apps=apps)
+        tr = asyncio.run(cf.travel_serendipity_scan(events=events))
+        ok = "Elena Morris" in pr.block and st["staged"] == 1 and len(tr["matches"]) == 1
+        return EvalCase("e2e_generalist_life_graph_no_vc", ok, f"prefetch={'Elena' in pr.block} shadow={st['staged']} travel={len(tr['matches'])}")
+    finally:
+        db.close()
+
+
+def _eval_task_graph_escalation(tmp: Path) -> EvalCase:
+    from odysseus.kernel.task_graph import TaskGraphEngine
+    from odysseus.kernel.verifier import PostConditionVerifier
+    db = UnifiedDB(tmp / "tg.db")
+    try:
+        journal = Journal(tmp / "tg.jsonl", echo=False)
+        tg = TaskGraphEngine(db, "eval", journal, verifier=PostConditionVerifier())
+        plan = tg.create_plan("Errand", "Verify DAG escalation", [
+            {"node_id": "a", "title": "Fetch quote", "tool_name": "web_search", "expected_postcondition": "json_key:total"},
+            {"node_id": "b", "title": "Summarize", "depends_on": ["a"], "expected_postcondition": "non_empty"},
+        ])
+        runs = {"a": 0, "b": 0}
+
+        async def _exec(node: dict[str, Any]) -> dict[str, Any]:
+            nid = node["node_id"]
+            runs[nid] += 1
+            if nid == "a" and node["strategy_tier"] == "api":
+                return {"content": "timeout", "is_error": True}
+            return {"content": '{"total": 99}' if nid == "a" else "Summary ready"}
+
+        res = asyncio.run(tg.resume_graph(plan["graph_id"], _exec))
+        ok = res["graph_status"] == "done" and runs["a"] == 3 and runs["b"] == 1
+        return EvalCase("e2e_verified_dag_task_graph_escalation", ok, f"status={res['graph_status']} runs={runs}")
+    finally:
+        db.close()
+
+
 def run_all() -> list[EvalCase]:
     with tempfile.TemporaryDirectory(prefix="ody_frontier_eval_", ignore_cleanup_errors=True) as td:
         tmp = Path(td)
@@ -339,6 +397,8 @@ def run_all() -> list[EvalCase]:
             _eval_counterfactual(tmp),
             _eval_a2a(tmp),
             _eval_proactive_hooks(tmp),
+            _eval_generalist_life_graph_no_vc(tmp),
+            _eval_task_graph_escalation(tmp),
         ]
 
 

@@ -195,7 +195,7 @@ async def start_daemons(
         morning_brief = MorningBriefEngine(
             apps, eng.finance_desk, eng.goals, conn.owed, journal,
             now=now, at=settings.morning_brief_at, tz=settings.tz, people_graph=eng.people_graph,
-            founder_graph=eng.founder_graph, stealth_radar=eng.stealth_radar,
+            founder_graph=eng.founder_graph, life_graph=eng.life_graph, stealth_radar=eng.stealth_radar,
             shadow_twin=eng.shadow_twin, counterfactual=eng.counterfactual,
         )
         conversation.morning = morning_brief

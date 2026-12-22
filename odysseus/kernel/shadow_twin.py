@@ -177,6 +177,7 @@ class ShadowTwinEngine:
         *,
         apps: Any = None,
         founder_graph: Any = None,
+        life_graph: Any = None,
         second_call: Any = None,
         fast_model: str = "",
         notify: Any = None,
@@ -188,6 +189,7 @@ class ShadowTwinEngine:
         self._journal = journal
         self._apps = apps
         self._founder_graph = founder_graph
+        self._life_graph = life_graph
         self._second_call = second_call
         self._fast_model = fast_model
         self._notify = notify
@@ -220,26 +222,40 @@ class ShadowTwinEngine:
         return [str(r["lesson"]).strip() for r in rows if str(r["lesson"]).strip()]
 
     def _founder_context(self, sender_email: str, sender_name: str) -> tuple[bool, str]:
-        if self._founder_graph is None or not hasattr(self._founder_graph, "recall"):
-            return False, ""
         q = sender_email or sender_name
         if not q:
             return False, ""
-        try:
-            hits = self._founder_graph.recall(q, limit=2) or []
-        except Exception:
-            return False, ""
-        if not hits:
-            return False, ""
-        top = hits[0]
-        parts = [f"{top.get('canonical_name', '')}"]
-        if top.get("current_company"):
-            parts.append(f"({top['current_company']})")
-        if top.get("status"):
-            parts.append(f"status={top['status']}")
-        if top.get("warmest_path"):
-            parts.append(f"path={top['warmest_path']}")
-        return True, " ".join(p for p in parts if p)
+        if self._founder_graph is not None and hasattr(self._founder_graph, "recall"):
+            try:
+                hits = self._founder_graph.recall(q, limit=2) or []
+            except Exception:
+                hits = []
+            if hits:
+                top = hits[0]
+                parts = [f"{top.get('canonical_name', '')}"]
+                if top.get("current_company"):
+                    parts.append(f"({top['current_company']})")
+                if top.get("status"):
+                    parts.append(f"status={top['status']}")
+                if top.get("warmest_path"):
+                    parts.append(f"path={top['warmest_path']}")
+                return True, " ".join(p for p in parts if p)
+        if self._life_graph is not None and hasattr(self._life_graph, "recall"):
+            try:
+                lhits = self._life_graph.recall(q, limit=1) or []
+            except Exception:
+                lhits = []
+            if lhits:
+                top = lhits[0]
+                parts = [f"{top.get('canonical_name', '')}"]
+                if top.get("organization"):
+                    parts.append(f"({top['organization']})")
+                if top.get("relation"):
+                    parts.append(f"relation={top['relation']}")
+                if top.get("city"):
+                    parts.append(f"city={top['city']}")
+                return True, " ".join(p for p in parts if p)
+        return False, ""
 
     async def _free_slots_hint(self) -> str:
         if self._apps is None or not hasattr(self._apps, "busy_between"):

@@ -159,6 +159,7 @@ class CounterfactualSpatialEngine:
         *,
         decisions: Any = None,
         founder_graph: Any = None,
+        life_graph: Any = None,
         stealth_radar: Any = None,
         apps: Any = None,
         now: Callable[[], datetime] = datetime.now,
@@ -168,6 +169,7 @@ class CounterfactualSpatialEngine:
         self._journal = journal
         self._decisions = decisions
         self._founder_graph = founder_graph
+        self._life_graph = life_graph
         self._stealth_radar = stealth_radar
         self._apps = apps
         self._now = now
@@ -340,35 +342,41 @@ class CounterfactualSpatialEngine:
 
         ref_now = self._now()
         matches: list[dict[str, Any]] = []
+        seen_names: set[str] = set()
+        has_founder_tbl = False
+        ents: list[dict[str, Any]] = []
+        asserts_map: dict[str, str] = {}
+        emails_map: dict[str, str] = {}
         with self._db._read_conn() as conn:
-            if not self._table_exists(conn, "founder_entities"):
-                return {
-                    "destinations": destinations,
-                    "matches": [],
-                    "drafts_staged": 0,
-                    "markdown": "Travel detected, but Founder Intelligence Graph is not enabled here.",
-                }
-            ents = [
-                dict(r)
-                for r in conn.execute(
-                    "SELECT * FROM founder_entities WHERE tenant_id = ? AND merged_into = '' AND status != 'passed' LIMIT 500",
-                    (self._tid,),
-                ).fetchall()
-            ]
-            asserts_map: dict[str, str] = {}
-            if self._table_exists(conn, "founder_assertions"):
-                for a in conn.execute(
-                    "SELECT founder_id, object_val FROM founder_assertions WHERE tenant_id = ? AND valid_until = ''",
-                    (self._tid,),
-                ).fetchall():
-                    asserts_map[a["founder_id"]] = asserts_map.get(a["founder_id"], "") + " " + str(a["object_val"] or "")
-            emails_map: dict[str, str] = {}
-            if self._table_exists(conn, "founder_identifiers"):
-                for ident in conn.execute(
-                    "SELECT founder_id, value FROM founder_identifiers WHERE tenant_id = ? AND kind = 'email'",
-                    (self._tid,),
-                ).fetchall():
-                    emails_map.setdefault(ident["founder_id"], str(ident["value"]))
+            has_founder_tbl = self._table_exists(conn, "founder_entities")
+            if has_founder_tbl:
+                ents = [
+                    dict(r)
+                    for r in conn.execute(
+                        "SELECT * FROM founder_entities WHERE tenant_id = ? AND merged_into = '' AND status != 'passed' LIMIT 500",
+                        (self._tid,),
+                    ).fetchall()
+                ]
+                if self._table_exists(conn, "founder_assertions"):
+                    for a in conn.execute(
+                        "SELECT founder_id, object_val FROM founder_assertions WHERE tenant_id = ? AND valid_until = ''",
+                        (self._tid,),
+                    ).fetchall():
+                        asserts_map[a["founder_id"]] = asserts_map.get(a["founder_id"], "") + " " + str(a["object_val"] or "")
+                if self._table_exists(conn, "founder_identifiers"):
+                    for ident in conn.execute(
+                        "SELECT founder_id, value FROM founder_identifiers WHERE tenant_id = ? AND kind = 'email'",
+                        (self._tid,),
+                    ).fetchall():
+                        emails_map.setdefault(ident["founder_id"], str(ident["value"]))
+
+        if not has_founder_tbl and self._life_graph is None:
+            return {
+                "destinations": destinations,
+                "matches": [],
+                "drafts_staged": 0,
+                "markdown": "Travel detected, but no contact graph is enabled here.",
+            }
 
         for dest in destinations:
             cname = dest["city"]
@@ -385,8 +393,8 @@ class CounterfactualSpatialEngine:
                 ped = int(e.get("pedigree_score") or 0)
                 mom = int(e.get("momentum_score") or 0)
                 rel = float(e.get("relationship_score") or 0.0)
-                # High conviction + high neglect = top serendipity coffee ping
                 serendipity = round(0.45 * (ped + mom) + 0.35 * min(180, days_ago) * 0.5 + 0.2 * max(0.0, 100.0 - rel), 1)
+                seen_names.add(str(e["canonical_name"]).strip().lower())
                 matches.append({
                     "founder_id": e["id"],
                     "name": e["canonical_name"],
@@ -400,6 +408,32 @@ class CounterfactualSpatialEngine:
                     "serendipity_score": serendipity,
                     "email": emails_map.get(e["id"], ""),
                 })
+            if self._life_graph is not None and hasattr(self._life_graph, "city_contacts"):
+                try:
+                    for lc in self._life_graph.city_contacts(cname, aliases, limit=limit) or []:
+                        nm_key = str(lc.get("name") or "").strip().lower()
+                        if not nm_key or nm_key in seen_names:
+                            continue
+                        seen_names.add(nm_key)
+                        days_ago = _days_since(str(lc.get("last_touched_at") or ""), ref_now)
+                        imp = int(lc.get("importance_score") or 50)
+                        rel = float(lc.get("relationship_score") or 0.0)
+                        serendipity = round(0.45 * imp + 0.35 * min(180, days_ago) * 0.5 + 0.2 * max(0.0, 100.0 - rel), 1)
+                        matches.append({
+                            "contact_id": lc.get("id", ""),
+                            "name": lc["name"],
+                            "company": lc.get("organization", ""),
+                            "city": cname,
+                            "status": lc.get("relation", "contact"),
+                            "days_since_touch": days_ago,
+                            "pedigree_score": imp,
+                            "momentum_score": 0,
+                            "relationship_score": round(rel, 1),
+                            "serendipity_score": serendipity,
+                            "email": lc.get("email", ""),
+                        })
+                except Exception:
+                    pass
 
         matches.sort(key=lambda x: -x["serendipity_score"])
         matches = matches[: max(1, min(25, int(limit)))]

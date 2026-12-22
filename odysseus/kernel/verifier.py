@@ -48,6 +48,7 @@ class PostConditionVerifier:
     MUTATION_TOOLS = frozenset({
         "mail_send",
         "mail_reply",
+        "mail_draft",
         "calendar_create",
         "calendar_change",
         "calendar_delete",
@@ -56,6 +57,15 @@ class PostConditionVerifier:
         "card_create",
         "schedule",
         "goal_create",
+        "contact_upsert",
+        "build_living_microapp",
+        "render_pdf",
+        "build_deck",
+        "edit_artifact",
+        "page_publish",
+        "a2a_request_intro",
+        "skill_compile_promote",
+        "task_plan_create",
     })
 
     def verify(self, tool_name: str, args: dict[str, Any], result: dict[str, Any]) -> VerificationResult:
@@ -100,6 +110,70 @@ class PostConditionVerifier:
                 reason="missing_calendar_confirmation",
                 hint="Verify via `calendar_list` that the event reflects the change before telling the owner.",
             )
+        return VerificationResult(ok=True)
+
+    def verify_postcondition(
+        self,
+        tool_name: str,
+        args: dict[str, Any],
+        result: dict[str, Any],
+        expected: str = "",
+    ) -> VerificationResult:
+        """Verify tool mutation safety PLUS an explicit post-condition expression.
+
+        Supported `expected` rules:
+          - `""` or `"no_error"` : base `verify()` check only
+          - `"non_empty"`        : result text must be non-empty
+          - `"contains:<text>"`  : case-insensitive substring must appear
+          - `"json_key:<key>"`   : JSON payload must contain non-null `<key>`
+        """
+        base = self.verify(tool_name, args, result)
+        if not base.ok:
+            return base
+        rule = str(expected or "").strip()
+        if not rule or rule.lower() == "no_error":
+            return base
+
+        raw = result.get("content")
+        if isinstance(raw, list):
+            text = "\n".join(str(b.get("text", "")) for b in raw if isinstance(b, dict)).strip()
+        else:
+            text = str(raw or "").strip()
+
+        if rule.lower() == "non_empty":
+            if not text:
+                return VerificationResult(ok=False, silent_failure=True, reason="postcondition_unmet", hint="Expected non-empty output.")
+            return VerificationResult(ok=True)
+        if rule.lower().startswith("contains:"):
+            needle = rule.split(":", 1)[1].strip()
+            if needle and needle.lower() not in text.lower():
+                return VerificationResult(
+                    ok=False,
+                    silent_failure=True,
+                    reason="postcondition_unmet",
+                    hint=f"Expected output to contain {needle!r}.",
+                )
+            return VerificationResult(ok=True)
+        if rule.lower().startswith("json_key:"):
+            key = rule.split(":", 1)[1].strip()
+            import json
+            try:
+                parsed = json.loads(text)
+            except ValueError:
+                return VerificationResult(
+                    ok=False,
+                    silent_failure=True,
+                    reason="postcondition_unmet",
+                    hint=f"Expected valid JSON containing key {key!r}.",
+                )
+            if not isinstance(parsed, dict) or key not in parsed or parsed[key] is None:
+                return VerificationResult(
+                    ok=False,
+                    silent_failure=True,
+                    reason="postcondition_unmet",
+                    hint=f"JSON output missing required non-null key {key!r}.",
+                )
+            return VerificationResult(ok=True)
         return VerificationResult(ok=True)
 
 

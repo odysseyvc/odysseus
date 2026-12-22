@@ -43,6 +43,7 @@ class MorningBriefEngine:
         tz: str = "",
         people_graph: Any = None,
         founder_graph: Any = None,
+        life_graph: Any = None,
         stealth_radar: Any = None,
         shadow_twin: Any = None,
         counterfactual: Any = None,
@@ -57,6 +58,7 @@ class MorningBriefEngine:
         self._tz = (tz or "").strip()
         self._people_graph = people_graph
         self._founder_graph = founder_graph
+        self._life_graph = life_graph
         self._stealth_radar = stealth_radar
         self._shadow_twin = shadow_twin
         self._counterfactual = counterfactual
@@ -165,6 +167,14 @@ class MorningBriefEngine:
                     who = str(top_sd.get("sender_name") or top_sd.get("sender_email") or "Contact").strip()
                     subj = str(top_sd.get("subject") or "").strip()[:42]
                     bullets.append(f"- **Shadow drafts ({len(staged)}):** {who} ({subj}) ready in Gmail Drafts.")
+            except Exception:
+                pass
+
+        if len(bullets) < 5 and self._life_graph is not None and hasattr(self._life_graph, "recall"):
+            try:
+                due_l = self._life_graph.recall("", follow_up_due=True, limit=2) or []
+                if due_l:
+                    bullets.append(f"- **Follow-ups due ({len(due_l)}):** {due_l[0]['canonical_name']}" + (f" ({due_l[0].get('organization')})" if due_l[0].get("organization") else ""))
             except Exception:
                 pass
 

@@ -199,6 +199,7 @@ class MultimodalCaptureEngine:
         journal: Journal,
         *,
         founder_graph: Any = None,
+        life_graph: Any = None,
         knowledge: Any = None,
         schedule: Any = None,
         apps: Any = None,
@@ -212,6 +213,7 @@ class MultimodalCaptureEngine:
     ):
         self._journal = journal
         self._founder_graph = founder_graph
+        self._life_graph = life_graph
         self._knowledge = knowledge
         self._schedule = schedule
         self._apps = apps
@@ -233,8 +235,30 @@ class MultimodalCaptureEngine:
         parsed = parse_brain_dump(transcript, now=self._now())
         actions: list[str] = []
         founder_id = ""
+        contact_id = ""
         reminder_id = ""
         draft_staged = False
+
+        if self._life_graph is not None and (parsed["person_name"] or parsed["company"]):
+            try:
+                lres = self._life_graph.upsert_contact({
+                    "name": parsed["person_name"] or parsed["company"],
+                    "organization": parsed["company"],
+                    "role": parsed["role"],
+                    "email": parsed["email"],
+                    "linkedin": parsed["linkedin_url"],
+                    "handle": parsed["github_handle"] or parsed["x_handle"],
+                    "city": parsed["city"],
+                    "follow_up_at": parsed["revisit_date"],
+                    "channel": "voice_debrief",
+                    "summary": parsed["summary"],
+                    "tags": [parsed["city"]] if parsed["city"] else [],
+                })
+                if isinstance(lres, dict):
+                    contact_id = str(lres.get("id") or "")
+                actions.append(f"LifeGraph updated ({parsed['person_name'] or parsed['company']})")
+            except Exception as exc:
+                self._journal.write("error", where="capture.life_graph", error=type(exc).__name__)
 
         if self._founder_graph is not None and (parsed["person_name"] or parsed["company"]):
             item = {
@@ -304,10 +328,11 @@ class MultimodalCaptureEngine:
             except Exception as exc:
                 self._journal.write("error", where="capture.draft", error=type(exc).__name__)
 
-        self._journal.write("capture", action="brain_dump", founder_id=founder_id, reminder_id=reminder_id, draft=draft_staged)
+        self._journal.write("capture", action="brain_dump", founder_id=founder_id, contact_id=contact_id, reminder_id=reminder_id, draft=draft_staged)
         return {
             "parsed": parsed,
             "founder_id": founder_id,
+            "contact_id": contact_id,
             "reminder_id": reminder_id,
             "draft_staged": draft_staged,
             "actions": actions,
@@ -334,6 +359,28 @@ class MultimodalCaptureEngine:
         for c in contacts:
             warm_path = ""
             founder_id = ""
+            contact_id = ""
+            if self._life_graph is not None:
+                try:
+                    existing_l = self._life_graph.recall(c.get("email") or c.get("name") or c.get("company"), limit=1) or []
+                    if existing_l and not warm_path:
+                        warm_path = f"Known contact ({existing_l[0].get('relation', 'contact')}, warmth={existing_l[0].get('relationship_score', 0)})"
+                    lres = self._life_graph.upsert_contact({
+                        "name": c["name"] or c["company"] or c["email"],
+                        "organization": c["company"],
+                        "role": c["role"],
+                        "email": c["email"],
+                        "phone": c["phone"],
+                        "linkedin": c["linkedin_url"],
+                        "handle": c["github_handle"] or c["x_handle"],
+                        "city": c["city"],
+                        "channel": "photo_capture",
+                        "summary": c["raw"],
+                    })
+                    if isinstance(lres, dict):
+                        contact_id = str(lres.get("id") or "")
+                except Exception as exc:
+                    self._journal.write("error", where="capture.photo_life", error=type(exc).__name__)
             if self._founder_graph is not None:
                 try:
                     existing = self._founder_graph.recall(c.get("email") or c.get("name") or c.get("company"), limit=1) or []
@@ -374,7 +421,7 @@ class MultimodalCaptureEngine:
                     drafts_staged += 1
                 except Exception:
                     pass
-            enriched.append({**c, "founder_id": founder_id, "warm_path": warm_path, "draft_staged": drafted})
+            enriched.append({**c, "founder_id": founder_id, "contact_id": contact_id, "warm_path": warm_path, "draft_staged": drafted})
         self._journal.write("capture", action="photo_intel", contacts=len(enriched), drafts=drafts_staged)
         return {"contacts": enriched, "drafts_staged": drafts_staged}
 

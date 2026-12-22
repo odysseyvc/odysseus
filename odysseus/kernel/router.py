@@ -66,7 +66,7 @@ DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
         re.compile(r"\b(email|emails|mail|gmail|inbox|reply|draft|thread|unread|cc|bcc|newsletter|sender|subject|forward|shadow\s+drafts?|shadow\s+twin)\b", re.I),
     ),
     "calendar": (
-        ("calendar_", "cal_", "meet_", "travel_serendipity_scan"),
+        ("calendar_", "cal_", "meet_", "travel_serendipity_scan", "contact_"),
         re.compile(r"\b(calendar|meeting|meetings|schedule|reschedule|slot|availability|free|busy|invite|zoom|gmeet|clash|conflict|tomorrow|agenda|lunch|dinner|coffee|flying\s+to|trip\s+to|travel(?:l)?ing\s+to|serendipity|who\s+should\s+i\s+(?:meet|catch\s+up))\b", re.I),
     ),
     "browser": (
@@ -82,12 +82,12 @@ DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
         re.compile(r"\b(card|virtual\s+card|pay|payment|spend|budget|bill|bills|subscription|subscriptions|charge|charges|invoice|bank|balance|transaction|transactions|refund|expense|money|\$|usd|inr)\b", re.I),
     ),
     "commitments": (
-        ("goal_", "workflow_", "owed_", "schedule", "routine", "checkin_", "list_schedule", "rule_keep"),
-        re.compile(r"\b(goal|goals|project|track|remind|reminder|routine|follow\s*up|follow-up|open\s+loop|owed|promised|deadline|multi-day|plan|workflow|watch)\b", re.I),
+        ("goal_", "workflow_", "task_plan_", "owed_", "schedule", "routine", "checkin_", "list_schedule", "rule_keep"),
+        re.compile(r"\b(goal|goals|project|track|remind|reminder|routine|follow\s*up|follow-up|open\s+loop|owed|promised|deadline|multi-day|plan|workflow|watch|task\s+graph|multi-?step\s+plan|checkpoint|escalat\w*)\b", re.I),
     ),
     "memory": (
-        ("kg_", "reflexion_", "remember", "recall", "note", "forget", "record_trajectory", "skill_"),
-        re.compile(r"\b(remember|recall|forgot|forget|memory|know\s+about|relationship|who\s+is|prefer|preference|fact|history|graph|learned|habit)\b", re.I),
+        ("kg_", "reflexion_", "contact_", "remember", "recall", "note", "forget", "record_trajectory", "skill_"),
+        re.compile(r"\b(remember|recall|forgot|forget|memory|know\s+about|relationship|who\s+is|prefer|preference|fact|history|graph|learned|habit|contacts?|address\s+book|follow[- ]?ups?|who\s+lives\s+in)\b", re.I),
     ),
     "swarm": (
         ("spawn_agents", "adversarial_debate", "ask_grok", "ask_specialist", "web_search", "web_search_many", "web_read", "x_find", "x_run"),

@@ -56,6 +56,8 @@ class EnginesBundle:
     microapps: Any = None
     capture_fanout: Any = None
     counterfactual: Any = None
+    life_graph: Any = None
+    task_graph: Any = None
     instructions_extra: str = ""
 
 
@@ -100,16 +102,18 @@ def build_engines(
     from ..kernel import evolve as evo_mod
     from ..kernel import group_firewall as grp_fw_mod
     from ..kernel import knowledge as kg_mod
+    from ..kernel import life_graph as life_graph_mod
     from ..kernel import people_graph as pg_mod
     from ..kernel import reflexion as refl_mod
     from ..kernel import swarm as swarm_mod
 
     eng.knowledge_graph = kg_mod.KnowledgeGraph(unified_db, str(settings.owner_id), journal, now=now)
+    eng.life_graph = life_graph_mod.LifeGraph(unified_db, str(settings.owner_id), journal, knowledge=eng.knowledge_graph, now=now)
     eng.people_graph = pg_mod.PeopleGraphIndexer(eng.knowledge_graph)
     eng.evolution_engine = evo_mod.EvolutionEngine(unified_db, str(settings.owner_id), journal, skill_store=conn.skills, now=now)
     eng.reflexion_store = refl_mod.ReflexionStore(unified_db, str(settings.owner_id), journal, evolution=eng.evolution_engine, now=now)
     eng.group_firewall_bridge = grp_fw_mod.GroupFirewallBridge(unified_db, str(settings.owner_id), journal, owner_chat=conn.own_chat, now=now)
-    eng.instructions_extra += "\n\n" + kg_mod.PROMPT
+    eng.instructions_extra += "\n\n" + kg_mod.PROMPT + "\n\n" + life_graph_mod.PROMPT
 
     async def _on_browser_takeover(sid: str, url: str, reason: str, png: bytes, *, live_view_url: str = "") -> None:
         wa = web_app_box.get("web")
@@ -428,10 +432,15 @@ def build_engines(
     from ..kernel.event_bus import EventBus
     from ..kernel.memory_consolidator import MemoryConsolidator
     from ..kernel.prefetch import SpeculativePrefetcher
+    from ..kernel.task_graph import PROMPT as TASK_GRAPH_PROMPT, TaskGraphEngine
     from ..kernel.verifier import PostConditionVerifier
 
     eng.durable_journal = DurableRunJournal(unified_db, str(settings.owner_id), journal, now=now)
     eng.verifier = PostConditionVerifier()
+    eng.task_graph = TaskGraphEngine(
+        unified_db, str(settings.owner_id), journal,
+        verifier=eng.verifier, durable=eng.durable_journal, now=now,
+    )
     eng.code_mode_bridge = CodeModeBridge(
         journal, apps=conn.apps, db=unified_db, tenant_id=str(settings.owner_id),
         workspace=eng.workspace, taint=conn.gate.taint,
@@ -451,6 +460,7 @@ def build_engines(
     eng.prefetcher = SpeculativePrefetcher(
         unified_db, str(settings.owner_id),
         people_graph=eng.people_graph, goals=eng.goals, founder_graph=eng.founder_graph,
+        life_graph=eng.life_graph,
     )
     eng.clarify_broker = ClarifyBroker()
     from ..artifacts import ArtifactStudio
@@ -504,7 +514,7 @@ def build_engines(
 
     eng.shadow_twin = shadow_twin_mod.ShadowTwinEngine(
         unified_db, str(settings.owner_id), journal,
-        apps=conn.apps, founder_graph=eng.founder_graph,
+        apps=conn.apps, founder_graph=eng.founder_graph, life_graph=eng.life_graph,
         second_call=shared.second_call, fast_model=_fast_model,
         notify=_notify_cb, now=now,
     )
@@ -530,7 +540,8 @@ def build_engines(
         now=now,
     )
     eng.capture_fanout = capture_fanout_mod.MultimodalCaptureEngine(
-        journal, founder_graph=eng.founder_graph, knowledge=eng.knowledge_graph,
+        journal, founder_graph=eng.founder_graph, life_graph=eng.life_graph,
+        knowledge=eng.knowledge_graph,
         schedule=conn.schedule, apps=conn.apps, companion=eng.companion_bridge,
         exa=getattr(shared, "exa", None), shelf=conn.shelf,
         second_call=shared.second_call, fast_model=_fast_model,
@@ -538,7 +549,7 @@ def build_engines(
     )
     eng.counterfactual = counterfactual_mod.CounterfactualSpatialEngine(
         unified_db, str(settings.owner_id), journal,
-        decisions=conn.decisions, founder_graph=eng.founder_graph,
+        decisions=conn.decisions, founder_graph=eng.founder_graph, life_graph=eng.life_graph,
         stealth_radar=eng.stealth_radar, apps=conn.apps, now=now,
     )
     eng.instructions_extra += (
@@ -548,6 +559,7 @@ def build_engines(
         + "\n\n" + microapps_mod.PROMPT
         + "\n\n" + capture_fanout_mod.PROMPT
         + "\n\n" + counterfactual_mod.PROMPT
+        + "\n\n" + TASK_GRAPH_PROMPT
     )
 
     from ..kernel.nightly_evolution import NightlyEvolutionDaemon
@@ -580,7 +592,7 @@ def build_engines(
         reflexion=eng.reflexion_store, clarify_broker=eng.clarify_broker, workspace=eng.workspace,
         artifacts=eng.artifact_studio, shadow_twin=eng.shadow_twin, skill_compiler=eng.skill_compiler,
         debate_engine=eng.debate_engine, microapps=eng.microapps, capture_fanout=eng.capture_fanout,
-        counterfactual=eng.counterfactual,
+        counterfactual=eng.counterfactual, life_graph=eng.life_graph, task_graph=eng.task_graph,
         tainted_fn=lambda text: _after_reading(conn.gate.taint, text),
     )
     reg_handlers = {spec.name: spec.handler for spec in sota_registry.all()}

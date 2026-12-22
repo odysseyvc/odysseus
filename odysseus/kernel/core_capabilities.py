@@ -45,6 +45,8 @@ def build_sota_registry(
     microapps: Any = None,
     capture_fanout: Any = None,
     counterfactual: Any = None,
+    life_graph: Any = None,
+    task_graph: Any = None,
     group_firewall: tuple[Any, int] | None = None,
     tainted_fn: Any = None,
 ) -> CapabilityRegistry:
@@ -330,6 +332,12 @@ def build_sota_registry(
 
     if counterfactual is not None:
         counterfactual.register_into(reg)
+
+    if life_graph is not None:
+        life_graph.register_into(reg, tainted_fn=tainted_fn)
+
+    if task_graph is not None:
+        task_graph.register_into(reg, tainted_fn=tainted_fn)
 
     reg.audit()
     return reg
