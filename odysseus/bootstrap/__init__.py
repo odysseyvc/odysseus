@@ -97,6 +97,7 @@ async def assemble_assistant(
             shadow_twin=eng.shadow_twin, skill_compiler=eng.skill_compiler, debate_engine=eng.debate_engine,
             microapps=eng.microapps, capture_fanout=eng.capture_fanout, counterfactual=eng.counterfactual,
             life_graph=eng.life_graph, task_graph=eng.task_graph, doc_auditor=eng.doc_auditor,
+            receipts=eng.receipts, voice_broker=eng.voice_broker,
             group_firewall=(group_firewall, settings.owner_id) if (firm and group_firewall is not None) else None,
             fast_search=fast_search, api_health=conn.api_health,
             pack_bundles=conn.pack_bundles,
@@ -138,7 +139,7 @@ async def assemble_assistant(
                 system_prompt=sys_prompt, db=shared_db, tenant_id=str(settings.owner_id),
                 saas=eng.saas_control, tracing=shared.tracing, reflexion=eng.reflexion_store,
                 prefetcher=eng.prefetcher, slim_prompt=use_slim, durable=eng.durable_journal,
-                verifier=eng.verifier, api_health=conn.api_health, knowledge=eng.knowledge_graph,
+                verifier=eng.verifier, receipts=eng.receipts, api_health=conn.api_health, knowledge=eng.knowledge_graph,
                 sandbox_warmer=(conn.code_runner.warm if getattr(conn, "code_runner", None) is not None else None), **more,
             )
         else:

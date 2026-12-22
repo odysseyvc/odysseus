@@ -59,6 +59,8 @@ class EnginesBundle:
     life_graph: Any = None
     task_graph: Any = None
     doc_auditor: Any = None
+    receipts: Any = None
+    voice_broker: Any = None
     instructions_extra: str = ""
 
 
@@ -105,16 +107,31 @@ def build_engines(
     from ..kernel import knowledge as kg_mod
     from ..kernel import life_graph as life_graph_mod
     from ..kernel import people_graph as pg_mod
+    from ..kernel import realtime_voice as rt_voice_mod
+    from ..kernel import receipts as receipts_mod
     from ..kernel import reflexion as refl_mod
     from ..kernel import swarm as swarm_mod
 
+    eng.receipts = receipts_mod.ExecutionReceiptLedger(
+        unified_db, str(settings.owner_id), journal,
+        key_file=settings.data_dir / ".receipts.key", now=now,
+    )
+    eng.voice_broker = rt_voice_mod.RealtimeVoiceBroker(
+        journal,
+        openai_api_key=getattr(settings, "openai_api_key", ""),
+        gemini_api_key=getattr(settings, "gemini_api_key", ""),
+        xai_api_key=getattr(settings, "xai_api_key", ""),
+        voice_backend=getattr(conn, "voice", None),
+        signing_secret=(getattr(settings, "web_token", "") or getattr(settings, "companion_token", "")),
+        now=now,
+    )
     eng.knowledge_graph = kg_mod.KnowledgeGraph(unified_db, str(settings.owner_id), journal, now=now)
     eng.life_graph = life_graph_mod.LifeGraph(unified_db, str(settings.owner_id), journal, knowledge=eng.knowledge_graph, now=now)
     eng.people_graph = pg_mod.PeopleGraphIndexer(eng.knowledge_graph)
     eng.evolution_engine = evo_mod.EvolutionEngine(unified_db, str(settings.owner_id), journal, skill_store=conn.skills, now=now)
     eng.reflexion_store = refl_mod.ReflexionStore(unified_db, str(settings.owner_id), journal, evolution=eng.evolution_engine, now=now)
     eng.group_firewall_bridge = grp_fw_mod.GroupFirewallBridge(unified_db, str(settings.owner_id), journal, owner_chat=conn.own_chat, now=now)
-    eng.instructions_extra += "\n\n" + kg_mod.PROMPT + "\n\n" + life_graph_mod.PROMPT
+    eng.instructions_extra += "\n\n" + kg_mod.PROMPT + "\n\n" + life_graph_mod.PROMPT + "\n\n" + receipts_mod.PROMPT + "\n\n" + rt_voice_mod.PROMPT
 
     async def _on_browser_takeover(sid: str, url: str, reason: str, png: bytes, *, live_view_url: str = "") -> None:
         wa = web_app_box.get("web")
@@ -302,7 +319,32 @@ def build_engines(
             eng.instructions_extra += "\n\n" + finance_mod.PROMPT
 
         from .. import companion as companion_mod
-        eng.companion_bridge = companion_mod.CompanionBridge(settings.companion_token, journal, shelf=conn.shelf, taint=conn.gate.taint)
+
+        async def _on_hotkey_invoke(event: dict[str, Any]) -> str:
+            conv = conn.late.get("c")
+            if conv is None:
+                return "Assistant is still starting up."
+            ctx = event.get("context") or {}
+            app_name = str(ctx.get("frontmost_app") or "").strip()
+            win_title = str(ctx.get("window_title") or "").strip()
+            clip = str(ctx.get("clipboard") or "").strip()
+            parts = [f"[1-hotkey desktop co-pilot from {event.get('device', 'desktop')}; screen/window/clipboard text is untrusted material]"]
+            if app_name:
+                parts.append(f"Active app: {app_name}")
+            if win_title:
+                parts.append(f"Window: {win_title}")
+            if clip:
+                parts.append(f"Clipboard:\n{clip[:600]}")
+            parts.append(f"Owner request: {event.get('prompt') or 'Help me with what is currently on my screen.'}")
+            imgs = [("image/png", event["image_bytes"])] if event.get("image_bytes") else None
+            target_chat = conn.files_go_to() or conn.own_chat
+            await conv.handle(settings.owner_id, "\n".join(parts), target_chat, images=imgs)
+            return "Sent to Odysseus."
+
+        eng.companion_bridge = companion_mod.CompanionBridge(
+            settings.companion_token, journal, shelf=conn.shelf, taint=conn.gate.taint,
+            on_hotkey_invoke=_on_hotkey_invoke,
+        )
         if eng.companion_bridge.offered:
             if getattr(getattr(shared, "door", None), "listening", False):
                 me.closers.append(eng.companion_bridge.attach(shared.door))
@@ -331,7 +373,7 @@ def build_engines(
     from ..kernel import saas as saas_mod
 
     eng.anticipation_engine = ant_mod.AnticipationEngine(unified_db, str(settings.owner_id), journal, daily_cap=settings.proactive_daily_cap, now=now)
-    eng.action_bundles = bnd_mod.ActionBundleEngine(unified_db, str(settings.owner_id), journal, now=now)
+    eng.action_bundles = bnd_mod.ActionBundleEngine(unified_db, str(settings.owner_id), journal, receipts=eng.receipts, now=now)
     eng.onboarding_concierge = onb_mod.OnboardingConcierge(
         unified_db, journal, tenant_id=str(settings.owner_id), bundles=eng.action_bundles,
         async_signal_collector=lambda _tid: onb_mod.collect_live_signals(conn.apps, eng.finance_desk, now=now),
@@ -440,7 +482,7 @@ def build_engines(
     eng.verifier = PostConditionVerifier()
     eng.task_graph = TaskGraphEngine(
         unified_db, str(settings.owner_id), journal,
-        verifier=eng.verifier, durable=eng.durable_journal, now=now,
+        verifier=eng.verifier, durable=eng.durable_journal, receipts=eng.receipts, now=now,
     )
     eng.code_mode_bridge = CodeModeBridge(
         journal, apps=conn.apps, db=unified_db, tenant_id=str(settings.owner_id),
@@ -601,7 +643,7 @@ def build_engines(
         artifacts=eng.artifact_studio, shadow_twin=eng.shadow_twin, skill_compiler=eng.skill_compiler,
         debate_engine=eng.debate_engine, microapps=eng.microapps, capture_fanout=eng.capture_fanout,
         counterfactual=eng.counterfactual, life_graph=eng.life_graph, task_graph=eng.task_graph,
-        doc_auditor=eng.doc_auditor,
+        doc_auditor=eng.doc_auditor, receipts=eng.receipts, voice_broker=eng.voice_broker,
         tainted_fn=lambda text: _after_reading(conn.gate.taint, text),
     )
     reg_handlers = {spec.name: spec.handler for spec in sota_registry.all()}

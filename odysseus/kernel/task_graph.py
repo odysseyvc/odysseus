@@ -144,6 +144,7 @@ class TaskGraphEngine:
         *,
         verifier: PostConditionVerifier | None = None,
         durable: Any = None,
+        receipts: Any = None,
         now: Callable[[], datetime] = datetime.now,
     ):
         self._db = db
@@ -151,6 +152,7 @@ class TaskGraphEngine:
         self._journal = journal
         self._verifier = verifier or PostConditionVerifier()
         self._durable = durable
+        self._receipts = receipts
         self._now = now
         with self._db._lock:
             self._db._conn.executescript(TASK_GRAPH_SCHEMA_SQL)
@@ -345,6 +347,21 @@ class TaskGraphEngine:
         if g_status == "done" and self._durable is not None and hasattr(self._durable, "complete_run"):
             try:
                 self._durable.complete_run(gid, status="done", output="All DAG nodes verified.")
+            except Exception:
+                pass
+        if self._receipts is not None and new_status in ("verified", "escalated", "failed"):
+            try:
+                r_status = "verified" if new_status == "verified" else "failed"
+                self._receipts.record(
+                    tname or f"dag_node:{nid}",
+                    targs,
+                    json.dumps(result, ensure_ascii=False, default=str)[:1000],
+                    status=r_status,
+                    action_summary=f"DAG {nid}: {node['title']}",
+                    verification_reason=note,
+                    evidence={"node_id": nid, "node_status": new_status, "strategy_tier": new_tier},
+                    graph_id=gid,
+                )
             except Exception:
                 pass
         self._journal.write("task_graph", action="node_outcome", graph_id=gid, node_id=nid, ok=ver.ok, status=new_status, tier=new_tier)

@@ -162,6 +162,8 @@ class WebAppChannel:
         event_bus: Any = None,
         proactive: Any = None,
         gate: Any = None,
+        voice_broker: Any = None,
+        receipts: Any = None,
         connections_provider: Callable[[], list[dict[str, Any]]] | None = None,
         public_url: str = "",
         clock: Callable[[], float] = time.time,
@@ -184,6 +186,8 @@ class WebAppChannel:
         self._event_bus = event_bus
         self._proactive = proactive
         self._gate = gate
+        self._voice_broker = voice_broker
+        self._receipts = receipts
         self._connections_provider = connections_provider
         self._public_url = str(public_url or "").rstrip("/")
         self._clock = clock
@@ -237,6 +241,7 @@ class WebAppChannel:
             door.route("GET", "/app/api/today", self._handle_today),
             door.route("GET", "/app/api/inbox", self._handle_inbox),
             door.route("GET", "/app/api/workspace/files", self._handle_workspace_files),
+            door.route("GET", "/app/api/receipts", self._handle_receipts),
             door.route("POST", "/app/api/undo/{bundle_id}", self._handle_undo),
             door.route("POST", "/app/api/voice/session", self._handle_voice_session),
             door.route("GET", "/app/ws", self._handle_ws),
@@ -378,6 +383,20 @@ class WebAppChannel:
             return web.json_response({"error": "invalid_subdir"}, status=400, headers={"Cache-Control": "no-store"})
         return web.json_response({"files": files}, headers={"Cache-Control": "no-store"})
 
+    async def _handle_receipts(self, request: Any) -> Any:
+        from aiohttp import web
+        if not self.is_authenticated(request):
+            return web.Response(status=401, text="unauthorized")
+        if self._receipts is None:
+            return web.json_response({"receipts": [], "chain_verification": {"ok": True, "checked": 0}}, headers={"Cache-Control": "no-store"})
+        try:
+            lim = max(1, min(100, int(request.query.get("limit") or 25)))
+        except ValueError:
+            lim = 25
+        items = self._receipts.list_receipts(limit=lim)
+        chain = self._receipts.verify_chain(limit=max(lim, 200))
+        return web.json_response({"receipts": items, "chain_verification": chain}, headers={"Cache-Control": "no-store"})
+
     async def _handle_undo(self, request: Any) -> Any:
         from aiohttp import web
         if not self.is_authenticated(request):
@@ -409,6 +428,15 @@ class WebAppChannel:
             return web.Response(status=401, text="unauthorized")
         if self._voice_minter is not None:
             minted = await self._voice_minter("openai" if self._openai_key else "xai")
+            return web.json_response(minted, headers={"Cache-Control": "no-store"})
+        if self._voice_broker is not None:
+            try:
+                body = await request.json()
+            except Exception:
+                body = {}
+            pref = str((body or {}).get("provider") or "auto") if isinstance(body, dict) else "auto"
+            voice = str((body or {}).get("voice") or "verse") if isinstance(body, dict) else "verse"
+            minted = await self._voice_broker.create_session(preferred_provider=pref, voice=voice)
             return web.json_response(minted, headers={"Cache-Control": "no-store"})
         if self._openai_key:
             try:
@@ -606,6 +634,42 @@ class WebAppChannel:
                             )
                             self._tasks.add(task)
                             task.add_done_callback(self._tasks.discard)
+                elif mtype == "voice_start":
+                    if self._voice_broker is not None:
+                        pref = str(data.get("provider") or "auto")
+                        voice = str(data.get("voice") or "verse")
+                        sess = await self._voice_broker.create_session(preferred_provider=pref, voice=voice)
+                        await ws.send_json({"type": "voice_state", "state": "listening", "session": sess})
+                    else:
+                        await ws.send_json({"type": "voice_state", "state": "listening", "session": {"mode": "browser_speech", "barge_in": True}})
+                elif mtype == "voice_barge_in":
+                    vsid = str(data.get("voice_sid") or "")
+                    if self._voice_broker is not None:
+                        res = self._voice_broker.handle_barge_in(vsid)
+                    else:
+                        res = {"ok": True, "voice_sid": vsid, "cancelled_task": False, "state": "listening"}
+                    await ws.send_json({"type": "voice_state", **res})
+                elif mtype == "voice_audio":
+                    vsid = str(data.get("voice_sid") or "")
+                    b64 = str(data.get("audio_b64") or "")
+                    if self._voice_broker is not None and b64:
+                        try:
+                            raw_audio = base64.b64decode(b64)
+                        except Exception:
+                            raw_audio = b""
+                        ok, transcript = await self._voice_broker.transcribe_audio_chunk(raw_audio, filename=str(data.get("filename") or "voice.webm"))
+                        await ws.send_json({"type": "voice_transcript", "voice_sid": vsid, "ok": ok, "text": transcript})
+                        if ok and transcript:
+                            self._voice_broker.mark_turn_started(vsid)
+                            task = asyncio.create_task(self._conversation.handle(self._owner_id, transcript, self._chat))
+                            self._voice_broker.bind_turn_task(vsid, task)
+                            self._tasks.add(task)
+                            task.add_done_callback(self._tasks.discard)
+                elif mtype == "voice_end":
+                    vsid = str(data.get("voice_sid") or "")
+                    if self._voice_broker is not None:
+                        self._voice_broker.end_session(vsid)
+                    await ws.send_json({"type": "voice_state", "voice_sid": vsid, "state": "ended"})
                 elif mtype == "decision":
                     aid = str(data.get("approval_id") or "")
                     approved = bool(data.get("approved"))

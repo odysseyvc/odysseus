@@ -471,6 +471,60 @@ def _eval_generalist_microapps_4pack(tmp: Path) -> EvalCase:
     return EvalCase("e2e_generalist_living_microapps_4pack", ok, f"count={len(res)} all_csp_clean={ok}")
 
 
+def _eval_verifiable_receipts(tmp: Path) -> EvalCase:
+    from odysseus.kernel.receipts import ExecutionReceiptLedger
+    db = UnifiedDB(tmp / "rcpt_eval.db")
+    try:
+        j = Journal(tmp / "rcpt_eval.jsonl", echo=False)
+        led = ExecutionReceiptLedger(db, "eval", j, key_file=tmp / "rcpt.key")
+        r1 = led.record("mail_draft", {"to": "a@example.com"}, "ok sk-ant-api03-SECRET1234567890abcdef", action_summary="Drafted mail")
+        led.record("calendar_create", {"title": "Sync"}, "Created event")
+        chain_ok = led.verify_chain()["ok"]
+        redacted = "SECRET1234567890abcdef" not in r1["action_summary"]
+        with db._lock:
+            db._conn.execute("UPDATE execution_receipts SET action_summary = 'TAMPERED' WHERE receipt_id = ?", (r1["receipt_id"],))
+            db._conn.commit()
+        tamper_caught = not led.verify_chain()["ok"]
+        ok = chain_ok and redacted and tamper_caught
+        return EvalCase("e2e_verifiable_execution_receipts_chain_and_tamper", ok, f"chain_ok={chain_ok} redacted={redacted} tamper_caught={tamper_caught}")
+    finally:
+        db.close()
+
+
+def _eval_realtime_voice_and_barge_in(tmp: Path) -> EvalCase:
+    from odysseus.kernel.realtime_voice import MAX_AUDIO_BYTES, RealtimeVoiceBroker, split_spoken_sentences
+    j = Journal(tmp / "rtv_eval.jsonl", echo=False)
+    vb = RealtimeVoiceBroker(j, gemini_api_key="gm-raw-secret-123", signing_secret="eval-sign")
+
+    async def _run() -> tuple[bool, bool, bool, bool]:
+        s = await vb.create_session(preferred_provider="gemini")
+        no_leak = "gm-raw-secret-123" not in str(s)
+        t = asyncio.create_task(asyncio.sleep(10))
+        vb.bind_turn_task(s["voice_sid"], t)
+        bi = vb.handle_barge_in(s["voice_sid"])
+        await asyncio.sleep(0)
+        barge_ok = bool(bi["cancelled_task"]) and t.cancelled()
+        big_ok, _ = await vb.transcribe_audio_chunk(b"a" * (MAX_AUDIO_BYTES + 1))
+        chunks = split_spoken_sentences("Hello! Visit https://example.com.\n```py\nx=1\n```\nReady.")
+        chunk_ok = len(chunks) >= 2 and all("http" not in c and "```" not in c for c in chunks)
+        return no_leak, barge_ok, (not big_ok), chunk_ok
+
+    no_leak, barge_ok, size_guard, chunk_ok = asyncio.run(_run())
+    ok = no_leak and barge_ok and size_guard and chunk_ok
+    return EvalCase("e2e_realtime_voice_and_barge_in_safety", ok, f"no_leak={no_leak} barge_ok={barge_ok} size_guard={size_guard}")
+
+
+def _eval_hotkey_copilot_taint(tmp: Path) -> EvalCase:
+    from odysseus.companion import CompanionBridge, build_hotkey_payload
+    j = Journal(tmp / "hk_eval.jsonl", echo=False)
+    taint = Taint()
+    cb = CompanionBridge("tok", j, taint=taint)
+    pkt = build_hotkey_payload("Explain", include_clipboard=False, include_screenshot=False, device="laptop")
+    res = asyncio.run(cb.handle_hotkey_invoke("laptop", {**pkt, "context": {"frontmost_app": "Editor", "window_title": "notes.md", "clipboard": "untrusted text"}}))
+    ok = bool(res.get("ok")) and any("desktop hotkey context" in s for s in taint.sources)
+    return EvalCase("e2e_hotkey_desktop_copilot_and_taint_isolation", ok, f"ok={res.get('ok')} tainted={ok}")
+
+
 def run_all() -> list[EvalCase]:
     with tempfile.TemporaryDirectory(prefix="ody_frontier_eval_", ignore_cleanup_errors=True) as td:
         tmp = Path(td)
@@ -489,6 +543,9 @@ def run_all() -> list[EvalCase]:
             _eval_browser_vision_and_diff(tmp),
             _eval_cross_doc_auditor(tmp),
             _eval_generalist_microapps_4pack(tmp),
+            _eval_verifiable_receipts(tmp),
+            _eval_realtime_voice_and_barge_in(tmp),
+            _eval_hotkey_copilot_taint(tmp),
         ]
 
 

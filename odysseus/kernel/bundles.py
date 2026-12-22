@@ -66,12 +66,14 @@ class ActionBundleEngine:
         journal: Journal,
         executor: ToolExecutor | None = None,
         *,
+        receipts: Any = None,
         now: Callable[[], datetime] = datetime.now,
     ):
         self._db = db
         self._tid = str(tenant_id)
         self._journal = journal
         self._executor = executor
+        self._receipts = receipts
         self._now = now
         with self._db._lock:
             self._db._conn.executescript(BUNDLE_SCHEMA_SQL)
@@ -168,6 +170,17 @@ class ActionBundleEngine:
             except Exception as e:
                 cok, cout = False, f"{type(e).__name__}: {e}"
             rollback_log.append({"for_step": done_step["id"], "tool": ctool, "ok": cok, "output": str(cout)[:300]})
+            if self._receipts is not None:
+                try:
+                    self._receipts.record(
+                        ctool, done_step.get("compensate_args") or {}, str(cout)[:800],
+                        status="rolled_back" if cok else "failed",
+                        action_summary=f"Rollback {done_step['id']} ({b['id']})",
+                        verification_reason="ok" if cok else "rollback_failed",
+                        evidence={"bundle_id": b["id"], "for_step": done_step["id"]},
+                    )
+                except Exception:
+                    pass
             if not cok:
                 rollback_ok = False
         final_status = "rolled_back" if rollback_ok else "partial_rollback_failed"
@@ -233,6 +246,17 @@ class ActionBundleEngine:
             except Exception as e:
                 ok, out = False, f"{type(e).__name__}: {e}"
             results.append({"step_id": step["id"], "tool": step["tool"], "ok": ok, "output": str(out)[:500]})
+            if self._receipts is not None:
+                try:
+                    self._receipts.record(
+                        step["tool"], step["arguments"], str(out)[:800],
+                        status="verified" if ok else "failed",
+                        action_summary=f"Bundle {b['id']} step {step['id']}: {step['summary']}",
+                        verification_reason="ok" if ok else "bundle_step_failed",
+                        evidence={"bundle_id": b["id"], "step_id": step["id"]},
+                    )
+                except Exception:
+                    pass
             if ok:
                 executed.append(step)
             else:
@@ -252,6 +276,17 @@ class ActionBundleEngine:
                 except Exception as e:
                     cok, cout = False, f"{type(e).__name__}: {e}"
                 rollback_log.append({"for_step": done_step["id"], "tool": ctool, "ok": cok, "output": str(cout)[:300]})
+                if self._receipts is not None:
+                    try:
+                        self._receipts.record(
+                            ctool, done_step.get("compensate_args") or {}, str(cout)[:800],
+                            status="rolled_back" if cok else "failed",
+                            action_summary=f"Saga rollback {done_step['id']} ({b['id']})",
+                            verification_reason="ok" if cok else "rollback_failed",
+                            evidence={"bundle_id": b["id"], "for_step": done_step["id"]},
+                        )
+                    except Exception:
+                        pass
                 if not cok:
                     rollback_ok = False
             final_status = "rolled_back" if rollback_ok else "partial_rollback_failed"

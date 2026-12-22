@@ -168,14 +168,17 @@
     <div style="font-size:13px;color:var(--muted)" id="voiceModeBadge">Initializing voice session</div>
     <div style="font-size:14px;color:#cbd5e1;min-height:22px" id="voiceCaption">Speak naturally — Odysseus will answer aloud.</div>
     <div class="card-actions">
+    <div style="display:flex;gap:8px;justify-content:center">
+      <button id="voiceInterruptBtn" type="button">Interrupt</button>
       <button id="voiceStopBtn" class="btn-no" type="button">End Voice Mode</button>
+    </div>
     </div>
   </div>
 </div>
 
 <script>
 const $=id=>document.getElementById(id);
-let ws=null, drafts={}, voiceMode=false, rec=null, pendingVisionB64='', activeTrace=null, traceStart=0, cachedToday=null;
+let ws=null, drafts={}, voiceMode=false, voiceSid='', rec=null, pendingVisionB64='', activeTrace=null, traceStart=0, cachedToday=null;
 const FLOOR_LABELS={
   money_and_virtual_cards:'Money & Virtual Cards',
   outbound_phone_calls:'Outbound Phone Calls',
@@ -595,6 +598,13 @@ function connect(){
       addMsg('sys', `File ready: ${m.name} (${m.bytes} bytes)`);
     } else if(m.type==='inbox_update'){
       refreshStatus();
+    } else if(m.type==='voice_state'){
+      if(m.session && m.session.voice_sid) voiceSid=m.session.voice_sid;
+      if(m.state && $('voiceTitle')) $('voiceTitle').textContent=m.state==='listening' ? 'Listening...' : (m.state==='ended' ? 'Voice Ended' : m.state);
+    } else if(m.type==='voice_transcript'){
+      if(m.text) $('voiceCaption').textContent=m.text;
+    } else if(m.type==='voice_speak'){
+      if(voiceMode && m.text && 'speechSynthesis' in window){ try{ speechSynthesis.speak(new SpeechSynthesisUtterance(String(m.text).slice(0,300))); }catch{} }
     } else if(m.type==='notice'){
       addMsg('sys', m.text);
     }
@@ -625,13 +635,22 @@ async function openWorkspace(){
 }
 if($('workspaceBtn')) $('workspaceBtn').onclick=openWorkspace;
 if($('wsClose')) $('wsClose').onclick=()=>$('wsOverlay').classList.remove('open');
+function interruptVoice(){
+  if('speechSynthesis' in window){ try{ speechSynthesis.cancel(); }catch{} }
+  if(ws && ws.readyState===1 && voiceSid){ ws.send(JSON.stringify({type:'voice_barge_in',voice_sid:voiceSid})); }
+  $('voiceTitle').textContent='Listening...';
+  $('voiceCaption').textContent='Interrupted — go ahead.';
+}
 function stopVoice(){
   voiceMode=false;
   if(rec){ try{ rec.stop(); }catch{} rec=null; }
   if('speechSynthesis' in window){ try{ speechSynthesis.cancel(); }catch{} }
+  if(ws && ws.readyState===1 && voiceSid){ ws.send(JSON.stringify({type:'voice_end',voice_sid:voiceSid})); }
+  voiceSid='';
   $('micBtn').classList.remove('live'); $('micBtn').textContent='Mic';
   $('voiceOverlay').classList.remove('open');
 }
+if($('voiceInterruptBtn')) $('voiceInterruptBtn').onclick=interruptVoice;
 $('voiceStopBtn').onclick=stopVoice;
 $('micBtn').onclick=async()=>{
   if(voiceMode){ stopVoice(); return; }
@@ -641,8 +660,10 @@ $('micBtn').onclick=async()=>{
   try{
     const r=await fetch('/app/api/voice/session',{method:'POST',credentials:'same-origin'});
     const d=r.ok ? await r.json() : {mode:'browser_speech'};
-    $('voiceModeBadge').textContent=d.mode==='webrtc_realtime' ? 'WebRTC Realtime Audio Ready' : 'Live Speech-to-Speech Ready';
+    if(d.voice_sid) voiceSid=d.voice_sid;
+    $('voiceModeBadge').textContent=d.mode==='webrtc_realtime' ? 'WebRTC Realtime Audio Ready' : (d.mode==='duplex_ws_relay' ? 'Realtime Audio Relay Ready' : 'Live Speech-to-Speech Ready');
   }catch{ $('voiceModeBadge').textContent='Live Speech-to-Speech Ready'; }
+  if(ws && ws.readyState===1){ ws.send(JSON.stringify({type:'voice_start',provider:'auto'})); }
   const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
   if(!SR){ $('voiceTitle').textContent='Voice Mode'; $('voiceCaption').textContent='Browser microphone recognition is not supported here — type in chat anytime.'; return; }
   $('voiceTitle').textContent='Listening...';

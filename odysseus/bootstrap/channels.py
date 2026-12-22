@@ -118,6 +118,8 @@ def build_channels(
             event_bus=eng.event_bus,
             proactive=getattr(conversation, "proactive", None),
             gate=conn.gate,
+            voice_broker=eng.voice_broker,
+            receipts=eng.receipts,
             public_url=settings.public_url,
             connections_provider=lambda: [
                 {"name": "Telegram", "connected": True, "detail": "Primary chat channel"},

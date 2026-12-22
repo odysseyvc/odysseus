@@ -211,6 +211,7 @@ class StatelessAgentRunner:
         slim_prompt: bool = False,
         durable: Any = None,
         verifier: Any = None,
+        receipts: Any = None,
         api_health: Any = None,
         knowledge: Any = None,
         sandbox_warmer: Callable[[], Awaitable[Any]] | None = None,
@@ -236,6 +237,7 @@ class StatelessAgentRunner:
         self._slim_prompt = bool(slim_prompt)
         self._durable = durable
         self._verifier = verifier
+        self._receipts = receipts
         self.api_health = api_health
         self._knowledge = knowledge
         self._sandbox_warmer = sandbox_warmer
@@ -1104,13 +1106,42 @@ class StatelessAgentRunner:
                         if tc.name not in (FIND_CAPABILITY_NAME, "tool_result_read", "session_search"):
                             executed_tools.append(tc.name)
                         deduped = progress.observe_result(f"mcp__{SERVER}__{tc.name}", tc.arguments, res_text)
+                        vr = None
                         if self._verifier is not None:
                             vr = self._verifier.verify(tc.name, tc.arguments, {"content": deduped, "is_error": False})
                             if vr.silent_failure:
                                 self._journal.write("verifier", tool=tc.name, ok=False, silent_failure=True, reason=vr.reason)
                                 deduped = deduped + f"\n[Verification warning: {vr.hint}]"
+                        if self._receipts is not None:
+                            from .verifier import PostConditionVerifier
+                            mut_tools = getattr(self._verifier, "MUTATION_TOOLS", PostConditionVerifier.MUTATION_TOOLS)
+                            if tc.name in mut_tools:
+                                try:
+                                    r_status = "failed" if (vr is not None and vr.silent_failure) else "verified"
+                                    r_reason = vr.reason if (vr is not None and vr.reason) else "ok"
+                                    self._receipts.record(
+                                        tc.name, tc.arguments, deduped,
+                                        status=r_status, action_summary=f"{tc.name}",
+                                        verification_reason=r_reason, run_id=str(durable_run_id or ""),
+                                    )
+                                except Exception:
+                                    pass
                         r["content"] = maybe_offload_result(tc.name, tc.id, deduped, cache_dir=cache_dir, budget=budget)
                         continue
+                    if self._receipts is not None:
+                        from .verifier import PostConditionVerifier
+                        mut_tools = getattr(self._verifier, "MUTATION_TOOLS", PostConditionVerifier.MUTATION_TOOLS)
+                        if tc.name in mut_tools:
+                            try:
+                                r_status = "denied" if res_text.startswith("Denied:") else "failed"
+                                r_reason = "denied_by_gate" if r_status == "denied" else "tool_error"
+                                self._receipts.record(
+                                    tc.name, tc.arguments, res_text,
+                                    status=r_status, action_summary=f"{tc.name}",
+                                    verification_reason=r_reason, run_id=str(durable_run_id or ""),
+                                )
+                            except Exception:
+                                pass
                     if res_text == NOT_FINISHED or res_text.startswith("Denied:"):
                         continue
                     had_tool_error = True

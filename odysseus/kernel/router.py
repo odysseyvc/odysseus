@@ -74,8 +74,8 @@ DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
         re.compile(r"\b(browse|browser|website|webpage|site|portal|login|sign\s*in|checkout|book|booking|reserve|reservation|ticket|flight|hotel|restaurant|form|click|fill|scrape|open\s+https?://|https?://)\b", re.I),
     ),
     "phone": (
-        ("phone_",),
-        re.compile(r"\b(call|phone|ring|dial|voicemail|receptionist|hold\s+music|negotiate|cancel\s+by\s+phone|speak\s+to|talk\s+to|call\s+me)\b", re.I),
+        ("phone_", "voice_copilot_"),
+        re.compile(r"\b(call|phone|ring|dial|voicemail|receptionist|hold\s+music|negotiate|cancel\s+by\s+phone|speak\s+to|talk\s+to|call\s+me|barge[- ]?in|voice\s+(?:orb|session|mode)|realtime\s+voice)\b", re.I),
     ),
     "finance": (
         ("card_", "finance_", "plaid_"),
@@ -94,16 +94,16 @@ DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
         re.compile(r"\b(research|deep\s+dive|compare|comparison|investigate|analyze|analysis|pros\s+and\s+cons|twitter|x\.com|grok|trending|breaking|news|sentiment|market|competitor|swarm|parallel|debate|red\s*team|stress[- ]?test|bull\s+(?:vs|and)\s+bear|kill[- ]?questions?|short[- ]?seller)\b", re.I),
     ),
     "bundles": (
-        ("bundle_", "anticipat", "evolve_", "reflexion_", "skill_compile_"),
-        re.compile(r"\b(bundle|rollback|undo|revert|approve|proactive|anticipate|quiet\s+hours|trust|autonomy|evolve|upgrade|mistake|correction|compile\s+skill|compiled\s+skills?|executable\s+skills?)\b", re.I),
+        ("bundle_", "anticipat", "evolve_", "reflexion_", "skill_compile_", "execution_receipt"),
+        re.compile(r"\b(bundle|rollback|undo|revert|approve|proactive|anticipate|quiet\s+hours|trust|autonomy|evolve|upgrade|mistake|correction|compile\s+skill|compiled\s+skills?|executable\s+skills?|receipt|receipts|proof|tamper|audit\s+trail|verify\s+(?:chain|execution))\b", re.I),
     ),
     "a2a": (
         ("a2a_", "peer_"),
         re.compile(r"\b(a2a|agent-to-agent|other\s+agent|their\s+assistant|negotiate\s+with|agent\s+card|well-known|double\s+opt[- ]?in|warm\s+intro\s+handshake|firm\s+mesh|mesh\s+sync|trust\s+peer|partner\s+agent)\b", re.I),
     ),
     "device": (
-        ("device_", "companion_", "capture_laptop_context"),
-        re.compile(r"\b(mac|laptop|desktop|computer|screen|screenshot|clipboard|local\s+file|terminal|window|my\s+pc|device|companion)\b", re.I),
+        ("device_", "companion_", "capture_laptop_context", "voice_copilot_"),
+        re.compile(r"\b(mac|laptop|desktop|computer|screen|screenshot|clipboard|local\s+file|terminal|window|my\s+pc|device|companion|hotkey|co-?pilot)\b", re.I),
     ),
     "media": (
         ("image_", "video_", "analyze_media", "canvas_", "page_", "build_living_microapp"),

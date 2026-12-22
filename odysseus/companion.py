@@ -24,11 +24,15 @@ import platform
 import secrets
 import subprocess
 import time
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from .gate import ALLOW, ASK, Gate
 from .journal import Journal
 from .taint import Taint
+
+HOTKEY_MAX_PER_MIN = 10
+HOTKEY_MAX_IMAGE_BYTES = 4 * 1024 * 1024
+HOTKEY_HISTORY_CAP = 25
 
 DEVICE_STATUS = "mcp__odysseus__device_status"
 DEVICE_CONTEXT = "mcp__odysseus__device_context"
@@ -54,15 +58,26 @@ def _err(text: str) -> dict[str, Any]:
 class CompanionBridge:
     """Server-side WebSocket bridge managing connected local companion devices."""
 
-    def __init__(self, token: str, journal: Journal, *, shelf: Any = None, taint: Taint | None = None,
-                 clock: Callable[[], float] = time.time):
+    def __init__(
+        self,
+        token: str,
+        journal: Journal,
+        *,
+        shelf: Any = None,
+        taint: Taint | None = None,
+        on_hotkey_invoke: Callable[[dict[str, Any]], Awaitable[str]] | None = None,
+        clock: Callable[[], float] = time.time,
+    ):
         self._token = str(token or "").strip()
         self._journal = journal
         self._shelf = shelf
         self._taint = taint
+        self._on_hotkey_invoke = on_hotkey_invoke
         self._clock = clock
         self._devices: dict[str, dict[str, Any]] = {}      # name -> {ws, os, connected_at, last_seen, capabilities}
         self._pending: dict[str, asyncio.Future] = {}      # req_id -> Future[dict]
+        self._hotkey_history: list[dict[str, Any]] = []    # metadata only (capped)
+        self._hotkey_timestamps: dict[str, list[float]] = {}
 
     @property
     def offered(self) -> bool:
@@ -160,6 +175,9 @@ class CompanionBridge:
                             dev_name = str(data.get("device") or dev_name)[:40]
                         elif data.get("type") == "pong" and dev_name in self._devices:
                             self._devices[dev_name]["last_seen"] = self._clock()
+                        elif data.get("type") == "hotkey_invoke":
+                            reply = await self.handle_hotkey_invoke(dev_name, data)
+                            await ws.send_json(reply)
                         elif data.get("id"):
                             self.resolve_response(data)
                 elif msg.type in (WSMsgType.ERROR, WSMsgType.CLOSE):
@@ -167,6 +185,92 @@ class CompanionBridge:
         finally:
             self.unregister_device(dev_name)
         return ws
+
+    def hotkey_stats(self) -> dict[str, Any]:
+        return {
+            "connected_devices": len(self._devices),
+            "device_names": sorted(self._devices.keys()),
+            "recent_hotkey_invocations": len(self._hotkey_history),
+            "last_hotkey": dict(self._hotkey_history[-1]) if self._hotkey_history else None,
+        }
+
+    async def handle_hotkey_invoke(self, device: str, payload: dict[str, Any]) -> dict[str, Any]:
+        req_id = str(payload.get("req_id") or payload.get("id") or ("hk_" + secrets.token_hex(4)))[:64]
+        clean_dev = "".join(c for c in str(device or "desktop") if c.isalnum() or c in "-_.")[:40] or "desktop"
+        now_ts = self._clock()
+        recent = [t for t in self._hotkey_timestamps.get(clean_dev, []) if now_ts - t < 60.0]
+        if len(recent) >= HOTKEY_MAX_PER_MIN:
+            self._hotkey_timestamps[clean_dev] = recent
+            self._journal.write("companion", action="hotkey_invoke", device=clean_dev, ok=False, error="rate_limited")
+            return {"type": "hotkey_reply", "req_id": req_id, "ok": False, "error": "rate_limited"}
+        recent.append(now_ts)
+        self._hotkey_timestamps[clean_dev] = recent
+
+        raw_img = b""
+        img_b64 = str(payload.get("image_b64") or "").strip()
+        if img_b64:
+            try:
+                raw_img = base64.b64decode(img_b64, validate=False)
+            except Exception:
+                return {"type": "hotkey_reply", "req_id": req_id, "ok": False, "error": "invalid_image_base64"}
+            if len(raw_img) > HOTKEY_MAX_IMAGE_BYTES:
+                self._journal.write("companion", action="hotkey_invoke", device=clean_dev, ok=False, error="screenshot_too_large")
+                return {"type": "hotkey_reply", "req_id": req_id, "ok": False, "error": "screenshot_too_large"}
+
+        ctx = payload.get("context") if isinstance(payload.get("context"), dict) else {}
+        safe_ctx = {
+            "os": str(ctx.get("os") or "")[:80],
+            "hostname": str(ctx.get("hostname") or "")[:80],
+            "frontmost_app": str(ctx.get("frontmost_app") or "")[:120],
+            "window_title": str(ctx.get("window_title") or "")[:200],
+            "clipboard": str(ctx.get("clipboard") or "")[:1000],
+        }
+        prompt = " ".join(str(payload.get("prompt") or "").split())[:1000] or "Help me with what is currently on my screen."
+
+        # Mandatory Taint invariant: desktop screen/window/clipboard text is untrusted external material.
+        if self._taint is not None:
+            self._taint.saw("desktop hotkey context")
+            taint_text = f"{safe_ctx['frontmost_app']} {safe_ctx['window_title']} {safe_ctx['clipboard']}".strip()
+            if taint_text:
+                self._taint.add(taint_text, "desktop hotkey context")
+            if raw_img:
+                self._taint.saw("desktop hotkey screenshot")
+
+        event = {
+            "req_id": req_id,
+            "device": clean_dev,
+            "prompt": prompt,
+            "context": safe_ctx,
+            "image_bytes": raw_img,
+            "has_image": bool(raw_img),
+            "at": now_ts,
+        }
+        reply_text = "Co-pilot context received."
+        ok = True
+        err = ""
+        if self._on_hotkey_invoke is not None:
+            try:
+                reply_text = str(await self._on_hotkey_invoke(event) or "Handled.")
+            except Exception as e:
+                ok = False
+                err = f"hotkey_handler_error ({type(e).__name__})"
+                reply_text = ""
+
+        meta = {
+            "req_id": req_id,
+            "device": clean_dev,
+            "frontmost_app": safe_ctx["frontmost_app"],
+            "has_image": bool(raw_img),
+            "ok": ok,
+            "at": now_ts,
+        }
+        self._hotkey_history.append(meta)
+        if len(self._hotkey_history) > HOTKEY_HISTORY_CAP:
+            self._hotkey_history = self._hotkey_history[-HOTKEY_HISTORY_CAP:]
+        self._journal.write("companion", action="hotkey_invoke", device=clean_dev, has_image=bool(raw_img), ok=ok)
+        if not ok:
+            return {"type": "hotkey_reply", "req_id": req_id, "ok": False, "error": err}
+        return {"type": "hotkey_reply", "req_id": req_id, "ok": True, "reply": reply_text[:2000]}
 
     def describe_act(self, args: dict[str, Any]) -> str:
         action = str(args.get("action") or "").strip().lower()
@@ -326,6 +430,14 @@ def local_execute_action(action: str, target: str, *, allow_scripts: bool = Fals
             r = subprocess.run(["osascript", "-e", f'display notification "{safe}" with title "Odysseus"'], capture_output=True, text=True, timeout=10)
             return (r.returncode == 0), (r.stderr or "Notification sent")
         return True, f"Notification: {target[:200]}"
+    if act == "clipboard_set":
+        if sys_name == "darwin":
+            r = subprocess.run(["pbcopy"], input=target, capture_output=True, text=True, timeout=10)
+            return (r.returncode == 0), (r.stderr or "Clipboard updated")
+        if sys_name == "windows":
+            r = subprocess.run(["clip"], input=target, capture_output=True, text=True, timeout=10)
+            return (r.returncode == 0), (r.stderr or "Clipboard updated")
+        return False, f"clipboard_set unsupported on {sys_name}"
     if act == "run_shortcut":
         if sys_name != "darwin":
             return False, "run_shortcut is only supported on macOS."
@@ -343,7 +455,7 @@ def local_execute_action(action: str, target: str, *, allow_scripts: bool = Fals
 
 def local_collect_context(include_clipboard: bool = False) -> dict[str, Any]:
     sys_name = platform.system().lower()
-    info: dict[str, Any] = {"os": platform.platform(), "hostname": platform.node(), "frontmost_app": ""}
+    info: dict[str, Any] = {"os": platform.platform(), "hostname": platform.node(), "frontmost_app": "", "window_title": ""}
     if sys_name == "darwin":
         try:
             r = subprocess.run(
@@ -359,7 +471,71 @@ def local_collect_context(include_clipboard: bool = False) -> dict[str, Any]:
                 info["clipboard"] = r.stdout[:1000]
             except Exception:
                 pass
+    elif sys_name == "windows":
+        try:
+            import ctypes
+            user32 = ctypes.windll.user32
+            hwnd = user32.GetForegroundWindow()
+            if hwnd:
+                length = user32.GetWindowTextLengthW(hwnd)
+                buf = ctypes.create_unicode_buffer(max(1, length + 1))
+                user32.GetWindowTextW(hwnd, buf, length + 1)
+                title = buf.value.strip()
+                info["window_title"] = title[:200]
+                info["frontmost_app"] = title.split(" - ")[-1][:120] if title else ""
+        except Exception:
+            pass
+        if include_clipboard:
+            try:
+                r = subprocess.run(
+                    ["powershell", "-NoProfile", "-Command", "Get-Clipboard"],
+                    capture_output=True, text=True, timeout=4,
+                )
+                if r.returncode == 0:
+                    info["clipboard"] = r.stdout[:1000]
+            except Exception:
+                pass
     return info
+
+
+def build_hotkey_payload(
+    prompt: str = "",
+    *,
+    include_clipboard: bool = True,
+    include_screenshot: bool = False,
+    device: str = "",
+) -> dict[str, Any]:
+    """Assemble one 1-hotkey desktop co-pilot invocation packet."""
+    clean_prompt = " ".join(str(prompt or "").split())[:1000] or "Help me with what is currently on my screen."
+    ctx = local_collect_context(include_clipboard=include_clipboard)
+    img_b64 = ""
+    if include_screenshot:
+        ok, data = local_take_screenshot()
+        if ok:
+            img_b64 = data
+    return {
+        "type": "hotkey_invoke",
+        "req_id": "hk_" + secrets.token_hex(6),
+        "device": device or platform.node() or "desktop",
+        "prompt": clean_prompt,
+        "context": ctx,
+        "image_b64": img_b64,
+    }
+
+
+def start_hotkey_listener(hotkey: str, on_trigger: Callable[[], None]) -> Any:
+    """Best-effort global hotkey listener using optional `pynput` (returns stoppable handle or None)."""
+    combo = str(hotkey or "").strip()
+    if not combo:
+        return None
+    try:
+        from pynput import keyboard  # type: ignore[import-not-found]
+        listener = keyboard.GlobalHotKeys({combo: on_trigger})
+        listener.daemon = True
+        listener.start()
+        return listener
+    except Exception:
+        return None
 
 
 def local_take_screenshot() -> tuple[bool, str]:
@@ -392,15 +568,28 @@ def local_take_screenshot() -> tuple[bool, str]:
         return False, f"screenshot unavailable ({type(e).__name__}: {e})"
 
 
-async def run_client(server_url: str, token: str, *, device_name: str = "", allow_scripts: bool = False) -> None:
+async def run_client(
+    server_url: str,
+    token: str,
+    *,
+    device_name: str = "",
+    allow_scripts: bool = False,
+    copilot: bool = False,
+    hotkey: str = "",
+) -> None:
     """Outbound WebSocket companion loop run on the owner's Mac or Windows machine."""
     import aiohttp
     ws_url = server_url.rstrip("/").replace("https://", "wss://").replace("http://", "ws://") + "/companion/ws"
     name = device_name or platform.node() or "desktop"
     os_name = platform.platform()
-    caps = ["context", "screenshot", "open_app", "open_url", "notify", "run_shortcut"] + (["applescript"] if allow_scripts else [])
+    caps = ["context", "screenshot", "open_app", "open_url", "notify", "clipboard_set", "run_shortcut"]
+    if allow_scripts:
+        caps.append("applescript")
+    if copilot or hotkey:
+        caps.append("hotkey_copilot")
     backoff = 2.0
     while True:
+        listener = None
         try:
             headers = {
                 "Authorization": f"Bearer {token}",
@@ -411,13 +600,23 @@ async def run_client(server_url: str, token: str, *, device_name: str = "", allo
             async with aiohttp.ClientSession() as session:
                 async with session.ws_connect(ws_url, headers=headers, heartbeat=25.0) as ws:
                     backoff = 2.0
+                    loop = asyncio.get_running_loop()
                     await ws.send_json({"type": "hello", "device": name, "os": os_name, "capabilities": caps})
+                    if copilot and hotkey:
+                        def _trigger() -> None:
+                            def _send() -> None:
+                                payload = build_hotkey_payload(include_clipboard=True, include_screenshot=True, device=name)
+                                asyncio.create_task(ws.send_json(payload))
+                            loop.call_soon_threadsafe(_send)
+                        listener = start_hotkey_listener(hotkey, _trigger)
                     async for msg in ws:
                         if msg.type != aiohttp.WSMsgType.TEXT:
                             continue
                         try:
                             req = json.loads(msg.data)
                         except ValueError:
+                            continue
+                        if req.get("type") == "hotkey_reply":
                             continue
                         req_id, method, params = req.get("id"), req.get("method"), req.get("params") or {}
                         if not req_id:
@@ -446,6 +645,12 @@ async def run_client(server_url: str, token: str, *, device_name: str = "", allo
         except Exception:
             await asyncio.sleep(backoff)
             backoff = min(60.0, backoff * 1.5)
+        finally:
+            if listener is not None:
+                try:
+                    listener.stop()
+                except Exception:
+                    pass
 
 
 PROMPT = (
@@ -463,7 +668,9 @@ if __name__ == "__main__":
     parser.add_argument("--token", default=os.environ.get("ODYSSEUS_COMPANION_TOKEN", ""), help="Companion bearer token")
     parser.add_argument("--device", default="", help="Friendly device name")
     parser.add_argument("--allow-scripts", action="store_true", help="Opt in to AppleScript execution on macOS")
+    parser.add_argument("--copilot", action="store_true", help="Enable 1-hotkey desktop co-pilot mode")
+    parser.add_argument("--hotkey", default="<ctrl>+<shift>+o", help="Global hotkey combo when --copilot is enabled")
     ns = parser.parse_args()
     if not ns.url or not ns.token:
         raise SystemExit("Set ODYSSEUS_PUBLIC_URL and ODYSSEUS_COMPANION_TOKEN (or pass --url and --token).")
-    asyncio.run(run_client(ns.url, ns.token, device_name=ns.device, allow_scripts=ns.allow_scripts))
+    asyncio.run(run_client(ns.url, ns.token, device_name=ns.device, allow_scripts=ns.allow_scripts, copilot=ns.copilot, hotkey=ns.hotkey))
