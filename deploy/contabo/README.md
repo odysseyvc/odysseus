@@ -80,7 +80,8 @@ docker exec -it odysseus python scripts/doctor.py --live
 ```
 Once healthy, your live surfaces and operator checks are available at:
 - **Health & Operator Status:** `https://bot.yourdomain.com/health` and `/status` via chat
-- **Native Web PWA (Chat + Live Voice + Vision + Canvas + Life Sweep + Trust Ladder):** `https://bot.yourdomain.com/app`
+- **Native Web PWA & Mission Control v2 (Chat + Shadow Drafts + Micro-Apps + Receipts/Watchers + Live Voice + Companion Installer):** `https://bot.yourdomain.com/app`
+- **Multi-Tenant Beta Controls (`ODYSSEUS_MODE=managed`):** Per-plan rate and resource quotas (`max_watchers`, `max_taught_demos`, `max_task_graphs`), hashed token rotation, fail-closed tenant suspension/reactivation, and secret-free isolation audit snapshots across all 7 stateful kernel engines (`odysseus/kernel/saas.py`).
 - **Personal Agent Scheduling Link (Humans + A2A):** `https://bot.yourdomain.com/meet/<your-handle>`
 - **Federated A2A Agent Card (Ed25519 Signed):** `https://bot.yourdomain.com/.well-known/agent.json`
 

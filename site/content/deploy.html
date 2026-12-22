@@ -110,7 +110,8 @@ fly deploy --ha=false</code></pre></div>
 <tr><th><code>ODYSSEUS_AUTO_REMEMBER</code></th><td><code>on</code></td><td>Saves user preferences and corrections seamlessly without interrupting with memory prompts</td></tr>
 <tr><th><code>ODYSSEUS_TZ</code></th><td>system clock</td><td>Your local time zone for reminders, morning digests and thread timestamps. Always set on a server.</td></tr>
 <tr><th><code>ODYSSEUS_MAX_TURNS</code></th><td>100</td><td>Soft turn guard per task (paired with <code>ODYSSEUS_TASK_STRETCH</code> and loop detection)</td></tr>
-<tr><th><code>ODYSSEUS_WEB_TOKEN</code></th><td>unset</td><td>Bearer secret enabling the built-in Web PWA at <code>/app</code></td></tr>
+<tr><th><code>ODYSSEUS_MODE</code></th><td><code>selfhost</code></td><td><code>selfhost</code> runs sovereign BYOK with no billing limits; <code>managed</code> enables <code>SaaSControlPlane</code> plan quotas (<code>max_watchers</code>, <code>max_taught_demos</code>, <code>max_task_graphs</code>), token rotation, suspension and isolation snapshots</td></tr>
+<tr><th><code>ODYSSEUS_WEB_TOKEN</code></th><td>unset</td><td>Bearer secret enabling the built-in Web PWA and Mission Control v2 modal at <code>/app</code></td></tr>
 <tr><th><code>ODYSSEUS_BROWSER_ASK_SIGNED_IN</code></th><td>on</td><td>Prompts before starting browser sessions authenticated as you</td></tr>
 </tbody>
 </table></div>
@@ -135,4 +136,4 @@ fly deploy --ha=false</code></pre></div>
 <div class="cmd"><pre><code>pip install -r requirements-dev.txt
 pytest
 tail -n 25 /data/journal.jsonl</code></pre></div>
-<p>For live provider checks and trace health on a running server, use <code>python scripts/doctor.py --live</code> and <code>python scripts/trace_scorecard.py</code>.</p>
+<p>For live provider checks, generalist evals and trace health on a running server, use <code>python scripts/doctor.py --live</code>, <code>python -m evals.live_generalist --dry-run</code>, <code>python -m evals.generalist_100</code>, <code>python -m evals.frontier_eval</code> and <code>python scripts/trace_scorecard.py</code>.</p>

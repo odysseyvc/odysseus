@@ -60,11 +60,69 @@ CREATE TABLE IF NOT EXISTS saas_webhook_events (
 """
 
 PLANS: dict[str, dict[str, Any]] = {
-    "free": {"name": "Starter", "monthly_usd": 0.0, "starter_credit_usd": 2.0, "req_per_hour": 30},
-    "pro": {"name": "Pro", "monthly_usd": 29.0, "starter_credit_usd": 25.0, "req_per_hour": 180},
-    "executive": {"name": "Executive", "monthly_usd": 99.0, "starter_credit_usd": 100.0, "req_per_hour": 600},
-    "byok": {"name": "Sovereign BYOK", "monthly_usd": 9.0, "starter_credit_usd": 0.0, "req_per_hour": 600},
+    "free": {
+        "name": "Starter",
+        "monthly_usd": 0.0,
+        "starter_credit_usd": 2.0,
+        "req_per_hour": 30,
+        "max_watchers": 5,
+        "max_taught_demos": 5,
+        "max_task_graphs": 10,
+    },
+    "pro": {
+        "name": "Pro",
+        "monthly_usd": 29.0,
+        "starter_credit_usd": 25.0,
+        "req_per_hour": 180,
+        "max_watchers": 25,
+        "max_taught_demos": 25,
+        "max_task_graphs": 50,
+    },
+    "executive": {
+        "name": "Executive",
+        "monthly_usd": 99.0,
+        "starter_credit_usd": 100.0,
+        "req_per_hour": 600,
+        "max_watchers": 100,
+        "max_taught_demos": 100,
+        "max_task_graphs": 200,
+    },
+    "byok": {
+        "name": "Sovereign BYOK",
+        "monthly_usd": 9.0,
+        "starter_credit_usd": 0.0,
+        "req_per_hour": 600,
+        "max_watchers": 100,
+        "max_taught_demos": 100,
+        "max_task_graphs": 200,
+    },
 }
+
+_RESOURCE_QUOTA_KEYS: dict[str, str] = {
+    "watchers": "max_watchers",
+    "web_watchers": "max_watchers",
+    "max_watchers": "max_watchers",
+    "taught_demos": "max_taught_demos",
+    "demos": "max_taught_demos",
+    "max_taught_demos": "max_taught_demos",
+    "task_graphs": "max_task_graphs",
+    "graphs": "max_task_graphs",
+    "max_task_graphs": "max_task_graphs",
+}
+
+_ISOLATION_AUDIT_TABLES: tuple[str, ...] = (
+    "life_entities",
+    "life_interactions",
+    "task_graphs",
+    "task_nodes",
+    "doc_audits",
+    "execution_receipts",
+    "web_watchers",
+    "web_watch_snapshots",
+    "taught_demonstrations",
+    "shadow_drafts",
+    "compiled_skill_candidates",
+)
 
 EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,120}\.[^@\s]{2,24}$")
 
@@ -217,6 +275,144 @@ class SaaSControlPlane:
                 raise KeyError("Unknown tenant.")
         self._journal.write("saas", action="set_byok", tenant=str(tenant_id), enabled=bool(key))
         return self.get_tenant(tenant_id) or {}
+
+    def check_resource_quota(self, tenant_id: str, resource: str, current_count: int) -> dict[str, Any]:
+        """Enforce per-plan resource caps (watchers, taught_demos, task_graphs) in managed mode."""
+        raw_res = str(resource or "").strip().lower()
+        quota_key = _RESOURCE_QUOTA_KEYS.get(raw_res)
+        if not quota_key:
+            raise ValueError(f"Unknown quota resource: {resource!r}")
+        cur = max(0, int(current_count))
+        if self.mode != "managed":
+            return {
+                "allowed": True,
+                "mode": "selfhost",
+                "resource": raw_res,
+                "quota_key": quota_key,
+                "current": cur,
+                "limit": None,
+                "remaining": None,
+            }
+        tid = str(tenant_id)
+        with self._db._lock:
+            row = self._db._conn.execute(
+                "SELECT plan, active FROM saas_tenants WHERE tenant_id = ?",
+                (tid,),
+            ).fetchone()
+        if row is None or not row["active"]:
+            raise QuotaExceededError("Account is inactive or not registered.")
+        plan_key = str(row["plan"])
+        plan = PLANS.get(plan_key, PLANS["free"])
+        limit = int(plan[quota_key])
+        if cur >= limit:
+            raise QuotaExceededError(
+                f"Plan limit reached for {raw_res} ({cur}/{limit} on {plan['name']} plan). Upgrade or remove existing items."
+            )
+        return {
+            "allowed": True,
+            "mode": "managed",
+            "plan": plan_key,
+            "resource": raw_res,
+            "quota_key": quota_key,
+            "current": cur,
+            "limit": limit,
+            "remaining": max(0, limit - cur),
+        }
+
+    def suspend_tenant(self, tenant_id: str, reason: str = "") -> dict[str, Any]:
+        """Suspend a tenant immediately so auth, LLM turns, and resource quotas fail closed."""
+        tid = str(tenant_id)
+        clean_reason = " ".join(str(reason or "").split())[:160]
+        ts = self._stamp()
+        with self._db._lock:
+            cur = self._db._conn.execute(
+                "UPDATE saas_tenants SET active = 0, updated_at = ? WHERE tenant_id = ?",
+                (ts, tid),
+            )
+            self._db._conn.commit()
+            if cur.rowcount == 0:
+                raise KeyError(f"Unknown tenant: {tid}")
+        self._req_windows.pop(tid, None)
+        self._journal.write("saas", action="suspend", tenant=tid, reason=clean_reason)
+        info = self.get_tenant(tid) or {"tenant_id": tid, "active": 0}
+        info["reason"] = clean_reason
+        return info
+
+    def reactivate_tenant(self, tenant_id: str) -> dict[str, Any]:
+        """Restore a suspended tenant to active status."""
+        tid = str(tenant_id)
+        ts = self._stamp()
+        with self._db._lock:
+            cur = self._db._conn.execute(
+                "UPDATE saas_tenants SET active = 1, updated_at = ? WHERE tenant_id = ?",
+                (ts, tid),
+            )
+            self._db._conn.commit()
+            if cur.rowcount == 0:
+                raise KeyError(f"Unknown tenant: {tid}")
+        self._journal.write("saas", action="reactivate", tenant=tid)
+        return self.get_tenant(tid) or {"tenant_id": tid, "active": 1}
+
+    def rotate_token(self, tenant_id: str) -> dict[str, Any]:
+        """Issue a fresh access token, replacing only its SHA-256 hash so the old token stops working."""
+        tid = str(tenant_id)
+        raw_token = "ody_" + secrets.token_urlsafe(32)
+        ts = self._stamp()
+        with self._db._lock:
+            cur = self._db._conn.execute(
+                "UPDATE saas_tenants SET token_hash = ?, updated_at = ? WHERE tenant_id = ?",
+                (_sha256(raw_token), ts, tid),
+            )
+            self._db._conn.commit()
+            if cur.rowcount == 0:
+                raise KeyError(f"Unknown tenant: {tid}")
+        self._journal.write("saas", action="rotate_token", tenant=tid)
+        return {
+            "tenant_id": tid,
+            "access_token": raw_token,   # returned once on rotation; only SHA-256 hash stored
+            "rotated_at": ts,
+        }
+
+    def audit_isolation_snapshot(self, tenant_id: str) -> dict[str, Any]:
+        """Return strictly tenant-scoped row counts and plan limits without exposing secrets or token hashes."""
+        tid = str(tenant_id)
+        t = self.get_tenant(tid)
+        if not t:
+            return {"found": False, "tenant_id": tid, "counts": {}, "total_records": 0}
+        plan_meta = t.get("plan_meta") or PLANS["free"]
+        counts: dict[str, int] = {}
+        with self._db._lock:
+            existing_tables = {
+                str(r[0])
+                for r in self._db._conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                ).fetchall()
+            }
+            for table in _ISOLATION_AUDIT_TABLES:
+                if table not in existing_tables:
+                    counts[table] = 0
+                    continue
+                row = self._db._conn.execute(
+                    f"SELECT COUNT(*) FROM {table} WHERE tenant_id = ?",
+                    (tid,),
+                ).fetchone()
+                counts[table] = int(row[0]) if row else 0
+        return {
+            "found": True,
+            "tenant_id": tid,
+            "plan": t["plan"],
+            "active": bool(t["active"]),
+            "has_byok": bool(t["has_byok"]),
+            "limits": {
+                "req_per_hour": int(plan_meta["req_per_hour"]),
+                "max_watchers": int(plan_meta["max_watchers"]),
+                "max_taught_demos": int(plan_meta["max_taught_demos"]),
+                "max_task_graphs": int(plan_meta["max_task_graphs"]),
+            },
+            "counts": counts,
+            "total_records": sum(counts.values()),
+            "checked_at": self._stamp(),
+        }
 
     # --- Quota Authorization, Metering & Pooled Key Resolution -----------------------------------
 
