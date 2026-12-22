@@ -107,11 +107,11 @@ DOMAIN_SPECS: dict[str, tuple[tuple[str, ...], re.Pattern[str]]] = {
     ),
     "media": (
         ("image_", "video_", "analyze_media", "canvas_", "page_", "build_living_microapp"),
-        re.compile(r"\b(image|picture|photo|generate\s+an?\s+image|edit\s+image|video|clip|poster|slide|deck|pdf|diagram|chart|dashboard|visual|canvas|itinerary|shareable|page|micro-?app|interactive\s+(?:app|board|calculator|simulator|brief)|cap\s+table\s+(?:lab|simulator)|radar\s+board|living\s+(?:app|page))\b", re.I),
+        re.compile(r"\b(image|picture|photo|generate\s+an?\s+image|edit\s+image|video|clip|poster|slide|deck|pdf|diagram|chart|dashboard|visual|canvas|itinerary|shareable|page|micro-?app|interactive\s+(?:app|board|calculator|simulator|brief)|cap\s+table\s+(?:lab|simulator)|radar\s+board|living\s+(?:app|page)|comparison\s+matrix|decision\s+matrix|trip\s+planner|budget\s+planner|expense\s+visualizer|subscription\s+visualizer|audit\s+board)\b", re.I),
     ),
     "files": (
-        ("files_", "drive_", "sandbox_", "workspace_", "custom_tool_", "ocr_", "run_code", "drive_put", "kept_file", "template"),
-        re.compile(r"\b(file|files|folder|drive|doc|document|spreadsheet|csv|excel|pdf|code|script|python|calculate|custom\s+tool|sandbox|upload|attachment)\b", re.I),
+        ("files_", "drive_", "sandbox_", "workspace_", "custom_tool_", "ocr_", "doc_audit_", "run_code", "drive_put", "kept_file", "template"),
+        re.compile(r"\b(file|files|folder|drive|doc|document|spreadsheet|csv|excel|pdf|code|script|python|calculate|custom\s+tool|sandbox|upload|attachment|reconcil\w*|contradict\w*|cross[- ]?check|audit\s+(?:docs|files|documents|data\s*room))\b", re.I),
     ),
     "apps": (
         ("app_find", "app_run", "app_run_many"),

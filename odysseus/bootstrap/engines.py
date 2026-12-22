@@ -58,6 +58,7 @@ class EnginesBundle:
     counterfactual: Any = None
     life_graph: Any = None
     task_graph: Any = None
+    doc_auditor: Any = None
     instructions_extra: str = ""
 
 
@@ -504,6 +505,7 @@ def build_engines(
     from ..kernel import capture_fanout as capture_fanout_mod
     from ..kernel import counterfactual as counterfactual_mod
     from ..kernel import debate as debate_mod
+    from ..kernel import doc_audit as doc_audit_mod
     from ..kernel import microapps as microapps_mod
     from ..kernel import shadow_twin as shadow_twin_mod
     from ..kernel import skill_compiler as skill_compiler_mod
@@ -532,9 +534,14 @@ def build_engines(
         founder_graph=eng.founder_graph, stealth_radar=eng.stealth_radar,
         exa=getattr(shared, "exa", None), taint=conn.gate.taint, now=now,
     )
+    eng.doc_auditor = doc_audit_mod.CrossDocAuditor(
+        unified_db, str(settings.owner_id), journal,
+        shelf=conn.shelf, taint=conn.gate.taint, now=now,
+    )
     eng.microapps = microapps_mod.LivingMicroAppEngine(
         journal, shelf=conn.shelf, founder_graph=eng.founder_graph,
         stealth_radar=eng.stealth_radar, debate_engine=eng.debate_engine,
+        doc_auditor=eng.doc_auditor,
         canvas_sink=_canvas_cb,
         send_file=_send_file_cb,
         now=now,
@@ -560,6 +567,7 @@ def build_engines(
         + "\n\n" + capture_fanout_mod.PROMPT
         + "\n\n" + counterfactual_mod.PROMPT
         + "\n\n" + TASK_GRAPH_PROMPT
+        + "\n\n" + doc_audit_mod.PROMPT
     )
 
     from ..kernel.nightly_evolution import NightlyEvolutionDaemon
@@ -593,6 +601,7 @@ def build_engines(
         artifacts=eng.artifact_studio, shadow_twin=eng.shadow_twin, skill_compiler=eng.skill_compiler,
         debate_engine=eng.debate_engine, microapps=eng.microapps, capture_fanout=eng.capture_fanout,
         counterfactual=eng.counterfactual, life_graph=eng.life_graph, task_graph=eng.task_graph,
+        doc_auditor=eng.doc_auditor,
         tainted_fn=lambda text: _after_reading(conn.gate.taint, text),
     )
     reg_handlers = {spec.name: spec.handler for spec in sota_registry.all()}

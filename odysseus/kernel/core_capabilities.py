@@ -47,6 +47,7 @@ def build_sota_registry(
     counterfactual: Any = None,
     life_graph: Any = None,
     task_graph: Any = None,
+    doc_auditor: Any = None,
     group_firewall: tuple[Any, int] | None = None,
     tainted_fn: Any = None,
 ) -> CapabilityRegistry:
@@ -338,6 +339,9 @@ def build_sota_registry(
 
     if task_graph is not None:
         task_graph.register_into(reg, tainted_fn=tainted_fn)
+
+    if doc_auditor is not None:
+        doc_auditor.register_into(reg)
 
     reg.audit()
     return reg

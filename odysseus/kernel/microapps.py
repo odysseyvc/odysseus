@@ -36,7 +36,15 @@ PROMPT = (
     "rendered in the Web Canvas. Call `page_publish` if the owner wants a shareable `/p/<id>` link."
 )
 
-SUPPORTED_KINDS = ("cap_table_lab", "deal_radar_board", "partner_prep_brief")
+SUPPORTED_KINDS = (
+    "cap_table_lab",
+    "deal_radar_board",
+    "partner_prep_brief",
+    "comparison_matrix",
+    "trip_budget_planner",
+    "expense_visualizer",
+    "document_audit_board",
+)
 
 
 def _ok(text: str) -> dict[str, Any]:
@@ -360,6 +368,264 @@ def render_partner_prep_brief(
     return _page_shell(title, "Interactive partner briefing with debate meters & kill-questions", payload, body, js)
 
 
+def render_comparison_matrix(title: str = "Decision Comparison Matrix", data: dict[str, Any] | None = None) -> str:
+    payload = data if isinstance(data, dict) else {}
+    criteria = list(payload.get("criteria") or [
+        {"key": "cost", "label": "Cost / Value", "weight": 8},
+        {"key": "quality", "label": "Quality", "weight": 7},
+        {"key": "location", "label": "Convenience", "weight": 6},
+    ])
+    options = list(payload.get("options") or [
+        {"name": "Option A", "scores": {"cost": 8, "quality": 7, "location": 9}, "note": "Balanced choice"},
+        {"name": "Option B", "scores": {"cost": 6, "quality": 9, "location": 7}, "note": "Higher quality tier"},
+    ])
+    cfg = {"criteria": criteria, "options": options}
+    body = """
+<div class="grid" style="grid-template-columns: 0.9fr 1.3fr;">
+  <div class="card">
+    <h3 style="margin-top:0">Criterion Weights</h3>
+    <div id="weights"></div>
+  </div>
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <h3 style="margin:0">Ranked Options</h3>
+      <span class="badge b-ok" id="winner"></span>
+    </div>
+    <table><thead><tr id="thead"></tr></thead><tbody id="tbody"></tbody></table>
+  </div>
+</div>
+"""
+    js = """
+(function(){
+  const cfg = JSON.parse(document.getElementById('app-data').textContent || '{}');
+  const criteria = cfg.criteria || [], options = cfg.options || [];
+  const esc = s => String(s||'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const weights = {};
+  criteria.forEach(c => { weights[c.key] = Number(c.weight ?? 5); });
+  document.getElementById('weights').innerHTML = criteria.map(c =>
+    `<label class="slider"><div class="row"><span>${esc(c.label)}</span><b id="w_${esc(c.key)}">${weights[c.key]}</b></div><input data-k="${esc(c.key)}" type="range" min="0" max="10" step="1" value="${weights[c.key]}"></label>`
+  ).join('');
+  document.getElementById('thead').innerHTML = '<th>Rank</th><th>Option</th>' + criteria.map(c => `<th>${esc(c.label)}</th>`).join('') + '<th>Score</th>';
+  function draw(){
+    const wsum = Math.max(1, criteria.reduce((a,c)=>a+(weights[c.key]||0),0));
+    const scored = options.map(o => {
+      const sc = o.scores || {};
+      const tot = criteria.reduce((a,c)=>a+(Number(sc[c.key])||0)*(weights[c.key]||0),0) / wsum * 10;
+      return {o, tot};
+    }).sort((a,b)=>b.tot-a.tot);
+    document.getElementById('winner').textContent = scored.length ? '#1 ' + scored[0].o.name : '—';
+    document.getElementById('tbody').innerHTML = scored.map((r,i) => `
+      <tr>
+        <td><b>#${i+1}</b></td>
+        <td><b>${esc(r.o.name)}</b><div class="sub">${esc(r.o.note||'')}</div></td>
+        ${criteria.map(c => `<td>${esc((r.o.scores||{})[c.key] ?? 0)}/10</td>`).join('')}
+        <td><b style="color:${i===0?'var(--green)':'var(--accent)'}">${r.tot.toFixed(1)}</b></td>
+      </tr>`).join('');
+  }
+  document.querySelectorAll('#weights input[type=range]').forEach(el => el.addEventListener('input', () => {
+    weights[el.dataset.k] = Number(el.value)||0;
+    document.getElementById('w_' + el.dataset.k).textContent = weights[el.dataset.k];
+    draw();
+  }));
+  draw();
+})();
+"""
+    return _page_shell(title, "Interactive weighted decision matrix — drag sliders to re-rank live", cfg, body, js)
+
+
+def render_trip_budget_planner(title: str = "Trip & Budget Planner", data: dict[str, Any] | None = None) -> str:
+    p = data if isinstance(data, dict) else {}
+    cfg = {
+        "budget_cap": float(p.get("budget_cap", 3500)),
+        "currency": str(p.get("currency") or "$"),
+        "flights": float(p.get("flights", 950)),
+        "hotel_per_night": float(p.get("hotel_per_night", 220)),
+        "nights": int(p.get("nights", 5)),
+        "daily_food": float(p.get("daily_food", 90)),
+        "daily_transit": float(p.get("daily_transit", 40)),
+        "activities": list(p.get("activities") or [
+            {"name": "Guided walking tour", "cost": 120, "included": True},
+            {"name": "Museum pass", "cost": 65, "included": True},
+            {"name": "Day trip train", "cost": 180, "included": False},
+        ]),
+    }
+    body = """
+<div class="grid" style="grid-template-columns: 1.05fr 1fr;">
+  <div class="card">
+    <h3 style="margin-top:0">Trip Controls</h3>
+    <label class="slider"><div class="row"><span>Flights</span><b id="v_flights"></b></div><input id="flights" type="range" min="100" max="6000" step="50"></label>
+    <label class="slider"><div class="row"><span>Hotel / night</span><b id="v_hotel"></b></div><input id="hotel_per_night" type="range" min="50" max="1200" step="10"></label>
+    <label class="slider"><div class="row"><span>Nights</span><b id="v_nights"></b></div><input id="nights" type="range" min="1" max="21" step="1"></label>
+    <label class="slider"><div class="row"><span>Food / day</span><b id="v_food"></b></div><input id="daily_food" type="range" min="15" max="400" step="5"></label>
+    <label class="slider"><div class="row"><span>Transit / day</span><b id="v_transit"></b></div><input id="daily_transit" type="range" min="0" max="200" step="5"></label>
+    <div id="acts" style="margin-top:12px"></div>
+  </div>
+  <div class="card">
+    <h3 style="margin-top:0">Live Budget Breakdown</h3>
+    <div class="grid" style="grid-template-columns:1fr 1fr; gap:10px;">
+      <div><div class="kpi-label">Total Cost</div><div class="kpi" id="k_tot"></div></div>
+      <div><div class="kpi-label">Remaining</div><div class="kpi" id="k_rem"></div></div>
+    </div>
+    <div class="bar" id="bar"></div>
+    <div class="legend">
+      <span><i class="dot" style="background:var(--accent)"></i>Flights</span>
+      <span><i class="dot" style="background:var(--purple)"></i>Lodging</span>
+      <span><i class="dot" style="background:var(--green)"></i>Food &amp; Transit</span>
+      <span><i class="dot" style="background:var(--amber)"></i>Activities</span>
+    </div>
+    <table style="margin-top:12px"><thead><tr><th>Category</th><th>Amount</th></tr></thead><tbody id="tbody"></tbody></table>
+  </div>
+</div>
+"""
+    js = """
+(function(){
+  const cfg = JSON.parse(document.getElementById('app-data').textContent || '{}');
+  const cur = cfg.currency || '$';
+  const esc = s => String(s||'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const ids = ['flights','hotel_per_night','nights','daily_food','daily_transit'];
+  ids.forEach(id => { document.getElementById(id).value = cfg[id]; });
+  const acts = (cfg.activities || []).map(a => ({name: a.name, cost: Number(a.cost)||0, included: Boolean(a.included)}));
+  document.getElementById('acts').innerHTML = '<b>Optional Activities</b>' + acts.map((a,i) =>
+    `<label style="display:flex;justify-content:space-between;margin-top:6px;cursor:pointer"><span><input type="checkbox" data-i="${i}"${a.included?' checked':''}> ${esc(a.name)}</span><span>${esc(cur)}${a.cost}</span></label>`
+  ).join('');
+  document.querySelectorAll('#acts input[type=checkbox]').forEach(cb => cb.addEventListener('change', () => {
+    acts[Number(cb.dataset.i)].included = cb.checked; recalc();
+  }));
+  function recalc(){
+    const fl = Number(document.getElementById('flights').value)||0;
+    const hpn = Number(document.getElementById('hotel_per_night').value)||0;
+    const nights = Number(document.getElementById('nights').value)||1;
+    const food = Number(document.getElementById('daily_food').value)||0;
+    const tr = Number(document.getElementById('daily_transit').value)||0;
+    const lodg = hpn * nights, ft = (food + tr) * nights;
+    const actSum = acts.filter(a=>a.included).reduce((s,a)=>s+a.cost,0);
+    const total = fl + lodg + ft + actSum;
+    const rem = Number(cfg.budget_cap||0) - total;
+    document.getElementById('v_flights').textContent = cur + fl.toFixed(0);
+    document.getElementById('v_hotel').textContent = cur + hpn.toFixed(0);
+    document.getElementById('v_nights').textContent = String(nights);
+    document.getElementById('v_food').textContent = cur + food.toFixed(0);
+    document.getElementById('v_transit').textContent = cur + tr.toFixed(0);
+    document.getElementById('k_tot').textContent = cur + total.toFixed(0);
+    const remEl = document.getElementById('k_rem');
+    remEl.textContent = (rem >= 0 ? cur : '-' + cur) + Math.abs(rem).toFixed(0);
+    remEl.style.color = rem >= 0 ? 'var(--green)' : 'var(--red)';
+    const denom = Math.max(1, total);
+    const segs = [['Flights', fl, 'var(--accent)'], ['Lodging', lodg, 'var(--purple)'], ['Food & Transit', ft, 'var(--green)'], ['Activities', actSum, 'var(--amber)']];
+    document.getElementById('bar').innerHTML = segs.map(s=>`<div style="width:${(s[1]/denom*100).toFixed(1)}%;background:${s[2]}"></div>`).join('');
+    document.getElementById('tbody').innerHTML = segs.map(s=>`<tr><td>${s[0]}</td><td>${esc(cur)}${s[1].toFixed(0)}</td></tr>`).join('');
+  }
+  ids.forEach(id => document.getElementById(id).addEventListener('input', recalc));
+  recalc();
+})();
+"""
+    return _page_shell(title, "Interactive trip cost simulator with live budget cap tracking", cfg, body, js)
+
+
+def render_expense_visualizer(title: str = "Subscriptions & Expense Visualizer", data: dict[str, Any] | list[dict[str, Any]] | None = None) -> str:
+    items = data if isinstance(data, list) else (list((data or {}).get("items") or []) if isinstance(data, dict) else [])
+    if not items:
+        items = [
+            {"name": "Cloud Storage", "category": "Software", "monthly": 12.0},
+            {"name": "Streaming Bundle", "category": "Media", "monthly": 24.0},
+            {"name": "Gym Membership", "category": "Health", "monthly": 65.0},
+        ]
+    currency = str((data or {}).get("currency") if isinstance(data, dict) else "$") or "$"
+    cfg = {"currency": currency, "items": items}
+    body = """
+<div class="grid" style="margin-bottom:14px">
+  <div class="card"><div class="kpi-label">Active Monthly</div><div class="kpi" id="k_mo" style="color:var(--accent)"></div></div>
+  <div class="card"><div class="kpi-label">Active Annual</div><div class="kpi" id="k_yr"></div></div>
+  <div class="card"><div class="kpi-label">Annual Savings</div><div class="kpi" id="k_save" style="color:var(--green)"></div></div>
+</div>
+<div class="card">
+  <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:10px;align-items:center">
+    <input id="q" type="search" placeholder="Filter expenses...">
+    <div class="chips" id="chips" style="margin:0"></div>
+  </div>
+  <table><thead><tr><th>Keep</th><th>Service</th><th>Category</th><th>Monthly</th><th>Annual</th></tr></thead><tbody id="tbody"></tbody></table>
+</div>
+"""
+    js = """
+(function(){
+  const cfg = JSON.parse(document.getElementById('app-data').textContent || '{}');
+  const cur = cfg.currency || '$';
+  const esc = s => String(s||'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const items = (cfg.items || []).map(x => ({name: x.name, category: x.category||'Other', monthly: Number(x.monthly)||0, keep: x.keep !== false}));
+  const cats = ['all', ...Array.from(new Set(items.map(i=>i.category)))];
+  let curCat = 'all';
+  const chipsEl = document.getElementById('chips');
+  chipsEl.innerHTML = cats.map(c=>`<button class="chip${c==='all'?' active':''}" data-c="${esc(c)}">${esc(c)}</button>`).join('');
+  chipsEl.querySelectorAll('.chip').forEach(b=>b.addEventListener('click',()=>{curCat=b.dataset.c; chipsEl.querySelectorAll('.chip').forEach(x=>x.classList.toggle('active',x===b)); draw();}));
+  document.getElementById('q').addEventListener('input', draw);
+  function draw(){
+    const mo = items.filter(i=>i.keep).reduce((a,i)=>a+i.monthly,0);
+    const saved = items.filter(i=>!i.keep).reduce((a,i)=>a+i.monthly,0) * 12;
+    document.getElementById('k_mo').textContent = cur + mo.toFixed(0);
+    document.getElementById('k_yr').textContent = cur + (mo*12).toFixed(0);
+    document.getElementById('k_save').textContent = cur + saved.toFixed(0);
+    const q = (document.getElementById('q').value||'').toLowerCase().trim();
+    const list = items.filter(i=>(curCat==='all'||i.category===curCat)&&(!q||`${i.name} ${i.category}`.toLowerCase().includes(q)));
+    const tb = document.getElementById('tbody');
+    tb.innerHTML = list.map(i=>{
+      const idx = items.indexOf(i);
+      return `<tr style="opacity:${i.keep?1:0.5}"><td><input type="checkbox" data-i="${idx}"${i.keep?' checked':''}></td><td><b>${esc(i.name)}</b></td><td><span class="badge b-info">${esc(i.category)}</span></td><td>${esc(cur)}${i.monthly.toFixed(2)}</td><td>${esc(cur)}${(i.monthly*12).toFixed(0)}</td></tr>`;
+    }).join('');
+    tb.querySelectorAll('input[type=checkbox]').forEach(cb=>cb.addEventListener('change',()=>{items[Number(cb.dataset.i)].keep = cb.checked; draw();}));
+  }
+  draw();
+})();
+"""
+    return _page_shell(title, "Toggle recurring charges to model instant monthly & annual savings", cfg, body, js)
+
+
+def render_document_audit_board(title: str = "Cross-Document Truth Audit", data: dict[str, Any] | None = None) -> str:
+    rep = data if isinstance(data, dict) else {}
+    body = """
+<div class="grid" style="margin-bottom:14px">
+  <div class="card"><div class="kpi-label">Trust Score</div><div class="kpi" id="k_trust"></div></div>
+  <div class="card"><div class="kpi-label">Contradictions</div><div class="kpi" id="k_bad" style="color:var(--red)"></div></div>
+  <div class="card"><div class="kpi-label">Corroborated</div><div class="kpi" id="k_ok" style="color:var(--green)"></div></div>
+</div>
+<div class="card">
+  <div class="chips" id="chips"></div>
+  <table><thead><tr><th>Status</th><th>Metric / Date</th><th>Delta</th><th>Source Citations</th></tr></thead><tbody id="tbody"></tbody></table>
+</div>
+"""
+    js = """
+(function(){
+  const rep = JSON.parse(document.getElementById('app-data').textContent || '{}');
+  const esc = s => String(s||'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const rows = [
+    ...(rep.contradictions||[]).map(x=>({...x, status:'Contradicted'})),
+    ...(rep.corroborated||[]).map(x=>({...x, status:'Corroborated'})),
+    ...(rep.single_source||[]).map(x=>({...x, status:'Single-Source'})),
+  ];
+  const score = Number(rep.trust_score ?? 70);
+  const tsEl = document.getElementById('k_trust');
+  tsEl.textContent = score + '/100';
+  tsEl.style.color = score >= 80 ? 'var(--green)' : (score >= 50 ? 'var(--amber)' : 'var(--red)');
+  document.getElementById('k_bad').textContent = String((rep.contradictions||[]).length);
+  document.getElementById('k_ok').textContent = String((rep.corroborated||[]).length);
+  const filters = ['All', 'Contradicted', 'Corroborated', 'Single-Source'];
+  let cur = 'All';
+  const chipsEl = document.getElementById('chips');
+  chipsEl.innerHTML = filters.map(f=>`<button class="chip${f==='All'?' active':''}" data-f="${esc(f)}">${esc(f)}</button>`).join('');
+  chipsEl.querySelectorAll('.chip').forEach(b=>b.addEventListener('click',()=>{cur=b.dataset.f; chipsEl.querySelectorAll('.chip').forEach(x=>x.classList.toggle('active',x===b)); draw();}));
+  function draw(){
+    const list = rows.filter(r=>cur==='All'||r.status===cur);
+    document.getElementById('tbody').innerHTML = list.map(r=>{
+      const cls = r.status==='Contradicted'?'b-bad':(r.status==='Corroborated'?'b-ok':'b-warn');
+      const cites = (r.sources||[]).map(s=>`${esc(s.source)} (${esc(s.location)}): <b>${esc(s.raw)}</b>`).join(' <br> ');
+      return `<tr><td><span class="badge ${cls}">${esc(r.status)}</span></td><td><b>${esc(r.metric)}</b></td><td>${esc(r.delta_pct ?? 0)}%</td><td>${cites}</td></tr>`;
+    }).join('') || '<tr><td colspan="4" class="sub">No claims in this category.</td></tr>';
+  }
+  draw();
+})();
+"""
+    return _page_shell(title, "Side-by-side verified facts vs contradictions with exact citations", rep, body, js)
+
+
 class LivingMicroAppEngine:
     """Builds zero-exfil single-file interactive HTML micro-apps stored on the Shelf."""
 
@@ -371,6 +637,7 @@ class LivingMicroAppEngine:
         founder_graph: Any = None,
         stealth_radar: Any = None,
         debate_engine: Any = None,
+        doc_auditor: Any = None,
         canvas_sink: Any = None,
         send_file: Any = None,
         now: Callable[[], datetime] = datetime.now,
@@ -380,6 +647,7 @@ class LivingMicroAppEngine:
         self._founder_graph = founder_graph
         self._stealth_radar = stealth_radar
         self._debate_engine = debate_engine
+        self._doc_auditor = doc_auditor
         self._canvas_sink = canvas_sink
         self._send_file = send_file
         self._now = now
@@ -428,6 +696,25 @@ class LivingMicroAppEngine:
             app_title = title or "Deal & Stealth Radar Board"
             rows = data if isinstance(data, list) else self._collect_radar_rows()
             html_doc = render_deal_radar_board(app_title, rows)
+        elif k == "comparison_matrix":
+            app_title = title or "Decision Comparison Matrix"
+            html_doc = render_comparison_matrix(app_title, data if isinstance(data, dict) else None)
+        elif k == "trip_budget_planner":
+            app_title = title or "Trip & Budget Planner"
+            html_doc = render_trip_budget_planner(app_title, data if isinstance(data, dict) else None)
+        elif k == "expense_visualizer":
+            app_title = title or "Subscriptions & Expense Visualizer"
+            html_doc = render_expense_visualizer(app_title, data)
+        elif k == "document_audit_board":
+            app_title = title or "Cross-Document Truth Audit"
+            rep_data = data if isinstance(data, dict) else None
+            if rep_data is None and self._doc_auditor is not None and hasattr(self._doc_auditor, "recent_audits"):
+                try:
+                    rec = self._doc_auditor.recent_audits(limit=1) or []
+                    rep_data = rec[0] if rec else {}
+                except Exception:
+                    rep_data = {}
+            html_doc = render_document_audit_board(app_title, rep_data)
         else:
             app_title = title or "Partner Meeting Prep Brief"
             deals = (data.get("deals") if isinstance(data, dict) else None)
@@ -501,7 +788,8 @@ class LivingMicroAppEngine:
             name="build_living_microapp",
             description=(
                 "Generate a self-contained, zero-exfil interactive HTML micro-app "
-                "(`cap_table_lab`, `deal_radar_board`, or `partner_prep_brief`), save it as a kept HTML file, "
+                "(`comparison_matrix`, `trip_budget_planner`, `expense_visualizer`, `document_audit_board`, "
+                "`cap_table_lab`, `deal_radar_board`, or `partner_prep_brief`), save it as a kept HTML file, "
                 "and render it in the Web Canvas. Call `page_publish` afterward if the owner wants a `/p/<id>` link."
             ),
             schema={

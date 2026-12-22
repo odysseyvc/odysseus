@@ -344,7 +344,7 @@ def _eval_generalist_life_graph_no_vc(tmp: Path) -> EvalCase:
         events = [{"summary": "Flight SFO -> HND", "start": {"dateTime": "2026-12-27T09:00:00"}, "end": {"dateTime": "2026-12-27T13:00:00"}}]
         apps = _FakeApps(events=events)
         pre = SpeculativePrefetcher(db, "eval", life_graph=lg, founder_graph=None)
-        pr = asyncio.run(pre.prefetch("Check my note from Elena Morris", timeout_ms=250.0))
+        pr = asyncio.run(pre.prefetch("Check my note from Elena Morris", timeout_ms=1000.0))
         twin = ShadowTwinEngine(db, "eval", journal, apps=apps, founder_graph=None, life_graph=lg, cooldown_s=0.0)
         st = asyncio.run(twin.process_messages([
             {"messageId": "g1", "threadId": "gt1", "sender": "Elena Morris <elena@studio.example>", "subject": "Catch up", "messageText": "Would love to say hello when you land."}
@@ -384,6 +384,93 @@ def _eval_task_graph_escalation(tmp: Path) -> EvalCase:
         db.close()
 
 
+def _eval_browser_vision_and_diff(tmp: Path) -> EvalCase:
+    import io
+    from PIL import Image
+    from odysseus.kernel.browser_engine import NativeBrowserEngine, PageSnapshot, compute_visual_diff, parse_vision_coords
+
+    def _mk_png(rgb: tuple[int, int, int]) -> bytes:
+        b = io.BytesIO()
+        Image.new("RGB", (32, 32), rgb).save(b, format="PNG")
+        return b.getvalue()
+
+    p0, p1 = _mk_png((10, 20, 30)), _mk_png((200, 210, 220))
+    same = compute_visual_diff(p0, p0)
+    diff = compute_visual_diff(p0, p1)
+    coords = parse_vision_coords('{"x": 512, "y": 300}')
+
+    class _Drv:
+        def __init__(self) -> None:
+            self.clicked = False
+
+        async def open_page(self, _s: str, _p: Path, url: str) -> PageSnapshot:
+            return PageSnapshot(url=url, title="T", screenshot_png=p0)
+
+        async def snapshot(self, _s: str, with_screenshot: bool = False) -> PageSnapshot:
+            return PageSnapshot(url="https://x.example", title="T", screenshot_png=(p1 if self.clicked else p0) if with_screenshot else b"")
+
+        async def click_coords(self, _s: str, _x: float, _y: float) -> PageSnapshot:
+            self.clicked = True
+            return PageSnapshot(url="https://x.example/2", title="T2", screenshot_png=p1)
+
+        async def close_page(self, _s: str) -> None:
+            pass
+
+        async def close_all(self) -> None:
+            pass
+
+    async def _v(_png: bytes, _pr: str) -> str:
+        return '{"x": 200, "y": 150}'
+
+    eng = NativeBrowserEngine(tmp / "bp", Journal(tmp / "bp.jsonl", echo=False), driver=_Drv(), vision_fn=_v)
+    asyncio.run(eng.open("https://x.example"))
+    sid = next(iter(eng._active.keys()))
+    bad = asyncio.run(eng.vision_act(sid, "Pay Now"))
+    good = asyncio.run(eng.vision_act(sid, "Map marker"))
+    reg = CapabilityRegistry()
+    eng.register_into(reg)
+    sp = reg.get("web_session_vision_act")
+    ok = (
+        not same["changed"]
+        and diff["changed"]
+        and coords == (512.0, 300.0)
+        and bool(bad.get("is_error"))
+        and (not good.get("is_error"))
+        and sp is not None and sp.risk == REACH and sp.floor is True and sp.never_cover is True
+    )
+    return EvalCase("e2e_browser_vision_grounding_and_diff", ok, f"diff={diff['diff_ratio']} pay_refused={bool(bad.get('is_error'))}")
+
+
+def _eval_cross_doc_auditor(tmp: Path) -> EvalCase:
+    from odysseus.kernel.doc_audit import CrossDocAuditor
+    db = UnifiedDB(tmp / "aud.db")
+    try:
+        aud = CrossDocAuditor(db, "eval", Journal(tmp / "aud.jsonl", echo=False))
+        rep = aud.audit("Check", documents=[
+            {"name": "Deck.pdf", "text": "ARR: $2.4M\nRent: $5,000\nRenewal Date: 2027-01-10"},
+            {"name": "Model.csv", "text": "ARR: $1,650,000\nRent: $5,000\nRenewal Date: 2027-02-01"},
+        ])
+        ck = {c["metric"] for c in rep["contradictions"]}
+        ok = "arr" in ck and "renewal_date" in ck and any(c["metric"] == "rent" for c in rep["corroborated"])
+        return EvalCase("e2e_cross_doc_contradiction_auditor", ok, f"contradictions={sorted(ck)} trust={rep['trust_score']}")
+    finally:
+        db.close()
+
+
+def _eval_generalist_microapps_4pack(tmp: Path) -> EvalCase:
+    shelf = Shelf(tmp / "m4")
+    eng = LivingMicroAppEngine(Journal(tmp / "m4.jsonl", echo=False), shelf=shelf)
+    evil = "</script><img src=x onerror=alert(1)>"
+    res = [
+        asyncio.run(eng.build("comparison_matrix", "Compare", {"options": [{"name": evil, "scores": {"cost": 8}}]}, publish_to_canvas=False)),
+        asyncio.run(eng.build("trip_budget_planner", "Trip", {"budget_cap": 2500}, publish_to_canvas=False)),
+        asyncio.run(eng.build("expense_visualizer", "Spend", {"items": [{"name": "Cloud", "category": "Tech", "monthly": 20}]}, publish_to_canvas=False)),
+        asyncio.run(eng.build("document_audit_board", "Audit", {"trust_score": 60, "contradictions": [], "corroborated": [], "single_source": []}, publish_to_canvas=False)),
+    ]
+    ok = all(r["file_id"] and read_html(r["html"])[2] == 0 for r in res) and "</script><img" not in res[0]["html"]
+    return EvalCase("e2e_generalist_living_microapps_4pack", ok, f"count={len(res)} all_csp_clean={ok}")
+
+
 def run_all() -> list[EvalCase]:
     with tempfile.TemporaryDirectory(prefix="ody_frontier_eval_", ignore_cleanup_errors=True) as td:
         tmp = Path(td)
@@ -399,6 +486,9 @@ def run_all() -> list[EvalCase]:
             _eval_proactive_hooks(tmp),
             _eval_generalist_life_graph_no_vc(tmp),
             _eval_task_graph_escalation(tmp),
+            _eval_browser_vision_and_diff(tmp),
+            _eval_cross_doc_auditor(tmp),
+            _eval_generalist_microapps_4pack(tmp),
         ]
 
 

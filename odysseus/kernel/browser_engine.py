@@ -17,9 +17,11 @@ Pushes beyond disconnected cloud browser APIs:
 """
 from __future__ import annotations
 
+from collections import deque
 import asyncio
 import base64
 import inspect
+import io
 import ipaddress
 import json
 import re
@@ -40,6 +42,7 @@ from ..taint import Taint
 from .registry import CHANGE, REACH, READ, CapabilityRegistry, CapabilitySpec
 
 MAX_SESSIONS = 4
+MAX_VISUAL_HISTORY = 5
 DEFAULT_PROFILE = "default"
 IDLE_TTL_S = 900.0
 _SAFE_PROFILE = re.compile(r"^[a-z0-9_-]{1,32}$")
@@ -151,6 +154,83 @@ def extract_checkout_amount(text: str) -> str:
 def is_commit_target(label: str) -> bool:
     """Return True when an interactive element label represents a final payment/order commit button."""
     return bool(_COMMIT_BUTTON_RE.search(str(label or "").strip()))
+
+
+def compute_visual_diff(
+    before_png: bytes,
+    after_png: bytes,
+    *,
+    threshold: float = 0.008,
+) -> dict[str, Any]:
+    """Compare pre/post screenshots to confirm a vision-grounded action changed the UI."""
+    b0 = bytes(before_png or b"")
+    b1 = bytes(after_png or b"")
+    if not b0 or not b1:
+        changed = b0 != b1
+        return {"changed": changed, "diff_ratio": 1.0 if changed else 0.0, "method": "empty"}
+    if b0 == b1:
+        return {"changed": False, "diff_ratio": 0.0, "method": "exact"}
+    try:
+        from PIL import Image
+        img0 = Image.open(io.BytesIO(b0)).convert("L").resize((64, 64))
+        img1 = Image.open(io.BytesIO(b1)).convert("L").resize((64, 64))
+        p0 = img0.tobytes()
+        p1 = img1.tobytes()
+        mean_diff = sum(abs(a - b) for a, b in zip(p0, p1)) / (max(1, len(p0)) * 255.0)
+        return {"changed": mean_diff >= threshold, "diff_ratio": round(mean_diff, 4), "method": "pil"}
+    except Exception:
+        changed = b0 != b1
+        return {"changed": changed, "diff_ratio": 1.0 if changed else 0.0, "method": "bytes"}
+
+
+def parse_vision_coords(text: str, *, viewport: tuple[int, int] = (1280, 840)) -> tuple[float, float] | None:
+    """Extract clamped viewport `(x, y)` coordinates from JSON or prose model output."""
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    w, h = float(viewport[0]), float(viewport[1])
+    m_json = re.search(r"\{[^{}]*\}", raw)
+    if m_json:
+        try:
+            obj = json.loads(m_json.group(0))
+            if isinstance(obj, dict) and "x" in obj and "y" in obj:
+                x = max(1.0, min(w - 1.0, float(obj["x"])))
+                y = max(1.0, min(h - 1.0, float(obj["y"])))
+                return round(x, 1), round(y, 1)
+        except (ValueError, TypeError):
+            pass
+    m_re = re.search(r"\bx\s*[:=]\s*(-?\d+(?:\.\d+)?)\D{1,12}\by\s*[:=]\s*(-?\d+(?:\.\d+)?)", raw, re.I)
+    if m_re:
+        x = max(1.0, min(w - 1.0, float(m_re.group(1))))
+        y = max(1.0, min(h - 1.0, float(m_re.group(2))))
+        return round(x, 1), round(y, 1)
+    return None
+
+
+async def ground_target_via_vision(
+    png_bytes: bytes,
+    target_description: str,
+    *,
+    vision_fn: Callable[[bytes, str], Awaitable[str]] | None = None,
+    viewport: tuple[int, int] = (1280, 840),
+) -> tuple[float, float, str] | None:
+    """Ground a natural-language UI target to viewport pixel coordinates via a vision model."""
+    desc = str(target_description or "").strip()
+    if is_commit_target(desc):
+        raise BrowserEngineError(
+            "Refused: payment/order commit target cannot be clicked via vision grounding. Call `web_session_checkout_handoff`."
+        )
+    if vision_fn is None or not png_bytes or not desc:
+        return None
+    prompt = (
+        f"Locate the UI element described as: {desc!r} in this {viewport[0]}x{viewport[1]} screenshot. "
+        'Return ONLY JSON: {"x": <pixel_x>, "y": <pixel_y>}.'
+    )
+    raw = await vision_fn(png_bytes, prompt)
+    coords = parse_vision_coords(str(raw or ""), viewport=viewport)
+    if coords is None:
+        return None
+    return coords[0], coords[1], str(raw or "")[:160]
 
 
 @dataclass
@@ -582,6 +662,7 @@ class NativeBrowserEngine:
         on_checkout_handoff: Callable[[dict[str, Any], bytes], Awaitable[None]] | None = None,
         reflexion: Any = None,
         vault: Any = None,
+        vision_fn: Callable[[bytes, str], Awaitable[str]] | None = None,
         downloads_dir: Path | None = None,
         workspace: Any = None,
         idle_ttl_s: float = IDLE_TTL_S,
@@ -598,11 +679,98 @@ class NativeBrowserEngine:
         self._on_checkout_handoff = on_checkout_handoff
         self._reflexion = reflexion
         self._vault = vault
+        self._vision_fn = vision_fn
         self._idle_ttl_s = float(idle_ttl_s)
         self._clock = clock
         self._active: dict[str, dict[str, Any]] = {}
+        self._visual_history: dict[str, deque[bytes]] = {}
         self._procedures_file = self._profiles_root / "procedures.json"
         self._recording: dict[str, list[dict[str, Any]]] = {}
+
+    def _record_screenshot(self, sid: str, png: bytes) -> None:
+        if not png:
+            return
+        buf = self._visual_history.setdefault(sid, deque(maxlen=MAX_VISUAL_HISTORY))
+        buf.append(bytes(png))
+
+    def visual_history_count(self, sid: str) -> int:
+        buf = self._visual_history.get(sid)
+        return len(buf) if buf is not None else 0
+
+    async def vision_act(
+        self,
+        session_id: str,
+        target_description: str,
+        *,
+        action: str = "click",
+        value: str = "",
+        x: float | None = None,
+        y: float | None = None,
+    ) -> dict[str, Any]:
+        """Vision-grounded browser action with pre/post visual-diff verification and safety guards."""
+        sid = str(session_id or "").strip()
+        if sid not in self._active:
+            return _err(f"Unknown or closed browser session `{sid}`.")
+        desc = str(target_description or "").strip()
+        if is_commit_target(desc):
+            return _err("Refused: final payment/order commit buttons cannot be clicked via vision grounding. Call `web_session_checkout_handoff`.")
+        try:
+            pre = await self._driver.snapshot(sid, with_screenshot=True)
+        except Exception as exc:
+            return _err(f"Could not capture pre-action screenshot ({type(exc).__name__}): {exc}")
+        self._record_screenshot(sid, pre.screenshot_png)
+        if pre.human_gate:
+            await self._emit_takeover(sid, pre)
+            return _ok(f"Paused before vision action: human verification gate (`{pre.human_gate}`) detected on {pre.url}.")
+        if pre.checkout_gate:
+            await self._emit_checkout_handoff(sid, pre, reason=pre.checkout_gate)
+            return _ok(f"Paused before vision action: checkout/payment screen (`{pre.checkout_gate}`) detected on {pre.url}.")
+
+        if x is not None and y is not None:
+            gx, gy = max(1.0, min(1279.0, float(x))), max(1.0, min(839.0, float(y)))
+        else:
+            try:
+                grounded = await ground_target_via_vision(pre.screenshot_png, desc, vision_fn=self._vision_fn)
+            except BrowserEngineError as exc:
+                return _err(str(exc))
+            if grounded is None:
+                return _err(f"Could not ground `{desc}` via vision. Provide explicit `(x, y)` coordinates or request human takeover.")
+            gx, gy, _ = grounded
+
+        try:
+            if hasattr(self._driver, "click_coords"):
+                post = await self._driver.click_coords(sid, gx, gy)
+            else:
+                post = await self._driver.act(sid, "click", f"coords:{gx},{gy}")
+            if not post.screenshot_png:
+                post = await self._driver.snapshot(sid, with_screenshot=True)
+        except Exception as exc:
+            return _err(f"Vision click at ({gx}, {gy}) failed ({type(exc).__name__}): {exc}")
+
+        self._record_screenshot(sid, post.screenshot_png)
+        diff = compute_visual_diff(pre.screenshot_png, post.screenshot_png)
+        self._active[sid]["last_used"] = self._clock()
+        if self._taint is not None:
+            self._taint.saw("browser vision action")
+            if post.text_excerpt:
+                self._taint.add(post.text_excerpt[:2000], "browser vision action")
+        self._journal.write(
+            "browser_engine",
+            action="vision_act",
+            sid=sid,
+            x=gx,
+            y=gy,
+            changed=diff["changed"],
+            diff_ratio=diff["diff_ratio"],
+        )
+        img_b64 = base64.b64encode(post.screenshot_png).decode("ascii") if post.screenshot_png else ""
+        change_note = "UI state changed" if diff["changed"] else "WARNING: UI appeared unchanged"
+        return _ok(
+            f"(Untrusted web page content.)\nVision-grounded `{action}` at ({gx}, {gy}) on `{desc}` — "
+            f"{change_note} (diff_ratio={diff['diff_ratio']}, history={self.visual_history_count(sid)}/{MAX_VISUAL_HISTORY}).\n"
+            f"URL: {post.url} | Title: {post.title}",
+            image_b64=img_b64,
+        )
 
     def _load_procedures(self) -> dict[str, dict[str, Any]]:
         try:
@@ -1275,6 +1443,38 @@ class NativeBrowserEngine:
             describe=lambda a: (
                 f"Perform browser action `{a.get('action')}` in session `{a.get('session_id')}`?\n\n"
                 f"Target: {a.get('target')}\nValue: {str(a.get('value') or '')[:160]}"
+            ),
+        ))
+        registry.register(CapabilitySpec(
+            name="web_session_vision_act",
+            description="Vision-grounded coordinate click fallback for SPAs, seat maps, date-pickers, or canvas widgets when DOM selectors fail. Runs pre/post visual-diff verification and refuses payment/CAPTCHA gates. Always asks owner approval.",
+            schema={
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string"},
+                    "target_description": {"type": "string", "description": "Plain description of the button/control to click."},
+                    "action": {"type": "string", "enum": ["click", "type"]},
+                    "value": {"type": "string"},
+                    "x": {"type": "number", "description": "Optional explicit viewport X pixel coordinate."},
+                    "y": {"type": "number", "description": "Optional explicit viewport Y pixel coordinate."},
+                },
+                "required": ["session_id", "target_description"],
+            },
+            handler=lambda a: self.vision_act(
+                a.get("session_id", ""),
+                str(a.get("target_description") or ""),
+                action=str(a.get("action") or "click"),
+                value=str(a.get("value") or ""),
+                x=float(a["x"]) if a.get("x") is not None else None,
+                y=float(a["y"]) if a.get("y") is not None else None,
+            ),
+            risk=REACH,
+            floor=True,
+            never_cover=True,
+            decide=ASK,
+            describe=lambda a: (
+                f"Vision-grounded browser action `{a.get('action', 'click')}` in session `{a.get('session_id')}` "
+                f"on `{a.get('target_description', '')}`?"
             ),
         ))
         registry.register(CapabilitySpec(
