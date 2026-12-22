@@ -472,8 +472,9 @@ class ShadowTwinEngine:
         total_checked = total_staged = total_skipped = 0
         all_drafts: list[dict[str, Any]] = []
 
-        async def _scan_one(acct_name: str) -> None:
+        async def _scan_one(acct: dict[str, Any] | str) -> None:
             nonlocal total_checked, total_staged, total_skipped
+            acct_name = str(acct.get("name") or acct.get("id") or "") if isinstance(acct, dict) else str(acct or "")
             msgs = await self._apps.messages_for_code(query, limit=max(1, min(20, int(limit))), verbose=False)
             res = await self.process_messages(msgs or [], account=acct_name, notify_owner=notify_owner)
             total_checked += res["checked"]
@@ -482,7 +483,7 @@ class ShadowTwinEngine:
             all_drafts.extend(res["drafts"])
 
         if hasattr(self._apps, "for_each_account"):
-            await self._apps.for_each_account(_scan_one)
+            await self._apps.for_each_account("gmail", _scan_one)
         else:
             await _scan_one("")
 

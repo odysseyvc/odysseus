@@ -164,6 +164,10 @@ class WebAppChannel:
         gate: Any = None,
         voice_broker: Any = None,
         receipts: Any = None,
+        task_graph: Any = None,
+        shadow_twin: Any = None,
+        microapps: Any = None,
+        companion: Any = None,
         connections_provider: Callable[[], list[dict[str, Any]]] | None = None,
         public_url: str = "",
         clock: Callable[[], float] = time.time,
@@ -188,6 +192,10 @@ class WebAppChannel:
         self._gate = gate
         self._voice_broker = voice_broker
         self._receipts = receipts
+        self._task_graph = task_graph
+        self._shadow_twin = shadow_twin
+        self._microapps = microapps
+        self._companion = companion
         self._connections_provider = connections_provider
         self._public_url = str(public_url or "").rstrip("/")
         self._clock = clock
@@ -242,6 +250,10 @@ class WebAppChannel:
             door.route("GET", "/app/api/inbox", self._handle_inbox),
             door.route("GET", "/app/api/workspace/files", self._handle_workspace_files),
             door.route("GET", "/app/api/receipts", self._handle_receipts),
+            door.route("GET", "/app/api/mission", self._handle_mission),
+            door.under("POST", "/app/api/shadow/", self._handle_shadow_dismiss) if hasattr(door, "under") else door.route("POST", "/app/api/shadow/{draft_id}/dismiss", self._handle_shadow_dismiss),
+            door.route("POST", "/app/api/microapps/launch", self._handle_microapp_launch),
+            door.route("GET", "/app/api/copilot/installer", self._handle_copilot_installer),
             door.route("POST", "/app/api/undo/{bundle_id}", self._handle_undo),
             door.route("POST", "/app/api/voice/session", self._handle_voice_session),
             door.route("GET", "/app/ws", self._handle_ws),
@@ -396,6 +408,150 @@ class WebAppChannel:
         items = self._receipts.list_receipts(limit=lim)
         chain = self._receipts.verify_chain(limit=max(lim, 200))
         return web.json_response({"receipts": items, "chain_verification": chain}, headers={"Cache-Control": "no-store"})
+
+    async def _handle_mission(self, request: Any) -> Any:
+        from aiohttp import web
+        if not self.is_authenticated(request):
+            return web.Response(status=401, text="unauthorized")
+        receipts = self._receipts.list_receipts(limit=15) if self._receipts is not None else []
+        chain = self._receipts.verify_chain(limit=200) if self._receipts is not None else {"ok": True, "checked": 0, "head_hash": "GENESIS"}
+        task_plans: list[dict[str, Any]] = []
+        if self._task_graph is not None and hasattr(self._task_graph, "list_graphs"):
+            for g in self._task_graph.list_graphs(limit=10):
+                gid = str(g.get("graph_id") or "")
+                full = self._task_graph.get_graph(gid) if (gid and hasattr(self._task_graph, "get_graph")) else None
+                nodes = (full or {}).get("nodes") or []
+                task_plans.append({
+                    "graph_id": gid,
+                    "title": str(g.get("title") or ""),
+                    "status": str(g.get("status") or ""),
+                    "verified_count": sum(1 for n in nodes if n.get("status") == "verified"),
+                    "escalated_count": sum(1 for n in nodes if n.get("status") == "escalated"),
+                    "total_count": len(nodes),
+                })
+        shadow_drafts = (
+            self._shadow_twin.list_drafts(status="staged", limit=10)
+            if self._shadow_twin is not None and hasattr(self._shadow_twin, "list_drafts")
+            else []
+        )
+        microapp_kinds = [
+            {"kind": "comparison_matrix", "label": "Comparison Matrix", "hint": "Weighted side-by-side decision tool"},
+            {"kind": "trip_budget_planner", "label": "Trip Budget Planner", "hint": "Flights, lodging & daily budget"},
+            {"kind": "expense_visualizer", "label": "Expense Visualizer", "hint": "Recurring spend & category breakdown"},
+            {"kind": "document_audit_board", "label": "Document Audit Board", "hint": "Cross-doc contradictions & trust score"},
+            {"kind": "cap_table_lab", "label": "Cap Table Lab", "hint": "Dilution, SAFE & option pool simulator"},
+            {"kind": "deal_radar_board", "label": "Deal Radar Board", "hint": "Filterable founder & stealth radar"},
+            {"kind": "partner_prep_brief", "label": "Partner Prep Brief", "hint": "Bull/Bear debate & kill questions"},
+        ]
+        if self._voice_broker is not None and hasattr(self._voice_broker, "status_snapshot"):
+            voice_copilot = self._voice_broker.status_snapshot(companion=self._companion)
+        else:
+            voice_copilot = {
+                "active_sessions": 0,
+                "available_providers": ["duplex_ws"],
+                "total_barge_ins": 0,
+                "desktop_copilot": (
+                    self._companion.hotkey_stats()
+                    if self._companion is not None and hasattr(self._companion, "hotkey_stats")
+                    else {"connected_devices": 0, "device_names": [], "recent_hotkey_invocations": 0}
+                ),
+            }
+        return web.json_response(
+            {
+                "receipts": receipts,
+                "chain_verification": chain,
+                "task_plans": task_plans,
+                "shadow_drafts": shadow_drafts,
+                "microapp_kinds": microapp_kinds,
+                "voice_copilot": voice_copilot,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def _handle_shadow_dismiss(self, request: Any) -> Any:
+        from aiohttp import web
+        prefix = "/app/api/shadow/"
+        suffix = "/dismiss"
+        path = str(request.path or "")
+        if not (path.startswith(prefix) and path.endswith(suffix)):
+            return None
+        if not self.is_authenticated(request):
+            return web.Response(status=401, text="unauthorized")
+        if self._shadow_twin is None or not hasattr(self._shadow_twin, "dismiss_draft"):
+            return web.json_response({"ok": False, "error": "shadow_twin_disabled"}, status=404, headers={"Cache-Control": "no-store"})
+        did = str(request.match_info.get("draft_id") or "").strip() if hasattr(request, "match_info") else ""
+        if not did:
+            did = path[len(prefix):-len(suffix)].strip("/")
+        if not did or "/" in did:
+            return web.json_response({"ok": False, "error": "missing_draft_id"}, status=400, headers={"Cache-Control": "no-store"})
+        ok = bool(self._shadow_twin.dismiss_draft(did))
+        return web.json_response({"ok": ok, "draft_id": did}, status=200 if ok else 404, headers={"Cache-Control": "no-store"})
+
+    async def _handle_microapp_launch(self, request: Any) -> Any:
+        from aiohttp import web
+        if not self.is_authenticated(request):
+            return web.Response(status=401, text="unauthorized")
+        if self._microapps is None:
+            return web.json_response({"error": "microapps_disabled"}, status=404, headers={"Cache-Control": "no-store"})
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"error": "invalid_json"}, status=400, headers={"Cache-Control": "no-store"})
+        if not isinstance(body, dict):
+            return web.json_response({"error": "invalid_payload"}, status=400, headers={"Cache-Control": "no-store"})
+        from ..kernel.microapps import SUPPORTED_KINDS
+        kind = str(body.get("kind") or "").strip()
+        if kind not in SUPPORTED_KINDS:
+            return web.json_response({"error": f"unsupported_kind: {kind}"}, status=400, headers={"Cache-Control": "no-store"})
+        title = str(body.get("title") or kind.replace("_", " ").title()).strip()[:120]
+        data = body.get("data") if isinstance(body.get("data"), dict) else {}
+        res = await self._microapps.build(kind, title, data, publish_to_canvas=False)
+        return web.json_response(
+            {"file_id": res.get("file_id", ""), "title": title, "kind": kind, "html": res.get("html", "")},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def _handle_copilot_installer(self, request: Any) -> Any:
+        from aiohttp import web
+        if not self.is_authenticated(request):
+            return web.Response(status=401, text="unauthorized")
+        target_os = str(request.query.get("os") or "windows").strip().lower()
+        base_url = (self._public_url or "https://your-odysseus-domain").replace('"', "").replace("'", "")
+        if target_os in ("mac", "macos", "darwin"):
+            filename = "odysseus-copilot.command"
+            script = (
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                f'ODYSSEUS_URL="${{ODYSSEUS_PUBLIC_URL:-{base_url}}}"\n'
+                'if [ -z "${ODYSSEUS_COMPANION_TOKEN:-}" ]; then\n'
+                '  read -r -s -p "Enter ODYSSEUS_COMPANION_TOKEN: " ODYSSEUS_COMPANION_TOKEN\n'
+                "  echo\n"
+                "fi\n"
+                'export ODYSSEUS_COMPANION_TOKEN\n'
+                'exec python3 -m odysseus.companion --url "$ODYSSEUS_URL" --copilot --hotkey "<ctrl>+<shift>+o"\n'
+            )
+            ctype = "application/x-sh"
+        else:
+            filename = "odysseus-copilot.ps1"
+            script = (
+                "$ErrorActionPreference = 'Stop'\n"
+                f"$url = if ($env:ODYSSEUS_PUBLIC_URL) {{ $env:ODYSSEUS_PUBLIC_URL }} else {{ '{base_url}' }}\n"
+                "if (-not $env:ODYSSEUS_COMPANION_TOKEN) {\n"
+                "  $sec = Read-Host -AsSecureString 'Enter ODYSSEUS_COMPANION_TOKEN'\n"
+                "  $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)\n"
+                "  try { $env:ODYSSEUS_COMPANION_TOKEN = [Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }\n"
+                "}\n"
+                'python -m odysseus.companion --url $url --copilot --hotkey "<ctrl>+<shift>+o"\n'
+            )
+            ctype = "text/plain"
+        return web.Response(
+            text=script,
+            content_type=ctype,
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Cache-Control": "no-store",
+            },
+        )
 
     async def _handle_undo(self, request: Any) -> Any:
         from aiohttp import web

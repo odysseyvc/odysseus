@@ -87,6 +87,7 @@
   <h1><span class="dot"></span>Odysseus</h1>
   <div class="hdr-acts">
     <button id="todayBtn" class="btn-alt" style="display:none;padding:4px 10px;font-size:12px" type="button">Today</button>
+    <button id="missionBtn" class="btn-alt" style="display:none;padding:4px 10px;font-size:12px" type="button">Mission</button>
     <button id="workspaceBtn" class="btn-alt" style="display:none;padding:4px 10px;font-size:12px" type="button">Workspace</button>
     <button id="sweepBtn" class="btn-alt" style="display:none;padding:4px 10px;font-size:12px" type="button">Life Sweep</button>
     <button id="trustBtn" class="btn-alt" style="display:none;padding:4px 10px;font-size:12px" type="button">Trust Ladder</button>
@@ -144,6 +145,40 @@
     <div class="card-title"><span>Connections &amp; Channels</span><button id="connClose" class="btn-alt" style="padding:3px 9px;font-size:12px" type="button">Close</button></div>
     <div id="connGrid" class="conn-grid"></div>
     <div id="compBox" style="display:none;background:#0b0e14;border:1px solid var(--border);border-radius:9px;padding:10px;font-size:12px;color:var(--muted)"></div>
+  </div>
+</div>
+
+<!-- Mission Control v2 Modal -->
+<div id="missionOverlay" class="overlay">
+  <div class="modal" style="width:min(640px,100%)">
+    <div class="card-title"><span>Mission Control</span><button id="missionClose" class="btn-alt" style="padding:3px 9px;font-size:12px" type="button">Close</button></div>
+    <div class="chip-row" id="missionTabs">
+      <button class="chip btn" data-tab="receipts" type="button">Receipts</button>
+      <button class="chip btn" data-tab="tasks" type="button">Tasks &amp; Drafts</button>
+      <button class="chip btn" data-tab="apps" type="button">Micro-Apps</button>
+      <button class="chip btn" data-tab="copilot" type="button">Co-Pilot</button>
+    </div>
+    <div id="mTabReceipts" style="display:flex;flex-direction:column;gap:8px">
+      <div id="mChainBadge" class="pill">Checking chain...</div>
+      <div id="mReceiptsList" style="display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--muted)"></div>
+    </div>
+    <div id="mTabTasks" style="display:none;flex-direction:column;gap:8px">
+      <div class="sec-head">Active DAG Task Plans</div>
+      <div id="mTasksList" style="display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--muted)"></div>
+      <div class="sec-head">Staged Shadow Drafts (Zero-Risk)</div>
+      <div id="mDraftsList" style="display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--muted)"></div>
+    </div>
+    <div id="mTabApps" style="display:none;flex-direction:column;gap:8px">
+      <div class="conn-grid" id="mAppsGrid"></div>
+    </div>
+    <div id="mTabCopilot" style="display:none;flex-direction:column;gap:10px">
+      <div id="mCopilotStats" style="background:#0b0e14;border:1px solid var(--border);border-radius:9px;padding:10px;font-size:13px;color:#cbd5e1"></div>
+      <div class="card-actions">
+        <a class="btn-alt" href="/app/api/copilot/installer?os=windows" download="odysseus-copilot.ps1" style="text-decoration:none">Download Windows Launcher (.ps1)</a>
+        <a class="btn-alt" href="/app/api/copilot/installer?os=macos" download="odysseus-copilot.command" style="text-decoration:none">Download macOS Launcher (.command)</a>
+      </div>
+      <div style="font-size:12px;color:var(--muted)">Launchers never embed tokens — they read <code>ODYSSEUS_COMPANION_TOKEN</code> or prompt securely at launch.</div>
+    </div>
   </div>
 </div>
 
@@ -475,6 +510,7 @@ $('connClose').onclick=()=>$('connOverlay').classList.remove('open');
 
 const COMMANDS=[
   {name:'Today at a Glance', hint:'Home briefing', fn:()=>loadToday()},
+  {name:'Open Mission Control', hint:'Receipts, DAG plans, Shadow Drafts, Micro-Apps, Co-Pilot', fn:()=>openMissionControl()},
   {name:'Run 60-Second Life Sweep', hint:'Dropped balls, clashes, subs', fn:()=>$('sweepBtn').click()},
   {name:'Open Trust Ladder & Hard Floors', hint:'Tier 1-3 autonomy', fn:()=>$('trustBtn').click()},
   {name:'Connections Hub', hint:'Gmail, Calendar, Companion, Cards', fn:()=>openConnections()},
@@ -501,7 +537,7 @@ $('cmdSearch').onkeydown=e=>{
 };
 window.addEventListener('keydown',e=>{
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){ e.preventDefault(); if($('shell').style.display==='flex') openCmdPalette(); }
-  if(e.key==='Escape'){ $('cmdOverlay').classList.remove('open'); $('connOverlay').classList.remove('open'); if(voiceMode) stopVoice(); }
+  if(e.key==='Escape'){ $('cmdOverlay').classList.remove('open'); $('connOverlay').classList.remove('open'); if($('missionOverlay')) $('missionOverlay').classList.remove('open'); if($('wsOverlay')) $('wsOverlay').classList.remove('open'); if(voiceMode) stopVoice(); }
 });
 
 $('todayBtn').onclick=loadToday;
@@ -633,6 +669,67 @@ async function openWorkspace(){
     }
   }catch{}
 }
+function switchMissionTab(tab){
+  const map={receipts:'mTabReceipts',tasks:'mTabTasks',apps:'mTabApps',copilot:'mTabCopilot'};
+  Object.entries(map).forEach(([k,id])=>{ if($(id)) $(id).style.display=(k===tab?'flex':'none'); });
+}
+async function openMissionControl(tab='receipts'){
+  if($('missionOverlay')) $('missionOverlay').classList.add('open');
+  switchMissionTab(tab);
+  try{
+    const r=await fetch('/app/api/mission',{credentials:'same-origin'});
+    if(!r.ok){ if($('mChainBadge')) $('mChainBadge').textContent='Unable to load mission data'; return; }
+    const d=await r.json();
+    const cv=d.chain_verification||{ok:true,checked:0};
+    if($('mChainBadge')){
+      $('mChainBadge').className=cv.ok?'pill on':'pill warn';
+      $('mChainBadge').textContent=cv.ok ? `Chain Verified (${cv.checked||0} receipt(s))` : `Chain Alert: ${cv.reason||'mismatch'}`;
+    }
+    const rl=d.receipts||[];
+    if($('mReceiptsList')) $('mReceiptsList').innerHTML=rl.length ? rl.map(x=>`<div class="meet-row"><span><strong>${escHtml(x.tool_name)}</strong> · ${escHtml(x.action_summary||'')}</span><span class="pill ${x.status==='verified'?'on':''}">#${Number(x.seq||0)} · ${escHtml(x.status)} · ${escHtml(String(x.receipt_hash||'').slice(0,8))}</span></div>`).join('') : '<span>No execution receipts recorded yet.</span>';
+    const tl=d.task_plans||[];
+    if($('mTasksList')) $('mTasksList').innerHTML=tl.length ? tl.map(t=>`<div class="meet-row"><span><strong>${escHtml(t.title)}</strong></span><span class="pill">${Number(t.verified_count||0)}/${Number(t.total_count||0)} verified · ${escHtml(t.status)}</span></div>`).join('') : '<span>No active DAG task plans.</span>';
+    const dl=d.shadow_drafts||[];
+    if($('mDraftsList')){
+      $('mDraftsList').innerHTML='';
+      if(!dl.length){ $('mDraftsList').innerHTML='<span>No staged shadow drafts.</span>'; }
+      else dl.forEach(dr=>{
+        const row=document.createElement('div'); row.className='meet-row';
+        row.innerHTML=`<span><strong>${escHtml(dr.recipient||dr.sender||'Draft')}</strong>: ${escHtml(dr.subject||'')}</span>`;
+        const db=document.createElement('button'); db.className='btn-alt'; db.style.cssText='padding:3px 9px;font-size:12px'; db.textContent='Dismiss';
+        db.onclick=async()=>{
+          const dr2=await fetch(`/app/api/shadow/${encodeURIComponent(dr.id)}/dismiss`,{method:'POST',credentials:'same-origin'});
+          if(dr2.ok) row.remove();
+        };
+        row.appendChild(db);
+        $('mDraftsList').appendChild(row);
+      });
+    }
+    const ag=$('mAppsGrid');
+    if(ag){
+      ag.innerHTML='';
+      (d.microapp_kinds||[]).forEach(app=>{
+        const tile=document.createElement('div'); tile.className='conn-tile';
+        tile.innerHTML=`<strong>${escHtml(app.label)}</strong><div style="font-size:12px;color:var(--muted)">${escHtml(app.hint||'')}</div>`;
+        const lb=document.createElement('button'); lb.className='btn-ok'; lb.style.cssText='margin-top:6px;padding:5px 10px;font-size:12px'; lb.textContent='Launch';
+        lb.onclick=async()=>{
+          const lr=await fetch('/app/api/microapps/launch',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify({kind:app.kind,title:app.label,data:{}})});
+          if(lr.ok){ const out=await lr.json(); $('missionOverlay').classList.remove('open'); showCanvas(out.title, out.html); }
+        };
+        tile.appendChild(lb);
+        ag.appendChild(tile);
+      });
+    }
+    const vc=d.voice_copilot||{};
+    const dc=vc.desktop_copilot||{};
+    if($('mCopilotStats')){
+      $('mCopilotStats').textContent=`Voice providers: ${(vc.available_providers||['duplex_ws']).join(', ')} | Active sessions: ${Number(vc.active_sessions||0)} | Barge-ins: ${Number(vc.total_barge_ins||0)} | Connected desktops: ${Number(dc.connected_devices||0)} | Hotkey invokes: ${Number(dc.recent_hotkey_invocations||0)}`;
+    }
+  }catch{}
+}
+if($('missionBtn')) $('missionBtn').onclick=()=>openMissionControl('receipts');
+if($('missionClose')) $('missionClose').onclick=()=>$('missionOverlay').classList.remove('open');
+document.querySelectorAll('#missionTabs button').forEach(b=>b.onclick=()=>switchMissionTab(b.dataset.tab));
 if($('workspaceBtn')) $('workspaceBtn').onclick=openWorkspace;
 if($('wsClose')) $('wsClose').onclick=()=>$('wsOverlay').classList.remove('open');
 function interruptVoice(){
@@ -696,7 +793,7 @@ $('visionBtn').onclick=async()=>{
 async function boot(){
   if(await refreshStatus()){
     $('login').style.display='none'; $('shell').style.display='flex';
-    ['todayBtn','workspaceBtn','sweepBtn','trustBtn','connBtn','cmdBtn'].forEach(id=>$(id).style.display='inline-block');
+    ['todayBtn','missionBtn','workspaceBtn','sweepBtn','trustBtn','connBtn','cmdBtn'].forEach(id=>$(id).style.display='inline-block');
     connect();
   } else {
     $('login').style.display='flex'; $('shell').style.display='none';

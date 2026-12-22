@@ -120,6 +120,10 @@ def build_channels(
             gate=conn.gate,
             voice_broker=eng.voice_broker,
             receipts=eng.receipts,
+            task_graph=eng.task_graph,
+            shadow_twin=eng.shadow_twin,
+            microapps=eng.microapps,
+            companion=eng.companion_bridge,
             public_url=settings.public_url,
             connections_provider=lambda: [
                 {"name": "Telegram", "connected": True, "detail": "Primary chat channel"},

@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+import hashlib
 import json
 import re
 from typing import Any, Awaitable, Callable
@@ -265,6 +266,8 @@ class Vobiz(WhatsApp):
         self.auto_template = bool(auto_template)
         self.on_delivery_failed = on_delivery_failed
         self._sent_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._recent_fallbacks: OrderedDict[str, float] = OrderedDict()
+        self._template_paused_until = 0.0
         self._template_checked_at = 0.0
         self._react_denied_until = 0.0
         self._wait_s = float(getattr(getattr(conversation, "_gate", None), "_timeout_s", WAIT_S) or WAIT_S)
@@ -337,6 +340,7 @@ class Vobiz(WhatsApp):
         body = (m.get("text") or {}).get("body", "") if m.get("type") == "text" else ""
         person = self._person(m) if body and m.get("id") not in self._seen and not self._late(m) else None
         if person is not None:
+            self._template_paused_until = 0.0
             who, number, conv = person
             found = self._typed_by[number].answer(body) if number in self._typed_by else None
             if found is not None:
@@ -428,6 +432,39 @@ class Vobiz(WhatsApp):
         while len(self._sent_cache) > 50:
             self._sent_cache.popitem(last=False)
 
+    async def _deliver_fallback(self, text: str, *, event_kind: str = "wa_131047_recovered") -> bool:
+        if self.on_delivery_failed is None:
+            return False
+        now = self._clock()
+        for k, ts in list(self._recent_fallbacks.items()):
+            if now - ts > 120.0:
+                self._recent_fallbacks.pop(k, None)
+        sig = hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()
+        if sig in self._recent_fallbacks:
+            return True
+        self._recent_fallbacks[sig] = now
+        self._recent_fallbacks.move_to_end(sig)
+        while len(self._recent_fallbacks) > 50:
+            self._recent_fallbacks.popitem(last=False)
+        try:
+            await self.on_delivery_failed(text)
+            self._journal.write(event_kind, via="fallback")
+            return True
+        except Exception as e:
+            self._recent_fallbacks.pop(sig, None)
+            self._journal.write("error", where=f"vobiz.{event_kind}_fallback", error=type(e).__name__)
+            return False
+
+    def _lookup_sent(self, sid: str) -> dict[str, Any] | None:
+        key = str(sid or "").strip()
+        cached = self._sent_cache.pop(key, None)
+        if cached is None and key:
+            tail = key[-16:]
+            match_k = next((k for k in reversed(self._sent_cache) if k.endswith(tail)), None)
+            if match_k is not None:
+                cached = self._sent_cache.pop(match_k)
+        return cached
+
     def _check_async_131047(self, statuses: Any) -> None:
         if not isinstance(statuses, list):
             return
@@ -435,19 +472,31 @@ class Vobiz(WhatsApp):
             if not isinstance(s, dict) or str(s.get("status") or "").lower() != "failed":
                 continue
             errs = s.get("errors") if isinstance(s.get("errors"), list) else ()
+            is_cap = any(
+                (isinstance(e, dict) and (e.get("code") == 131049 or "healthy ecosystem" in str(e.get("title") or e.get("message") or "").lower()))
+                for e in errs
+            )
             is_window = any(
                 (isinstance(e, dict) and (e.get("code") == 131047 or "re-engagement" in str(e.get("title") or e.get("message") or "").lower()))
                 for e in errs
             )
-            if not is_window:
+            if not (is_cap or is_window):
                 continue
-            sid = str(s.get("id") or "").strip()
-            cached = self._sent_cache.pop(sid, None)
-            if cached is None and sid:
-                tail = sid[-16:]
-                match_k = next((k for k in reversed(self._sent_cache) if k.endswith(tail)), None)
-                if match_k is not None:
-                    cached = self._sent_cache.pop(match_k)
+            cached = self._lookup_sent(str(s.get("id") or ""))
+            if is_cap:
+                self._template_paused_until = self._clock() + 6 * 3600.0
+                if cached is not None:
+                    try:
+                        t = asyncio.get_running_loop().create_task(
+                            self._deliver_fallback(cached["text"], event_kind="wa_131049_recovered")
+                        )
+                        self._tasks.add(t)
+                        t.add_done_callback(self._tasks.discard)
+                    except RuntimeError:
+                        pass
+                else:
+                    self._journal.write("wa_131049_paused", hours=6)
+                continue
             if cached is not None:
                 try:
                     t = asyncio.get_running_loop().create_task(
@@ -459,7 +508,7 @@ class Vobiz(WhatsApp):
                     pass
 
     async def _recover_131047(self, to: str, text: str, already_retried: bool) -> None:
-        if not already_retried:
+        if not already_retried and self._clock() >= self._template_paused_until:
             if not self.template and self.auto_template:
                 await self._discover_template()
             if self.template:
@@ -477,18 +526,16 @@ class Vobiz(WhatsApp):
                 if opened == 400 and "category" in tpl_body:
                     opened, back = await c._http("POST", c._url, {"channel_id": c._channel, "to": "+" + c._to, "type": "template", "template": {k: v for k, v in tpl_body.items() if k != "category"}})
                 if opened < 300:
+                    tpl_mid = sent_id(back)
+                    if tpl_mid:
+                        self._remember_sent(tpl_mid, to, text, retried=True)
                     try:
                         await c.send(text)
                         self._journal.write("wa_131047_recovered", via="template")
                         return
                     except Exception:
                         pass
-        if self.on_delivery_failed is not None:
-            try:
-                await self.on_delivery_failed(text)
-                self._journal.write("wa_131047_recovered", via="fallback")
-            except Exception as e:
-                self._journal.write("error", where="vobiz.131047_fallback", error=type(e).__name__)
+        await self._deliver_fallback(text, event_kind="wa_131047_recovered")
 
     async def _download(self, media_id: str) -> tuple[bytes | None, int]:
         """A file arrives as an id. Vobiz hands over its bytes for that id and the number it came to."""

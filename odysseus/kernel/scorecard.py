@@ -184,6 +184,7 @@ def compute_journal_scorecard(
     wa_sent = wa_delivered = wa_failed = api_health_alerts = 0
     error_buckets: collections.Counter[str] = collections.Counter()
     verifier_silent = critic_blocks = code_mode_calls = durable_runs = 0
+    receipts_recorded = voice_sessions = wa_131047_recovered = wa_131049_recovered = shadow_twin_errors = 0
     failure_cases: list[dict[str, Any]] = []
 
     for rec in records or ():
@@ -234,6 +235,14 @@ def compute_journal_scorecard(
             code_mode_calls += 1
         elif kind == "durable_recover":
             durable_runs += 1
+        elif kind == "execution_receipt":
+            receipts_recorded += 1
+        elif kind == "realtime_voice" and rec.get("action") == "session_start":
+            voice_sessions += 1
+        elif kind == "wa_131047_recovered":
+            wa_131047_recovered += 1
+        elif kind == "wa_131049_recovered":
+            wa_131049_recovered += 1
         elif kind == "wa_out":
             wa_sent += 1
         elif kind == "wa_status":
@@ -252,6 +261,8 @@ def compute_journal_scorecard(
             st_code = rec.get("status")
             bucket = f"{where}:{st_code}" if st_code is not None else where
             error_buckets[bucket] += 1
+            if where == "proactive.shadow_twin":
+                shadow_twin_errors += 1
             failure_cases.append({"kind": "error", "where": where, "error": str(rec.get("error") or rec.get("message") or st_code or "Error")[:80]})
 
     task_secs.sort()
@@ -290,6 +301,11 @@ def compute_journal_scorecard(
         "wa_failed": wa_failed,
         "wa_delivery_rate_pct": wa_delivery_rate_pct,
         "api_health_alerts": api_health_alerts,
+        "receipts_recorded": receipts_recorded,
+        "voice_sessions": voice_sessions,
+        "wa_131047_recovered": wa_131047_recovered,
+        "wa_131049_recovered": wa_131049_recovered,
+        "shadow_twin_errors": shadow_twin_errors,
         "error_buckets": [{"bucket": k, "count": n} for k, n in error_buckets.most_common(10)],
         "error_count": error_count,
         "failure_cases": failure_cases[-15:],
@@ -316,6 +332,16 @@ def format_journal_scorecard(report: dict[str, Any], days: int = 7) -> str:
     eb = report.get("error_buckets") or []
     if eb:
         lines.append("- Error buckets: " + ", ".join(f"`{r['bucket']}` ({r['count']})" for r in eb[:6]))
+    rcpt = int(report.get("receipts_recorded") or 0)
+    vs = int(report.get("voice_sessions") or 0)
+    r47 = int(report.get("wa_131047_recovered") or 0)
+    r49 = int(report.get("wa_131049_recovered") or 0)
+    st_err = int(report.get("shadow_twin_errors") or 0)
+    if any((rcpt, vs, r47, r49, st_err)):
+        lines.append(
+            f"- Generalist & Recovery: **{rcpt}** receipts | **{vs}** voice sessions | "
+            f"**{r47}** 131047 recovered | **{r49}** 131049 recovered | **{st_err}** shadow_twin errors"
+        )
     return "\n".join(lines)
 
 

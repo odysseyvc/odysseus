@@ -58,6 +58,7 @@ def main() -> int:
     parser.add_argument("--vps", action="store_true", help="Pull tail of live VPS journal read-only via var/live/vps.txt")
     parser.add_argument("--emit-regressions", type=Path, default=None, help="Write pytest regression stubs from journal failures")
     parser.add_argument("--mine-regressions", action="store_true", help="Print prioritized slow/error/WA-drop regression clusters")
+    parser.add_argument("--generalist", action="store_true", help="Always print Generalist & Recovery counters line")
     args = parser.parse_args()
 
     if args.vps or args.journal is not None:
@@ -75,6 +76,8 @@ def main() -> int:
                         continue
         report = compute_journal_scorecard(records, days=args.days)
         print(format_journal_scorecard(report, days=args.days))
+        if args.generalist and not any(report.get(k) for k in ("receipts_recorded", "voice_sessions", "wa_131047_recovered", "wa_131049_recovered", "shadow_twin_errors")):
+            print("- Generalist & Recovery: **0** receipts | **0** voice sessions | **0** 131047 recovered | **0** 131049 recovered | **0** shadow_twin errors")
         if args.mine_regressions:
             print("\n" + format_regression_report(mine_regression_cases(records, days=args.days), days=args.days))
         if args.emit_regressions is not None:
