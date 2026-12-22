@@ -43,7 +43,7 @@
    "q": "How is a status map itself tested? Give the question put to a 'Verified' cell and the one put to a green evaluation row.",
    "a": "By trying to falsify its rows. For a 'Verified' cell: what run produced it, and was it of the kind the cell implies? For a green row: read a passing transcript, and confirm the do-nothing baseline still scores zero."},
   {"id": "safety-repairs-still-open", "after": "gaps", "kind": "concept",
-   "q": "Why must newer components like the nightly evolution daemon and stealth radar stay below rung 4 even though 1,640 tests and 0 Holes on evals.obedient pass?",
+   "q": "Why must newer components like the nightly evolution daemon and stealth radar stay below rung 4 even though 1,644 tests and 0 Holes on evals.obedient pass?",
    "a": "Unit tests and simulated evaluations check program rules and controlled environments, not real-world drift over time. A capability rises to rungs 4 and 5 only through repeated live runs against real services and ordinary weeks of use."}
  ],
  "solutions": {

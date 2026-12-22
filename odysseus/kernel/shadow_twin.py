@@ -365,6 +365,7 @@ class ShadowTwinEngine:
         messages: list[dict[str, Any]],
         *,
         account: str = "",
+        account_id: str = "",
         notify_owner: bool = False,
         owner_emails: set[str] | None = None,
     ) -> dict[str, Any]:
@@ -407,6 +408,7 @@ class ShadowTwinEngine:
 
             # Zero-risk invariant: ONLY save a draft; NEVER send externally.
             draft_saved = False
+            acct_label = (account or account_id)[:80]
             if self._apps is not None and hasattr(self._apps, "draft_for_code"):
                 reply_subj = subj if subj.lower().startswith("re:") else f"Re: {subj}" if subj else "Follow-up"
                 try:
@@ -415,7 +417,7 @@ class ShadowTwinEngine:
                         subject=reply_subj,
                         body=draft_body,
                         thread_id=tid if tid and tid != mid else "",
-                        account=account,
+                        account=account_id,
                     )
                     draft_saved = True
                 except Exception as exc:
@@ -429,7 +431,7 @@ class ShadowTwinEngine:
                     "INSERT OR IGNORE INTO shadow_drafts("
                     "id, tenant_id, message_id, thread_id, account, sender_email, sender_name, subject, category, draft_body, status, created_at, updated_at"
                     ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'staged', ?, ?)",
-                    (did, self._tid, mid[:120], key_tid[:120], account[:80], semail, sname, subj, category, draft_body, ts, ts),
+                    (did, self._tid, mid[:120], key_tid[:120], acct_label, semail, sname, subj, category, draft_body, ts, ts),
                 )
                 self._db._conn.commit()
                 if cur.rowcount == 0:
@@ -474,9 +476,10 @@ class ShadowTwinEngine:
 
         async def _scan_one(acct: dict[str, Any] | str) -> None:
             nonlocal total_checked, total_staged, total_skipped
-            acct_name = str(acct.get("name") or acct.get("id") or "") if isinstance(acct, dict) else str(acct or "")
+            acct_id = str(acct.get("id") or "").strip() if isinstance(acct, dict) else ""
+            acct_label = str(acct.get("name") or acct_id).strip() if isinstance(acct, dict) else str(acct or "").strip()
             msgs = await self._apps.messages_for_code(query, limit=max(1, min(20, int(limit))), verbose=False)
-            res = await self.process_messages(msgs or [], account=acct_name, notify_owner=notify_owner)
+            res = await self.process_messages(msgs or [], account=acct_label, account_id=acct_id, notify_owner=notify_owner)
             total_checked += res["checked"]
             total_staged += res["staged"]
             total_skipped += res["skipped"]

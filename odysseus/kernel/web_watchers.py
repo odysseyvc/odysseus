@@ -215,6 +215,7 @@ class StructuredWebWatcherEngine:
         bundles: Any = None,
         receipts: Any = None,
         taint: Any = None,
+        saas: Any = None,
         now: Callable[[], datetime] = datetime.now,
     ):
         self._db = db
@@ -225,6 +226,7 @@ class StructuredWebWatcherEngine:
         self._bundles = bundles
         self._receipts = receipts
         self._taint = taint
+        self._saas = saas
         self._now = now
         with self._db._lock:
             self._db._conn.executescript(WEB_WATCHERS_SCHEMA_SQL)
@@ -267,6 +269,10 @@ class StructuredWebWatcherEngine:
         action = str(auto_action or "notify").strip().lower()
         if action not in VALID_AUTO_ACTIONS:
             raise ValueError(f"Unsupported auto_action `{action}`.")
+        if self._saas is not None:
+            with self._db._read_conn() as conn:
+                row = conn.execute("SELECT COUNT(*) FROM web_watchers WHERE tenant_id = ?", (self._tid,)).fetchone()
+            self._saas.check_resource_quota(self._tid, "watchers", int(row[0]) if row else 0)
         wid = "ww_" + secrets.token_hex(6)
         ts = self._stamp()
         with self._db._lock:
@@ -538,7 +544,7 @@ class StructuredWebWatcherEngine:
                     interval_s=int(args.get("interval_s") or 14400),
                     auto_action=str(args.get("auto_action") or "notify"),
                 )
-            except (ValueError, URLSafetyError) as exc:
+            except (ValueError, URLSafetyError, PermissionError) as exc:
                 return _err(str(exc))
             return _ok(json.dumps({"watch_id": w["watch_id"], "title": w["title"], "url": w["url"], "condition_rule": w["condition_rule"], "interval_s": w["interval_s"], "auto_action": w["auto_action"]}, ensure_ascii=False))
 

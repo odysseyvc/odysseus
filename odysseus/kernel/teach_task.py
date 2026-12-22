@@ -172,6 +172,7 @@ class TeachTaskRecorder:
         skill_compiler: Any = None,
         task_graph: Any = None,
         receipts: Any = None,
+        saas: Any = None,
         now: Callable[[], datetime] = datetime.now,
     ):
         self._db = db
@@ -180,6 +181,7 @@ class TeachTaskRecorder:
         self._skill_compiler = skill_compiler
         self._task_graph = task_graph
         self._receipts = receipts
+        self._saas = saas
         self._now = now
         with self._db._lock:
             self._db._conn.executescript(TEACH_TASK_SCHEMA_SQL)
@@ -207,6 +209,10 @@ class TeachTaskRecorder:
         clean_desc = " ".join(str(description or "").split())[:300]
         sanitized = [sanitize_demo_step(s) for s in (steps or [])[:MAX_DEMO_STEPS]]
         params = extract_parameters(sanitized)
+        if self._saas is not None:
+            with self._db._read_conn() as conn:
+                row = conn.execute("SELECT COUNT(*) FROM taught_demonstrations WHERE tenant_id = ?", (self._tid,)).fetchone()
+            self._saas.check_resource_quota(self._tid, "taught_demos", int(row[0]) if row else 0)
         did = "demo_" + secrets.token_hex(6)
         ts = self._stamp()
         with self._db._lock:
@@ -373,7 +379,7 @@ class TeachTaskRecorder:
                 else:
                     raw_steps = args.get("steps") or ([args["step"]] if args.get("step") else [])
                     d = self.start_demo(str(args.get("name") or ""), str(args.get("description") or ""), steps=raw_steps)
-            except (ValueError, KeyError) as exc:
+            except (ValueError, KeyError, PermissionError) as exc:
                 return _err(str(exc))
             return _ok(json.dumps({
                 "demo_id": d["demo_id"],

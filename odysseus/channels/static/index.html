@@ -157,6 +157,7 @@
       <button class="chip btn" data-tab="tasks" type="button">Tasks &amp; Drafts</button>
       <button class="chip btn" data-tab="apps" type="button">Micro-Apps</button>
       <button class="chip btn" data-tab="copilot" type="button">Co-Pilot</button>
+      <button class="chip btn" data-tab="account" type="button">Account &amp; Quotas</button>
     </div>
     <div id="mTabReceipts" style="display:flex;flex-direction:column;gap:8px">
       <div id="mChainBadge" class="pill">Checking chain...</div>
@@ -182,6 +183,12 @@
         <a class="btn-alt" href="/app/api/copilot/installer?os=macos" download="odysseus-copilot.command" style="text-decoration:none">Download macOS Launcher (.command)</a>
       </div>
       <div style="font-size:12px;color:var(--muted)">Launchers never embed tokens — they read <code>ODYSSEUS_COMPANION_TOKEN</code> or prompt securely at launch.</div>
+    </div>
+    <div id="mTabAccount" style="display:none;flex-direction:column;gap:8px">
+      <div id="mAccountSummary" style="background:#0b0e14;border:1px solid var(--border);border-radius:9px;padding:10px;font-size:13px;color:#cbd5e1">Loading usage &amp; quotas...</div>
+      <div class="card-actions">
+        <button id="mAccountRefresh" class="btn-alt" type="button">Refresh Usage</button>
+      </div>
     </div>
   </div>
 </div>
@@ -674,7 +681,7 @@ async function openWorkspace(){
   }catch{}
 }
 function switchMissionTab(tab){
-  const map={receipts:'mTabReceipts',tasks:'mTabTasks',apps:'mTabApps',copilot:'mTabCopilot'};
+  const map={receipts:'mTabReceipts',tasks:'mTabTasks',apps:'mTabApps',copilot:'mTabCopilot',account:'mTabAccount'};
   Object.entries(map).forEach(([k,id])=>{ if($(id)) $(id).style.display=(k===tab?'flex':'none'); });
 }
 async function openMissionControl(tab='receipts'){
@@ -733,8 +740,25 @@ async function openMissionControl(tab='receipts'){
     if($('mCopilotStats')){
       $('mCopilotStats').textContent=`Voice providers: ${(vc.available_providers||['duplex_ws']).join(', ')} | Active sessions: ${Number(vc.active_sessions||0)} | Barge-ins: ${Number(vc.total_barge_ins||0)} | Connected desktops: ${Number(dc.connected_devices||0)} | Hotkey invokes: ${Number(dc.recent_hotkey_invocations||0)}`;
     }
+    const bq=d.beta_quota||{mode:'selfhost'};
+    if($('mAccountSummary')){
+      const bill=bq.billing||{};
+      const iso=bq.isolation||{};
+      const lim=iso.limits||{};
+      const cnt=iso.counts||{};
+      const mode=String(bq.mode||'selfhost');
+      const plan=String(bill.plan||(mode==='selfhost'?'sovereign_selfhost':'free'));
+      const badge=mode==='managed'
+        ? `<span class="pill ${bill.has_byok?'on':''}">${bill.has_byok?'BYOK':'Credits: $'+Number(bill.credit_usd||0).toFixed(2)}</span>`
+        : `<span class="pill on">Sovereign (no billing limits)</span>`;
+      const qRows = mode==='managed' && iso.found
+        ? `<div>Watchers: <strong>${Number(cnt.web_watchers||0)} / ${Number(lim.max_watchers||0)}</strong></div><div>Taught workflows: <strong>${Number(cnt.taught_demonstrations||0)} / ${Number(lim.max_taught_demos||0)}</strong></div><div>Task graphs: <strong>${Number(cnt.task_graphs||0)} / ${Number(lim.max_task_graphs||0)}</strong></div>`
+        : `<div>Watchers: <strong>${Number(cnt.web_watchers||0)}</strong> · Taught workflows: <strong>${Number(cnt.taught_demonstrations||0)}</strong> · Task graphs: <strong>${Number(cnt.task_graphs||0)}</strong></div>`;
+      $('mAccountSummary').innerHTML=`<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><span>Mode: <strong>${escHtml(mode)}</strong> · Plan: <strong>${escHtml(plan)}</strong></span>${badge}</div><div style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)">${qRows}</div>`;
+    }
   }catch{}
 }
+if($('mAccountRefresh')) $('mAccountRefresh').onclick=()=>openMissionControl('account');
 if($('missionBtn')) $('missionBtn').onclick=()=>openMissionControl('receipts');
 if($('missionClose')) $('missionClose').onclick=()=>$('missionOverlay').classList.remove('open');
 document.querySelectorAll('#missionTabs button').forEach(b=>b.onclick=()=>switchMissionTab(b.dataset.tab));

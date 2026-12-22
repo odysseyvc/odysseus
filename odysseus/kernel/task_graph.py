@@ -145,6 +145,7 @@ class TaskGraphEngine:
         verifier: PostConditionVerifier | None = None,
         durable: Any = None,
         receipts: Any = None,
+        saas: Any = None,
         now: Callable[[], datetime] = datetime.now,
     ):
         self._db = db
@@ -153,6 +154,7 @@ class TaskGraphEngine:
         self._verifier = verifier or PostConditionVerifier()
         self._durable = durable
         self._receipts = receipts
+        self._saas = saas
         self._now = now
         with self._db._lock:
             self._db._conn.executescript(TASK_GRAPH_SCHEMA_SQL)
@@ -181,6 +183,10 @@ class TaskGraphEngine:
         ok, err = validate_dag(nodes)
         if not ok:
             raise ValueError(err)
+        if self._saas is not None:
+            with self._db._read_conn() as conn:
+                row = conn.execute("SELECT COUNT(*) FROM task_graphs WHERE tenant_id = ?", (self._tid,)).fetchone()
+            self._saas.check_resource_quota(self._tid, "task_graphs", int(row[0]) if row else 0)
         gid = str(graph_id or ("dag_" + secrets.token_hex(4))).strip()
         ts = self._stamp()
         clean_title = " ".join(str(title or "Task Plan").split())[:140]
@@ -447,7 +453,7 @@ class TaskGraphEngine:
                     str(args.get("goal") or ""),
                     args.get("nodes") or [],
                 )
-            except ValueError as exc:
+            except (ValueError, PermissionError) as exc:
                 return _err(str(exc))
             return _ok(self.format_status(g["graph_id"]))
 

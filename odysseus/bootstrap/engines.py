@@ -484,7 +484,7 @@ def build_engines(
     eng.verifier = PostConditionVerifier()
     eng.task_graph = TaskGraphEngine(
         unified_db, str(settings.owner_id), journal,
-        verifier=eng.verifier, durable=eng.durable_journal, receipts=eng.receipts, now=now,
+        verifier=eng.verifier, durable=eng.durable_journal, receipts=eng.receipts, saas=eng.saas_control, now=now,
     )
     eng.code_mode_bridge = CodeModeBridge(
         journal, apps=conn.apps, db=unified_db, tenant_id=str(settings.owner_id),
@@ -608,12 +608,12 @@ def build_engines(
     eng.web_watchers = web_watchers_mod.StructuredWebWatcherEngine(
         unified_db, str(settings.owner_id), journal,
         microapps=eng.microapps, bundles=eng.action_bundles, receipts=eng.receipts,
-        taint=conn.gate.taint, now=now,
+        taint=conn.gate.taint, saas=eng.saas_control, now=now,
     )
     eng.teach_task = teach_task_mod.TeachTaskRecorder(
         unified_db, str(settings.owner_id), journal,
         skill_compiler=eng.skill_compiler, task_graph=eng.task_graph,
-        receipts=eng.receipts, now=now,
+        receipts=eng.receipts, saas=eng.saas_control, now=now,
     )
     eng.instructions_extra += (
         "\n\n" + shadow_twin_mod.PROMPT

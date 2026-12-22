@@ -849,7 +849,23 @@ class Apps:
         if clean_tid:
             args["thread_id"] = clean_tid
         acct = str(account or "").strip()
-        tok = _ACCOUNT.set(acct) if acct else None
+        resolved_acct = acct
+        if acct:
+            try:
+                accts = await self.accounts(GMAIL)
+            except Exception:
+                accts = []
+            if accts:
+                ids = {str(a.get("id") or "") for a in accts}
+                if acct not in ids:
+                    want = acct.casefold()
+                    exact = [a for a in accts if str(a.get("name") or "").casefold() == want]
+                    near = exact or [a for a in accts if want and want in str(a.get("name") or "").casefold()]
+                    if len(near) == 1 and near[0].get("id"):
+                        resolved_acct = str(near[0]["id"])
+                    elif _ACCOUNT.get():
+                        resolved_acct = ""
+        tok = _ACCOUNT.set(resolved_acct) if resolved_acct else None
         try:
             await self._call("mail_draft_by_code", "GMAIL_CREATE_EMAIL_DRAFT", args)
         finally:
@@ -862,11 +878,11 @@ class Apps:
                     "subject": str(subject or ""),
                     "body": clean_body,
                     "thread_id": clean_tid,
-                    "account": acct or str(_ACCOUNT.get() or ""),
+                    "account": resolved_acct or str(_ACCOUNT.get() or ""),
                 })
             except Exception:
                 pass
-        return {"ok": True, "to": to_list, "subject": str(subject or ""), "thread_id": clean_tid, "account": acct}
+        return {"ok": True, "to": to_list, "subject": str(subject or ""), "thread_id": clean_tid, "account": resolved_acct or str(_ACCOUNT.get() or "")}
 
     async def busy_between(self, start: datetime, end: datetime) -> list[tuple[datetime, datetime]]:
         """When the owner is busy in a stretch of time, and nothing else: the calendar service's own free/busy answer,

@@ -79,7 +79,8 @@ def test_shadow_twin_scan_inbox_uses_two_arg_for_each_account(tmp_path: Path):
         assert kits_seen == ["gmail"]
         assert res["checked"] == 2
         assert res["staged"] == 2
-        assert {d["account"] for d in drafts} == {"work", "personal"}
+        assert {d["account"] for d in drafts} == {"a1", "a2"}
+        assert {d["account"] for d in twin.list_drafts(status="staged")} == {"work", "personal"}
     finally:
         db.close()
 

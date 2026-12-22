@@ -274,9 +274,23 @@ class WebAppChannel:
         if self._saas is not None:
             unsub.extend([
                 door.route("POST", "/saas/signup", self._handle_saas_signup),
+                door.route("POST", "/app/api/beta/signup", self._handle_saas_signup),
                 door.route("GET", "/app/api/billing", self._handle_billing),
+                door.route("GET", "/app/api/beta/usage", self._handle_beta_usage),
+                door.route("POST", "/app/api/beta/token/rotate", self._handle_beta_rotate_token),
                 door.route("POST", "/webhooks/stripe", self._handle_stripe_webhook),
             ])
+            if hasattr(door, "under"):
+                unsub.extend([
+                    door.under("POST", "/app/api/admin/tenants/", self._handle_admin_tenant_post),
+                    door.under("GET", "/app/api/admin/tenants/", self._handle_admin_tenant_audit),
+                ])
+            else:
+                unsub.extend([
+                    door.route("POST", "/app/api/admin/tenants/{tenant_id}/suspend", self._handle_admin_tenant_post),
+                    door.route("POST", "/app/api/admin/tenants/{tenant_id}/reactivate", self._handle_admin_tenant_post),
+                    door.route("GET", "/app/api/admin/tenants/{tenant_id}/audit", self._handle_admin_tenant_audit),
+                ])
         if self._sourcing is not None:
             from ..scout_web import ScoutWeb
             unsub.extend(ScoutWeb(self._sourcing, auth_check=self.is_authenticated, journal=self._journal).attach(door))
@@ -470,6 +484,15 @@ class WebAppChannel:
             if self._teach_task is not None and hasattr(self._teach_task, "list_demos")
             else []
         )
+        beta_quota = (
+            {
+                "mode": self._saas.mode,
+                "billing": self._saas.billing_summary(str(self._owner_id)),
+                "isolation": self._saas.audit_isolation_snapshot(str(self._owner_id)),
+            }
+            if self._saas is not None
+            else {"mode": "selfhost", "billing": None, "isolation": None}
+        )
         return web.json_response(
             {
                 "receipts": receipts,
@@ -480,6 +503,7 @@ class WebAppChannel:
                 "taught_skills": taught_skills,
                 "microapp_kinds": microapp_kinds,
                 "voice_copilot": voice_copilot,
+                "beta_quota": beta_quota,
             },
             headers={"Cache-Control": "no-store"},
         )
@@ -717,15 +741,22 @@ class WebAppChannel:
             return web.json_response({"error": str(e)}, status=400)
         return web.json_response(res, status=201, headers={"Cache-Control": "no-store"})
 
+    def _resolve_saas_tenant_token(self, request: Any) -> dict[str, Any] | None:
+        if self._saas is None:
+            return None
+        auth = str(request.headers.get("Authorization") or "")
+        if auth.startswith("Bearer "):
+            tok = auth[7:].strip()
+            if tok:
+                return self._saas.authenticate_token(tok)
+        return None
+
     def _resolve_tenant_for_request(self, request: Any) -> str | None:
         if self.is_authenticated(request):
             return str(self._owner_id)
-        if self._saas is not None:
-            auth = str(request.headers.get("Authorization") or "")
-            if auth.startswith("Bearer "):
-                t = self._saas.authenticate_token(auth[7:].strip())
-                if t is not None:
-                    return str(t["tenant_id"])
+        t = self._resolve_saas_tenant_token(request)
+        if t is not None:
+            return str(t["tenant_id"])
         return None
 
     async def _handle_saas_signup(self, request: Any) -> Any:
@@ -754,6 +785,92 @@ class WebAppChannel:
         if tid is None:
             return web.Response(status=401, text="unauthorized")
         return web.json_response(self._saas.billing_summary(tid), headers={"Cache-Control": "no-store"})
+
+    async def _handle_beta_usage(self, request: Any) -> Any:
+        from aiohttp import web
+        if self._saas is None:
+            return web.json_response({"error": "saas_disabled"}, status=404, headers={"Cache-Control": "no-store"})
+        tid = self._resolve_tenant_for_request(request)
+        if tid is None:
+            return web.Response(status=401, text="unauthorized")
+        return web.json_response(
+            {
+                "mode": self._saas.mode,
+                "tenant_id": tid,
+                "billing": self._saas.billing_summary(tid),
+                "isolation": self._saas.audit_isolation_snapshot(tid),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def _handle_beta_rotate_token(self, request: Any) -> Any:
+        from aiohttp import web
+        if self._saas is None or self._saas.mode != "managed":
+            return web.json_response({"error": "managed mode is disabled on this self-hosted instance"}, status=403, headers={"Cache-Control": "no-store"})
+        tenant = self._resolve_saas_tenant_token(request)
+        if tenant is None:
+            return web.Response(status=401, text="unauthorized")
+        try:
+            rot = self._saas.rotate_token(str(tenant["tenant_id"]))
+        except KeyError:
+            return web.json_response({"error": "unknown tenant"}, status=404, headers={"Cache-Control": "no-store"})
+        return web.json_response(rot, headers={"Cache-Control": "no-store"})
+
+    async def _handle_admin_tenant_post(self, request: Any) -> Any:
+        from aiohttp import web
+        prefix = "/app/api/admin/tenants/"
+        path = str(request.path or "")
+        if not path.startswith(prefix):
+            return None
+        rest = path[len(prefix):]
+        parts = [p for p in rest.split("/") if p]
+        if len(parts) != 2 or parts[1] not in ("suspend", "reactivate"):
+            return None
+        if not self.is_authenticated(request):
+            return web.Response(status=401, text="unauthorized")
+        if self._saas is None:
+            return web.json_response({"error": "saas_disabled"}, status=404, headers={"Cache-Control": "no-store"})
+        tid = str(request.match_info.get("tenant_id") or "").strip() if hasattr(request, "match_info") else ""
+        if not tid:
+            tid = parts[0].strip()
+        action = parts[1]
+        try:
+            if action == "suspend":
+                reason = ""
+                try:
+                    body = await request.json()
+                    if isinstance(body, dict):
+                        reason = str(body.get("reason") or "")
+                except Exception:
+                    pass
+                out = self._saas.suspend_tenant(tid, reason=reason)
+            else:
+                out = self._saas.reactivate_tenant(tid)
+        except KeyError:
+            return web.json_response({"error": "unknown tenant"}, status=404, headers={"Cache-Control": "no-store"})
+        return web.json_response({"ok": True, "action": action, "tenant": out}, headers={"Cache-Control": "no-store"})
+
+    async def _handle_admin_tenant_audit(self, request: Any) -> Any:
+        from aiohttp import web
+        prefix = "/app/api/admin/tenants/"
+        path = str(request.path or "")
+        if not path.startswith(prefix):
+            return None
+        rest = path[len(prefix):]
+        parts = [p for p in rest.split("/") if p]
+        if len(parts) != 2 or parts[1] != "audit":
+            return None
+        if not self.is_authenticated(request):
+            return web.Response(status=401, text="unauthorized")
+        if self._saas is None:
+            return web.json_response({"error": "saas_disabled"}, status=404, headers={"Cache-Control": "no-store"})
+        tid = str(request.match_info.get("tenant_id") or "").strip() if hasattr(request, "match_info") else ""
+        if not tid:
+            tid = parts[0].strip()
+        snap = self._saas.audit_isolation_snapshot(tid)
+        if not snap.get("found"):
+            return web.json_response({"error": "unknown tenant"}, status=404, headers={"Cache-Control": "no-store"})
+        return web.json_response(snap, headers={"Cache-Control": "no-store"})
 
     async def _handle_stripe_webhook(self, request: Any) -> Any:
         from aiohttp import web
