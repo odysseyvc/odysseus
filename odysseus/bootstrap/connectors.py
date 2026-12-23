@@ -144,6 +144,10 @@ async def build_connectors(
             me.closers.append(direct_google.attach(shared.door))
         app_backend = HybridAppBackend(direct_google, fallback=connector)
 
+    if host and getattr(getattr(shared, "door", None), "listening", False):
+        from ..public_pages import attach_public_pages
+        me.closers.append(attach_public_pages(shared.door, public_url=settings.public_url))
+
     if unified_db is None and (not firm or getattr(settings, "runtime", "sdk") == "stateless"):
         from ..kernel.db import UnifiedDB
         unified_db = UnifiedDB(settings.data_dir / "odysseus.db", now=now, embedder=dense_embed)
